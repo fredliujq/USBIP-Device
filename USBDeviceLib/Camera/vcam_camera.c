@@ -1042,10 +1042,15 @@ static LONG SlotSendFrameLocked(CamSlot *s, const UCHAR *frame, ULONG bytes,
                             s->Port, provideSeq, frame, bytes, pktCap,
                             (pushFmt == VCAM_FMT_H264 || pushFmt == VCAM_FMT_H265), fid, pts90);
     }
+    /* frameBased：帧基格式（H.264 / H.265）的【每个】payload 头都要带 PTS；
+     * 未压缩（YUY2/NV12）与 MJPEG 不带。
+     * 原来这里只判了 H.264 —— H.265 走 PUSH 模式（默认）时每个包少写 PTS，
+     * 严格解析 UVC 头的主机（usbvideo / MediaFoundation）会认不出帧，
+     * 现象就是"H.264 正常出图、H.265 无图"。PULL 那条分支一直是对的。 */
     return DoPushIso(s->hBus, (PVCAM_ISO_PUSH_INPUT)s->Pay, s->PayCap,
                      s->Port, 0x82 /* VS ISO IN */,
                      frame, bytes, pktCap,
-                     (pushFmt == VCAM_FMT_H264), fid, pts90);
+                     (pushFmt == VCAM_FMT_H264 || pushFmt == VCAM_FMT_H265), fid, pts90);
 }
 
 LONG VCamCameraPushFrame(ULONG port, const void *frame, ULONG bytes)
