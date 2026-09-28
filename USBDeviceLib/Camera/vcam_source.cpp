@@ -926,10 +926,16 @@ void SourceThread(Source* ps)
                 s.pullStatPlayMs = 0;
                 unsigned long secs = (playMs + 500) / 1000;   /* 四舍五入 */
                 if (secs == 0) secs = 1;   /* 整个窗口都没在播：避免除零 */
-                VCamLogLine("[VCamSrc] port=%u %s：本窗口播放 %lu 秒，均值/秒 产帧 %lu，取帧失败 %lu，"
-                            "推帧失败 %lu，驱动索取 %lu，命中 %lu",
+                /* 口径要说清，免得把"产帧"当成实际帧率：
+                 *   源产帧 = 源侧产出了多少帧（不受主机消费能力影响）；
+                 *   驱动索取 = URB 到达次数（周转率远高于帧率，正常）；
+                 *   取走新帧 = 其中真正拿到新帧的次数 —— 只有这个才对应画面更新。
+                 * 原来只写"命中"，4K@60 卡顿排查时被当成 60fps 已送达。 */
+                VCamLogLine("[VCamSrc] port=%u %s：本窗口播放 %lu 秒，均值/秒 —— "
+                            "源产帧 %lu（不等于实际帧率），驱动索取 %lu，取到新帧 %lu，"
+                            "取帧失败 %lu，推帧失败 %lu",
                             s.port, s.pullMode ? "PULL" : "PUSH", secs,
-                            pd / secs, ms / secs, pf / secs, f / secs, h / secs);
+                            pd / secs, f / secs, h / secs, ms / secs, pf / secs);
                 s.pullStatMs = nowMs;
             }
         }
@@ -1343,6 +1349,10 @@ extern "C" LONG CALLBACK VCamSourceFetchFrame(ULONG port, ULONG capacity,
                                               const void **frame, ULONG *bytes,
                                               void *ctx)
 {
+    /* capacity：本次 ISO_FETCH 时驱动那边还能装多少字节，仅供参考。
+     * 库的 PULL 协议是【一次 fetch 交一整帧】，切包与按 URB 分发由驱动完成，
+     * 所以这里【不能】按 capacity 把帧截断 —— 截断会把一帧拆成几帧，主机永远
+     * 拼不出完整画面。帧太大装不下（4K 未压缩）表现为出图慢，不会错乱。 */
     (void)capacity;
     (void)ctx;
 

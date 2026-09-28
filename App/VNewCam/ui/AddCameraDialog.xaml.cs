@@ -365,6 +365,44 @@ public partial class AddCameraDialog : Window
     private void OnFormatChanged(object sender, SelectionChangedEventArgs e)
         => UpdateCodecVisibility();
 
+    /// <summary>分辨率变化：未压缩格式要重新算"行宽 256 对齐"提示。</summary>
+    private void OnResolutionChanged(object sender, SelectionChangedEventArgs e)
+        => UpdateUncompressedWarn();
+
+    /// <summary>未压缩格式（YUY2 / NV12）在 DShow / GraphEdit 那条渲染路径上要求
+    /// 行宽是 256 字节的整数倍，否则画面逐行错位（实测：NV12 1920x1080、640x480 与
+    /// YUY2 320x240 错位，NV12 1280x720 正常；系统相机 / MF 不受影响）。
+    /// 这里只提示、不改用户填的分辨率 —— 要 DShow 采集就换 MJPEG 或换个合法宽度。</summary>
+    private void UpdateUncompressedWarn()
+    {
+        if (FmtWarnText is null) return;
+        // 0=YUY2 1=NV12 2=MJPEG 3=H.264 4=H.265
+        int idx = FormatBox?.SelectedIndex ?? -1;
+        if (idx != 0 && idx != 1)
+        {
+            FmtWarnText.Visibility = Visibility.Collapsed;
+            return;
+        }
+        // 每行字节数：YUY2 = 宽*2；NV12 = 宽（Y 平面行宽，UV 同行宽）
+        int rowBytes = (idx == 1) ? ResWidth : (ResWidth * 2);
+        if (rowBytes % 256 == 0)
+        {
+            FmtWarnText.Visibility = Visibility.Collapsed;
+            return;
+        }
+        int wantW = (idx == 1) ? ((ResWidth / 256) + 1) * 256      // NV12：宽本身
+                               : (((ResWidth * 2) / 256) + 1) * 128; // YUY2：宽*2 → 宽
+        FmtWarnText.Text = idx == 1
+            ? $"注意：NV12 在 DirectShow 类应用（GraphEdit / AMCap）里要求宽度是 256 的倍数，" +
+              $"当前 {ResWidth} 会导致画面逐行错位（系统相机 / MediaFoundation 正常）。" +
+              $"需要 DShow 采集请改用 MJPEG，或把宽度改成 {wantW}（如 1024 / 1280 / 2048）。"
+            : $"注意：YUY2 在 DirectShow 类应用（GraphEdit / AMCap）里要求" +
+              $"「宽度×2」是 256 的倍数，当前 {ResWidth}×2={rowBytes} 会导致画面逐行错位" +
+              $"（系统相机 / MediaFoundation 正常）。需要 DShow 采集请改用 MJPEG，" +
+              $"或把宽度改成 {wantW}。";
+        FmtWarnText.Visibility = Visibility.Visible;
+    }
+
     private void UpdateCodecVisibility()
     {
         // 【关键】InitializeComponent 解析 XAML 时就会触发本事件 —— FormatBox 的
@@ -373,6 +411,9 @@ public partial class AddCameraDialog : Window
         // 全局异常处理吞掉（Handled=true），表现为"点添加摄像头毫无反应"。
         if (CodecPanel is null || QualityLabel is null)
             return;
+
+        // 未压缩格式的"行宽 256 对齐"提示（DShow/GraphEdit 会画面逐行错位）
+        UpdateUncompressedWarn();
 
         // SelectedIndex: 0=YUY2 1=NV12 2=MJPEG 3=H.264 4=H.265
         // YUY2 / NV12 不做压缩，H.265 只直通（库内无 HEVC 编码器）→ 整行隐藏

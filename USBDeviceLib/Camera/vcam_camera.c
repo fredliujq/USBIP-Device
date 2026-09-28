@@ -658,8 +658,12 @@ static DWORD WINAPI PushFramesThread(LPVOID param)
             HeapFree(GetProcessHeap(), 0, pay);
             return 1;
         }
-        if (s->DualFmt && fmt != VCAM_FMT_H264) {
-            /* 双格式：再编码一份 H.264 备用，主机 COMMIT 选 idx2 时推它 */
+        /* 双格式：只在 idx2=H.264 时编码一份备用（主机 COMMIT 选 idx2 就推它）。
+         * 原来写死按 H.264 编 —— MJPEG+H.265 双格式的 idx2 会被喂成 H.264 码流，
+         * 主机按 H.265 解不出来 → 黑屏。H.265 编码器是 C++ 类，本文件（C）用不了，
+         * 所以那种情况不准备备用份：主机选 idx2 时该腿无帧，也比喂错编码好排查。
+         * AutoBar 只影响库内彩条；VNewCam 走 AutoBar=0 的源引擎，不受影响。 */
+        if (s->DualFmt && s->Fmt2 == VCAM_FMT_H264) {
             h264Buf = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, frameBytes);
             if (h264Buf == NULL) {
                 HeapFree(GetProcessHeap(), 0, frameBuf);
