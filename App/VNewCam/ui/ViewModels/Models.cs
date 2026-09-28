@@ -141,13 +141,16 @@ public sealed class CameraItemVm : ObservableObject
     public string Spec => $"{Width}x{Height}@{Fps}";
     public string FormatText => Format.ToLowerInvariant() switch
     {
-        "mjpeg"      => "MJPEG",
-        "h264"       => "H.264",
-        "h264+nv12"  => "H.264+NV12",   // 双格式：NV12(idx1) + H.264(idx2)
-        "nv12"       => "NV12",
-        "h265"       => "H.265",
-        "h265+nv12"  => "H.265+NV12",   // 双格式：NV12(idx1) + H.265(idx2)
-        _            => "YUY2",
+        "mjpeg"       => "MJPEG",
+        "h264"        => "H.264",
+        "h264+mjpeg"  => "H.264+MJPEG", // 双格式：MJPEG(idx1) + H.264(idx2)
+        "nv12"        => "NV12",
+        "h265"        => "H.265",
+        "h265+mjpeg"  => "H.265+MJPEG", // 双格式：MJPEG(idx1) + H.265(idx2)
+        // 早期写出的 "+nv12" 配置：idx1 已改用 MJPEG，显示也按 MJPEG 双格式
+        "h264+nv12"   => "H.264+MJPEG",
+        "h265+nv12"   => "H.265+MJPEG",
+        _             => "YUY2",
     };
     public string UsbText => string.IsNullOrEmpty(UsbVersion) ? "-" : $"USB {UsbVersion}";
     /// <summary>挂载驱动显示名：本地摄像头由哪个驱动添加。</summary>

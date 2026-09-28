@@ -57,8 +57,10 @@ public partial class AddCameraDialog : Window
     public string VideoPath => VideoBox.Text.Trim();
     /// <summary>帧格式（与 FormatBox 项顺序一致）：
     /// 0=yuy2 1=nv12 2=mjpeg 3=h264 4=h265。
-    /// 勾选"同时提供 NV12"时拼成 "h264+nv12" / "h265+nv12" —— 双格式不再单独占
-    /// 一种格式，而是"在所选压缩格式之上再声明一路 NV12"。</summary>
+    /// 勾选"同时提供 MJPEG"时拼成 "h264+mjpeg" / "h265+mjpeg" —— 双格式不再单独占
+    /// 一种格式，而是"在所选压缩格式之上再声明一路 MJPEG（idx1，兼容腿）"。
+    /// 兼容腿用 MJPEG 不用 NV12：MJPEG 是压缩帧，没有"未压缩行宽必须 256 对齐"
+    /// 的约束（NV12/YUY2 在 DShow/GraphEdit 上会逐行错位），且所有应用都吃得下。</summary>
     public string Format
     {
         get
@@ -71,13 +73,13 @@ public partial class AddCameraDialog : Window
                 4 => "h265",
                 _ => "yuy2",
             };
-            return Nv12Also ? f + "+nv12" : f;
+            return DualMjpeg ? f + "+mjpeg" : f;
         }
     }
 
-    /// <summary>是否勾选"同时提供 NV12"。只有 H.264 / H.265 有这一项 ——
+    /// <summary>是否勾选"同时提供 MJPEG"。只有 H.264 / H.265 有这一项 ——
     /// 其余格式下复选框是隐藏 + 未勾选的（见 UpdateCodecVisibility）。</summary>
-    private bool Nv12Also => Nv12Check.IsChecked == true && FormatBox.SelectedIndex is 3 or 4;
+    private bool DualMjpeg => DualCheck.IsChecked == true && FormatBox.SelectedIndex is 3 or 4;
     /// <summary>USB 版本："2.0" / "3.0"。</summary>
     public string UsbVersion => UsbBox.SelectedIndex == 1 ? "3.0" : "2.0";
     /// <summary>挂载驱动 id（仅本地模式有效；未选返回空串）。
@@ -95,8 +97,9 @@ public partial class AddCameraDialog : Window
     private int QualityOpt => ParseOptInt(QualityBox.Text, 1,
                                           FormatBox.SelectedIndex == 2 ? 100 : 51);
 
-    // 按【下拉索引】而不是格式串取值：H.264 勾了 NV12 之后 Format 是 "h264+nv12"，
-    // 但画质仍然只在 H.264 这一路生效（NV12 未压缩，没有画质可言）。
+    // 按【下拉索引】而不是格式串取值：H.264 勾了"同时提供 MJPEG"后 Format 是
+    // "h264+mjpeg"，此时两路量纲不同（MJPEG 1-100 / CRF 1-51），一个框表达不了 →
+    // 画质框禁用、两项都 -1 = 跟随全局（见 UpdateCodecVisibility）。
     public int MjpegQuality => FormatBox.SelectedIndex == 2 ? QualityOpt : -1;
     public int H264Crf      => FormatBox.SelectedIndex == 3 ? QualityOpt : -1;
     public int H264BrKbps   => -1;
@@ -171,16 +174,18 @@ public partial class AddCameraDialog : Window
         VideoBox.IsEnabled = false;          // 整个文件框禁止（不只是浏览按钮）
         BrowseBtn.IsEnabled = false;
         VideoHintText.Visibility = Visibility.Visible;
-        // 双格式保存成 "h264+nv12" / "h265+nv12"：先按主格式选索引，再勾上 NV12
+        // 双格式保存成 "h264+mjpeg" / "h265+mjpeg"：先按主格式选索引，再勾上 MJPEG
+        // （早期写出去的 "+nv12" 也认，那批配置现在按 MJPEG 双格式处理）
         FormatBox.SelectedIndex = cam.Format.ToLowerInvariant() switch
         {
-            "nv12"                => 1,
-            "mjpeg"               => 2,
-            "h264" or "h264+nv12" => 3,
-            "h265" or "h265+nv12" => 4,
-            _                     => 0,
+            "nv12"                           => 1,
+            "mjpeg"                          => 2,
+            "h264" or "h264+mjpeg" or "h264+nv12" => 3,
+            "h265" or "h265+mjpeg" or "h265+nv12" => 4,
+            _                                => 0,
         };
-        Nv12Check.IsChecked = cam.Format.ToLowerInvariant() is "h264+nv12" or "h265+nv12";
+        DualCheck.IsChecked = cam.Format.ToLowerInvariant() is
+                              "h264+mjpeg" or "h265+mjpeg" or "h264+nv12" or "h265+nv12";
         UsbBox.SelectedIndex = cam.UsbVersion == "3.0" ? 1 : 0;
         // 本摄像头独立的画质（一个框，按格式取对应字段；-1 显示为留空）。
         // 先清掉"自动预填"标记：下面填的是本摄像头【已保存】的值，不能被当自动值再覆盖
@@ -188,9 +193,9 @@ public partial class AddCameraDialog : Window
         _autoQuality = "";
         SetOptInt(QualityBox, cam.Format.ToLowerInvariant() switch
         {
-            "mjpeg"               => cam.MjpegQuality,
-            "h264" or "h264+nv12" => cam.H264Crf,
-            _                     => -1,
+            "mjpeg"                          => cam.MjpegQuality,
+            "h264" or "h264+mjpeg" or "h264+nv12" => cam.H264Crf,
+            _                                => -1,
         });
         // 回填期间禁止降级：先按 cam.Format 设好 SelectedIndex，再由 SelectDriver
         // 补上 driver 项 —— 后者会触发 OnDriverChanged，若当成"用户切了驱动"，
@@ -375,19 +380,35 @@ public partial class AddCameraDialog : Window
         bool show = idx is 2 or 3;
         CodecPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
 
-        // "同时提供 NV12"只在 H.264 / H.265 出现 —— 这两种是压缩格式，兼容性差，
-        // 才需要再挂一路未压缩的 NV12；YUY2 / NV12 / MJPEG 本身兼容性就够。
+        // "同时提供 MJPEG"只在 H.264 / H.265 出现 —— 这两种是压缩格式，兼容性差，
+        // 才需要再挂一路 MJPEG（压缩帧：所有应用都吃得下，也没有未压缩格式那种
+        // "行宽必须 256 对齐"的约束）。YUY2 / NV12 / MJPEG 本身兼容性就够。
         // 切到别的格式时要把勾清掉，否则下次切回 H.264 会带着上次的选择。
         bool canDual = idx is 3 or 4;
-        Nv12Check.Visibility = canDual ? Visibility.Visible : Visibility.Collapsed;
+        DualCheck.Visibility = canDual ? Visibility.Visible : Visibility.Collapsed;
         if (!canDual)
-            Nv12Check.IsChecked = false;
+            DualCheck.IsChecked = false;
 
         if (!show)
             return;
 
+        if (DualMjpeg)
+        {
+            // 双格式：MJPEG 是 1-100、H.264 是 CRF 1-51，两种量纲没法用一个输入框
+            // 表达 —— 填哪个都会误导另一半。所以框置灰、清空，两项一律 -1（跟随
+            // 全局设置，见 MjpegQuality / H264Crf 的取值）。
+            QualityLabel.Text = "画质（双格式：跟随全局设置）";
+            QualityBox.IsEnabled = false;
+            QualityBox.Tag = "跟随全局设置";
+            QualityBox.ToolTip = "双格式下 MJPEG 与 H.264 的量纲不同，无法用一项表达；"
+                               + "请在「设置 → 编解码参数」里分别设置";
+            // 清空并把"自动预填"标记复位：之后切到单格式才会重新预填全局值
+            QualityBox.Text = "";
+            _autoQuality = "";
+            return;
+        }
+
         // 量纲随帧格式变：MJPEG 1-100；H.264 CRF 1-51。
-        // （H.264 勾了 NV12 也不影响：NV12 那一路未压缩，没有画质可言）
         QualityLabel.Text = idx == 2 ? "画质（1-100）" : "画质（CRF 1-51）";
         QualityBox.IsEnabled = true;
         QualityBox.Tag = "留空 = 跟随全局设置";

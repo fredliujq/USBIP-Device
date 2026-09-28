@@ -79,7 +79,7 @@ int SdkFmtToStreamFmt(int sdkFmt)
     case 4:  return VCAM_FMT_NV12;
     case 5:  return VCAM_FMT_H265;
     case 6:
-    case 7:  return VCAM_FMT_NV12;   // 新双格式：idx1 = NV12
+    case 7:  return VCAM_FMT_MJPEG;  // 新双格式：idx1 = MJPEG（兼容腿）
     case 3:  return VCAM_FMT_MJPEG;  // 旧双格式：idx1 = MJPEG
     case 1:
     default: return VCAM_FMT_MJPEG;
@@ -87,10 +87,27 @@ int SdkFmtToStreamFmt(int sdkFmt)
 }
 
 // 双格式槽位（描述符声明了两路格式，主机 COMMIT 决定用哪一路）：
-// 3 = 旧 MJPEG+H.264 / 6 = NV12+H.264 / 7 = NV12+H.265
+// 3 = 旧 MJPEG+H.264 / 6 = MJPEG+H.264 / 7 = MJPEG+H.265
 bool IsDualFmtDesc(int sdkFmt)
 {
     return sdkFmt == 3 || sdkFmt == 6 || sdkFmt == 7;
+}
+
+// 主机当前选定的格式：双格式按 COMMIT 结果，单格式就是 desc.Format 对应的格式。
+// 【双格式摄像头选定一路之后，行为与该格式的单格式摄像头完全一致】—— 上层据此
+// 只开这一条源（见 OpenSources），不为没连的那条腿保留解码链。
+int HostSelectedFmt(ULONG port, int descFormat, ULONG* outIdx)
+{
+    if (outIdx != nullptr) *outIdx = 0;
+    int f = SdkFmtToStreamFmt(descFormat);
+    if (IsDualFmtDesc(descFormat)) {
+        VCAM_STREAM_CFG sc;
+        std::memset(&sc, 0, sizeof(sc));
+        if (VCamCameraGetStreamCfg(port, &sc) == 0 && sc.Format != 0)
+            f = (int)sc.Format;
+        if (outIdx != nullptr) *outIdx = sc.FormatIndex;
+    }
+    return f;
 }
 
 // VCAM_FMT_* → 帧源 / 媒体层的格式串（见 frame_source.h）
@@ -176,9 +193,11 @@ struct Source {
     H265Encoder                 h265Enc;  // 仅 H.265 彩条用（未配视频文件时现场编码）
     MjpegEncoder                mjpegEnc;
     // srcRaw 实际产出的是什么格式（VCAM_FMT_*）。各取帧分支靠它判断能不能用：
-    // 双格式下 srcRaw 可能是按 NV12 打开的，把它的字节当 YUY2 喂给编码器会
-    // 编出"上部彩点、下部绿块"的废帧。
+    // 把 NV12 字节当 YUY2 喂给编码器会编出"上部彩点、下部绿块"的废帧。
     int                         rawFmt = 0;
+    // 当前【已打开】的源是为哪个格式开的（VCAM_FMT_*，0=未开）。双格式摄像头
+    // 选定一路后就只开那一路的源；主机换腿时关掉旧的、按新格式重开。
+    int                         openFmt = 0;
 
     // 缓冲
     std::vector<uint8_t>        buf;      // 源帧
@@ -481,7 +500,8 @@ void CloseSources(Source& s)
     if (s.srcRaw)  { frame_source_close(s.srcRaw);  s.srcRaw  = nullptr; }
     if (s.srcH264) { frame_source_close(s.srcH264); s.srcH264 = nullptr; }
     if (s.srcH265) { frame_source_close(s.srcH265); s.srcH265 = nullptr; }
-    s.rawFmt = 0;   // 源已关：格式标记必须复位，否则下次开流前 TakeFrame 会误判
+    s.rawFmt  = 0;   // 源已关：格式标记必须复位，否则下次开流前 TakeFrame 会误判
+    s.openFmt = 0;   // 同上：下次开流要按当时的选定格式重新开
 }
 
 // 是否配置了视频文件（未配置 = 彩条源）。
@@ -751,7 +771,13 @@ bool TakeColorbar(Source& s, int wantFmt)
 // 没被打开过。
 //
 // 返回是否打开了视频帧源（false = 列表为空，调用方走彩条）。
-bool OpenSources(Source& s, int fps)
+// 开帧源 + 编码器。
+// 【双格式不做专用分支】主机 COMMIT 选定其中一路之后，本摄像头就按【该格式的
+// 单格式摄像头】来开：只开一条源、必要时一个编码器。双格式与单格式共用这一套
+// 代码，顺带解决"没被选中的那条腿照样解码空转"的 CPU 浪费
+// （265+NV12 比 265 多出来的那 3% 就是没连的那条腿在解 HEVC）。
+// wantFmt = 主机当前选定的格式（单格式即 desc.Format 对应的格式）。
+bool OpenSources(Source& s, int fps, int wantFmt)
 {
     bool hasVideo = false;
     {
@@ -770,52 +796,28 @@ bool OpenSources(Source& s, int fps)
             const std::string firstPath = s.paths.front();
 
             // H.265 直通：源为 HEVC、分辨率一致才成立（库内不做 HEVC 转码，
-            // 非 HEVC 源在这条腿上就没有帧；彩条源才走 h265Enc 现场编码）
-            if (s.d.Format == 5 || s.d.Format == 7) {
+            // 非 HEVC 源就没有帧；彩条源才走 h265Enc 现场编码）
+            if (wantFmt == VCAM_FMT_H265) {
                 s.srcH265 = frame_source_open_playlist(paths, pathCnt, s.d.Width,
                                                        s.d.Height, fps, "h265",
                                                        s.d.MjpegQuality);
                 if (s.srcH265) {
                     VCamLogLine("[VCamSrc] port=%u H.265 源直通（免转码，无损）"
                                 "：不经过编码器，CRF/码率/GOP 均不生效", s.port);
-                } else if (s.d.Format == 7) {
-                    VCamLogLine("[VCamSrc] port=%u 双格式：H.265 腿无直通源"
-                                "（源不是 HEVC 或分辨率不一致）→ 该腿无帧输出，"
-                                "NV12 腿（idx1）不受影响", s.port);
                 } else {
                     VCamLogLine("[VCamSrc] port=%u H.265 直通源打开失败"
                                 "（源不是 HEVC 或分辨率不一致）→ 该格式无帧输出", s.port);
                 }
             }
-            // H.264 直通：源为 H.264、分辨率一致才成立
-            if (s.d.Format == 2 || s.d.Format == 3 || s.d.Format == 6) {
+            // H.264 直通：源为 H.264、分辨率一致才成立（否则走转码回退，见下）
+            if (wantFmt == VCAM_FMT_H264) {
                 s.srcH264 = frame_source_open_playlist(paths, pathCnt, s.d.Width,
                                                        s.d.Height, fps, "h264",
                                                        s.d.MjpegQuality);
                 if (s.srcH264) {
-                    if (s.d.Format == 3 || s.d.Format == 6) {
-                        /* 双格式：这条直通源只服务 idx2(H.264)。主机此刻 COMMIT
-                         * 的可能是 idx1(MJPEG)，那这条腿压根不会被用到。
-                         *
-                         * 【为什么不能再无条件打"H.264 源直通"】本函数在开流
-                         * 那一刻执行一次，而实际格式是每帧按主机 COMMIT 重算的
-                         * （见 SourceThread 的 wantFmt）。无条件打印会让"主机选了
-                         * MJPEG"时也显示 H.264 直通，排查时直接被带偏方向。
-                         * 真正"本帧选了谁"以格式切换那条日志为准。 */
-                        VCamLogLine("[VCamSrc] port=%u 双格式：已备好 H.264 直通源"
-                                    "（仅主机选 idx2 时启用，选 idx1 时走 %s 腿）",
-                                    s.port, (s.d.Format == 3) ? "MJPEG" : "NV12");
-                    } else {
-                        VCamLogLine("[VCamSrc] port=%u H.264 源直通（免转码，无损）"
-                                    "：此时不经过编码器，CRF / 平均码率 / GOP 等编码参数"
-                                    "全部不生效，码流就是源片本身的码率", s.port);
-                    }
-                } else if (s.d.Format == 6) {
-                    // 新双格式不做转码回退：srcRaw 是按 NV12 打开的，没有 YUY2 源
-                    // 可喂给 x264。索引 1（NV12）那一腿照常出图，不受影响。
-                    VCamLogLine("[VCamSrc] port=%u 双格式：H.264 腿无直通源"
-                                "（源不是 H.264 或分辨率不一致）→ 该腿无帧输出，"
-                                "NV12 腿（idx1）不受影响", s.port);
+                    VCamLogLine("[VCamSrc] port=%u H.264 源直通（免转码，无损）"
+                                "：此时不经过编码器，CRF / 平均码率 / GOP 等编码参数"
+                                "全部不生效，码流就是源片本身的码率", s.port);
                 } else {
                     VCamLogLine("[VCamSrc] port=%u 不满足直通条件，H.264 回退转码"
                                 "（编码参数此时才生效）", s.port);
@@ -823,25 +825,26 @@ bool OpenSources(Source& s, int fps)
             }
             // 原始帧源：YUY2/NV12/MJPEG 腿需要；H.264 直通不可用时转码回退也要它。
             // H.265（Format=5）不需要它 —— 只有直通一条路，没有 HEVC 编码器可回退。
-            const bool openRaw = ((s.d.Format != 2) || (s.srcH264 == nullptr))
-                                 && (s.d.Format != 5);
+            // 需要原始帧源：选定格式就是 MJPEG / YUY2 / NV12（源按该格式直接出帧），
+            // 或者选定 H.264 但没有直通源（要 YUY2 喂 x264 转码）。
+            // 选定 H.265 时不需要 —— 库内没有 HEVC 编码器，只有直通一条路。
+            const bool openRaw = (wantFmt == VCAM_FMT_MJPEG || wantFmt == VCAM_FMT_YUY2 ||
+                                  wantFmt == VCAM_FMT_NV12 ||
+                                  (wantFmt == VCAM_FMT_H264 && s.srcH264 == nullptr));
             if (openRaw) {
-                // 新双格式 6/7 的 idx1 是 NV12，所以这条源按 NV12 打开；相应的，
-                // H.264 / H.265 那一腿只走直通、不做转码回退（否则要同时再开一份
-                // YUY2 源，等于多一条解码链）。
-                const bool rawNv12 = (s.d.Format == 4 || s.d.Format == 6 ||
-                                      s.d.Format == 7);
-                const char* srcFmt = (s.d.Format == 1) ? "mjpeg"
-                                   : rawNv12           ? "nv12"
-                                                       : "yuy2";
+                // 源按选定格式出帧 —— 与同格式的【单格式摄像头】完全一致
+                // （MJPEG 由 MediaPipeline 内部编码，本库不用再编一次）。
+                const char* srcFmt = (wantFmt == VCAM_FMT_MJPEG) ? "mjpeg"
+                                   : (wantFmt == VCAM_FMT_NV12)  ? "nv12"
+                                                                 : "yuy2";
                 s.srcRaw = frame_source_open_playlist(paths, pathCnt, s.d.Width,
                                                       s.d.Height, fps, srcFmt,
                                                       s.d.MjpegQuality);
                 // 记下这条源真实产出的格式：TakeFrame 各分支据此判断能否使用
                 // （把 NV12 字节当 YUY2 送进编码器会编出废帧）。
-                s.rawFmt = (s.d.Format == 1) ? VCAM_FMT_MJPEG
-                         : rawNv12           ? VCAM_FMT_NV12
-                                             : VCAM_FMT_YUY2;
+                s.rawFmt = (wantFmt == VCAM_FMT_MJPEG) ? VCAM_FMT_MJPEG
+                         : (wantFmt == VCAM_FMT_NV12)  ? VCAM_FMT_NV12
+                                                       : VCAM_FMT_YUY2;
                 if (!s.srcRaw)
                     VCamLogLine("[VCamSrc] port=%u 视频文件打开失败: %s",
                                 s.port, firstPath.c_str());
@@ -858,14 +861,10 @@ bool OpenSources(Source& s, int fps)
     if (!hasVideo)
         return false;
 
-    // 编码器
-    if (s.d.Format == 3 && !s.mjpegEnc.isOpen()) {
-        s.mjpegEnc.open(s.d.Width, s.d.Height,
-                        s.d.MjpegQuality > 0 ? s.d.MjpegQuality
-                                              : kDefaultMjpegQuality);
-    }
-    if ((s.d.Format == 2 || s.d.Format == 3) && s.srcH264 == nullptr &&
-        !s.h264Enc.isOpen()) {
+    // 编码器：只有"选定 H.264 且没有直通源"才需要 x264（与单格式 H.264 一致）。
+    // MJPEG / YUY2 / NV12 都由帧源直接出帧（MJPEG 在 MediaPipeline 内部编码），
+    // H.265 库内没有编码器，只有直通一条路。
+    if (wantFmt == VCAM_FMT_H264 && s.srcH264 == nullptr && !s.h264Enc.isOpen()) {
         int hk = s.d.KeyInterval > 0 ? s.d.KeyInterval : fps;   // 每秒一个 IDR
         int brBps = s.d.BitrateKbps > 0 ? s.d.BitrateKbps * 1000 : 0;
         int cR = s.d.ColourRange, cM = s.d.ColourMatrix;
@@ -973,11 +972,18 @@ void SourceThread(Source* ps)
             continue;
         }
 
+        // ---- 主机当前选定的格式（双格式按 COMMIT；单格式固定）----
+        // 双格式摄像头选定一路后就按该格式的单格式摄像头处理：只开这一条源。
+        ULONG hostFmtIdx = 0;
+        int   wantFmt    = HostSelectedFmt(s.port, s.d.Format, &hostFmtIdx);
+
         // ---- 开始播放 ----
         if (!s.playing.load()) {
-            // 开帧源 + 编码器（与"运行期播放列表从空变成有文件"走同一套）
+            // 开帧源 + 编码器（与"运行期播放列表从空变成有文件"走同一套）。
+            // 只开【主机当前选定】的那一条 —— 双格式不再两条腿都开。
             if (hasVideo)
-                OpenSources(s, fps);
+                OpenSources(s, fps, wantFmt);
+            s.openFmt = wantFmt;
             s.hasVideoOpen = hasVideo;
 
             s.firstFrame = true;     // 首帧必须 IDR
@@ -1070,7 +1076,8 @@ void SourceThread(Source* ps)
             }
             s.hasVideoOpen = hasVideo;
             if (hasVideo) {
-                OpenSources(s, fps);
+                OpenSources(s, fps, wantFmt);
+                s.openFmt = wantFmt;
                 s.firstFrame = true;              // 换了源：首帧必须 IDR
                 s.dropUntilKey = 0;
                 s.lastFmt    = 0;
@@ -1090,15 +1097,7 @@ void SourceThread(Source* ps)
         }
 
         // ---- 播放中：取一帧并推送 ----
-        int wantFmt = SdkFmtToStreamFmt(s.d.Format);
-        ULONG hostFmtIdx = 0;   /* 双格式：主机 COMMIT 的 bFormatIndex（诊断用） */
-        if (IsDualFmtDesc(s.d.Format)) {
-            VCAM_STREAM_CFG sc3;
-            std::memset(&sc3, 0, sizeof(sc3));
-            if (VCamCameraGetStreamCfg(s.port, &sc3) == 0 && sc3.Format != 0)
-                wantFmt = (int)sc3.Format;   // 双格式：按主机 COMMIT 选定编码
-            hostFmtIdx = sc3.FormatIndex;
-        }
+        // wantFmt / hostFmtIdx 已在上面按"主机当前选定"取好（双格式按 COMMIT）
         const bool fmtChanged = (wantFmt != s.lastFmt);
         s.lastFmt = wantFmt;
         /* 主机选定的格式变了就说一句：这是"当前到底在推哪种编码"的唯一可信来源。
@@ -1112,6 +1111,24 @@ void SourceThread(Source* ps)
                         : wantFmt == VCAM_FMT_MJPEG ? "MJPEG"
                                                     : "YUY2",
                         hostFmtIdx);
+        }
+
+        /* 双格式：主机换到另一条腿 → 关掉旧源，按新格式重开（始终只有一条源在跑）。
+         * 这样"没连的那条腿"不再保留解码链 —— 265+NV12 比 265 多出来的那 3% CPU
+         * 就是它在空转解 HEVC（MediaPipeline 的解码线程一开就一直解，不管有没有人
+         * 取帧）。 */
+        if (hasVideo && wantFmt != s.openFmt) {
+            {
+                std::lock_guard<std::mutex> lk(s.mx);
+                CloseSources(s);
+            }
+            OpenSources(s, fps, wantFmt);
+            s.openFmt      = wantFmt;
+            s.firstFrame   = true;      // 换了源：首帧必须是关键帧
+            s.dropUntilKey = 0;
+            s.firstIdr.clear();
+            VCamLogLine("[VCamSrc] port=%u 主机换腿：关闭旧源，按 %s 重新开源",
+                        s.port, StreamFmtName(wantFmt));
         }
 
         // 取帧：配了视频文件就只认文件，取不到本轮不推（主机保持黑屏）；

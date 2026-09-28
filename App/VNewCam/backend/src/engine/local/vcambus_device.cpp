@@ -68,17 +68,23 @@ std::wstring Utf8ToWide(const std::string& s)
 // 配置里的格式串 -> SDK desc.Format
 //   0=YUY2 1=MJPEG 2=H.264 3=MJPEG+H.264（旧双格式，保留兼容旧配置）
 //   4=NV12 5=H.265
-//   6=NV12+H.264 / 7=NV12+H.265 —— 新的双格式：NV12 放 idx1，压缩格式放 idx2
-//     （不指定格式的应用默认取 idx1，实测它们对 H.264 / H.265 采集全部黑屏）
+//   6=MJPEG+H.264 / 7=MJPEG+H.265 —— 双格式：MJPEG 放 idx1，压缩格式放 idx2
+//     （不指定格式的应用默认取 idx1，实测它们对 H.264 / H.265 采集全部黑屏。
+//      兼容腿用 MJPEG 而不是 NV12：MJPEG 是压缩帧，没有"未压缩行宽必须 256 对齐"
+//      的约束 —— NV12 在 DShow/GraphEdit 上 1920x1080 / 640x480 会逐行错位，
+//      1280x720 才正常；且 MJPEG 是唯一所有应用都吃得下的格式。）
 int FmtStringToCode(const std::string& s)
 {
-    if (s == "mjpeg")     return 1;
-    if (s == "h264")      return 2;
-    if (s == "dual")      return 3;   // 旧：MJPEG + H.264
-    if (s == "nv12")      return 4;   // VS_FORMAT_UNCOMPRESSED + guidFormat=NV12
-    if (s == "h265")      return 5;   // VS_FORMAT_FRAME_BASED  + guidFormat=H265（仅直通）
-    if (s == "h264+nv12") return 6;   // 新增：NV12(idx1) + H.264(idx2)
-    if (s == "h265+nv12") return 7;   // 新增：NV12(idx1) + H.265(idx2)
+    if (s == "mjpeg")      return 1;
+    if (s == "h264")       return 2;
+    if (s == "dual")       return 3;   // 旧：MJPEG + H.264
+    if (s == "nv12")       return 4;   // VS_FORMAT_UNCOMPRESSED + guidFormat=NV12
+    if (s == "h265")       return 5;   // VS_FORMAT_FRAME_BASED  + guidFormat=H265（仅直通）
+    if (s == "h264+mjpeg") return 6;   // MJPEG(idx1) + H.264(idx2)
+    if (s == "h265+mjpeg") return 7;   // MJPEG(idx1) + H.265(idx2)
+    // 兼容早期写出去的 "+nv12" 配置：那时 idx1 是 NV12，现在一律按 MJPEG 双格式处理
+    if (s == "h264+nv12")  return 6;
+    if (s == "h265+nv12")  return 7;
     return 0;                     // yuy2
 }
 

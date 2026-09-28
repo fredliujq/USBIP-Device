@@ -93,9 +93,9 @@ public partial class PlaylistDialog : Window
     /// 不走直通，于是拿 H.264 的规则去卡 H.265 素材，两边都不对。</summary>
     private string? PassthroughCodec => _cam.Format.ToLowerInvariant() switch
     {
-        "h264" or "h264+nv12" => "h264",
-        "h265" or "h265+nv12" => "h265",
-        _                     => null,
+        "h264" or "h264+mjpeg" or "h264+nv12" => "h264",
+        "h265" or "h265+mjpeg" or "h265+nv12" => "h265",
+        _                                     => null,
     };
 
     /// <summary>编码名显示用（探测返回的是 ffmpeg 的 codec 名）。</summary>
@@ -103,8 +103,10 @@ public partial class PlaylistDialog : Window
     {
         "h264"      => "H.264",
         "h265"      => "H.265/HEVC",
-        "h264+nv12" => "H.264（双格式含 NV12）",
-        "h265+nv12" => "H.265/HEVC（双格式含 NV12）",
+        "h264+mjpeg" => "H.264（双格式含 MJPEG）",
+        "h265+mjpeg" => "H.265/HEVC（双格式含 MJPEG）",
+        "h264+nv12"  => "H.264（双格式含 MJPEG）",   // 旧配置，idx1 已改用 MJPEG
+        "h265+nv12"  => "H.265/HEVC（双格式含 MJPEG）",
         "mjpeg"     => "MJPEG",
         "yuy2"      => "YUY2",
         _           => f,

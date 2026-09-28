@@ -408,39 +408,43 @@ static DWORD WINAPI EvtThread(LPVOID param)
                 st.Width  = s->W;
                 st.Height = s->H;
                 st.Fps    = s->Fps;
-                st.Format = (ULONG)InterlockedCompareExchange(&s->ReqFmt, 0, 0);
-                if (st.Format == 0) st.Format = (ULONG)s->Fmt;
+                /* 【双格式：idx1 的格式必须取描述符里的 s->Fmt，绝不能取上次协商
+                 * 结果 ReqFmt】
+                 * ReqFmt 的语义是"主机当前选定"的格式（可能是 idx1 也可能是 idx2）。
+                 * 以前把它当 idx1 回喂给 FormatByIndex，会形成死循环：一旦某次
+                 * COMMIT 选了 idx2，FormatByIndex(1) 就永远返回 idx2 的格式，
+                 * 之后任何应用 COMMIT idx1 都切不回来 —— 现象就是"AMCap 播过
+                 * H.265 之后，相机应用明明 COMMIT 了 idx1(NV12)，却仍按 H.265
+                 * 出帧 → 相机打不开，日志一直显示选定格式 h.265"。 */
+                st.Format = (ULONG)s->Fmt;
                 st.FormatIndex = (ULONG)InterlockedCompareExchange(&s->ReqFmtIdx, 0, 0);
                 st.DualFmt  = s->DualFmt;
                 st.Format2  = (ULONG)s->Fmt2;
                 st.PowerMode = (UCHAR)InterlockedCompareExchange(&s->UvcPowerMode, 0, 0);
 
-                /* 【双格式诊断】VS COMMIT（selector=UVC_VS_COMMIT_CONTROL）才打，
-                 * 一次开流只有几笔，不会刷屏。用来区分下面三种情况：
-                 *   DataLen=0            → 主机下发的数据阶段【根本没到本库】
-                 *                          （驱动侧把 TransferBuffer 判成了无效，
-                 *                           见 BusDriver/app_device.cpp 里那段
-                 *                           MmIsAddressValid 检查）—— 要改驱动；
-                 *   DataLen>0 且 idx=1   → 主机确实 COMMIT 的是 idx1(MJPEG)，
-                 *                          上层没问题，问题在描述符/应用协商；
-                 *   DataLen>0 且 idx=2   → 数据到了，看下面是否回写成 H.264。 */
+                /* 【双格式诊断】只在 Debug 版记录，打印放到 UvcClassControlEx 之后
+                 * （那时才是本次协商的结果）。一次开流只有几笔，不会刷屏。
+                 * 用来区分三种情况：
+                 *   DataLen=0            → 主机下发的数据阶段【根本没到本库】；
+                 *   DataLen>0 且 idx=1   → 主机 COMMIT 的是 idx1（兼容腿）；
+                 *   DataLen>0 且 idx=2   → 主机 COMMIT 的是 idx2（压缩腿）。 */
+#if defined(_DEBUG)
+                int   isVsCommit = 0;
+                ULONG hostIdxDbg = 0;
+                ULONG dataLenDbg = evt.DataLen;
                 {
-                    /* 只有【VS 接口的 SET_CUR + COMMIT】才打：VideoControl 那边的
+                    /* 只有【VS 接口的 SET_CUR + COMMIT】才算：VideoControl 那边的
                      * 请求（1~2 字节数据的 SET_CUR）里 selector 也常是 0x02，
-                     * 只看 selector 会把它们误当成 VS COMMIT 打出来。
+                     * 只看 selector 会把它们误当成 VS COMMIT。
                      * 判据与 uvc_control.c 的 VS/VC 分流完全一致。 */
                     USHORT wIdx = (USHORT)(evt.Setup[4] | ((USHORT)evt.Setup[5] << 8));
                     const int isVs = ((wIdx >> 8) == 0x03) || ((wIdx & 0xFF) == 0x01);
-                    if (hostToDev && isVs &&
-                        evt.Setup[1] == UVC_SET_CUR &&
-                        evt.Setup[3] == UVC_VS_COMMIT_CONTROL) {
-                        VCamLogLine("[VCamCam] port=%u COMMIT: DataLen=%u bFormatIndex=%u "
-                                    "dual=%d -> fmt=%u",
-                                    s->Port, evt.DataLen,
-                                    (inLen >= 3) ? reply[2] : 0u,
-                                    s->DualFmt, st.Format);
-                    }
+                    isVsCommit = (hostToDev && isVs &&
+                                  evt.Setup[1] == UVC_SET_CUR &&
+                                  evt.Setup[3] == UVC_VS_COMMIT_CONTROL) ? 1 : 0;
+                    hostIdxDbg = (inLen >= 3) ? (ULONG)reply[2] : 0u;
                 }
+#endif
 
                 int rc = UvcClassControlEx(&st, evt.Setup, reply,
                                            hostToDev ? inLen : (ULONG)sizeof(reply),
@@ -448,10 +452,24 @@ static DWORD WINAPI EvtThread(LPVOID param)
 
                 /* 回写应答过程中被更新的状态（Probe/Commit 会改格式索引） */
                 InterlockedExchange(&s->UvcPowerMode, (LONG)st.PowerMode);
-                if (st.FormatIndex != 0)
+                if (st.FormatIndex != 0) {
+                    /* 当前选定格式必须按【索引】推导，不能再写 st.Format —— 那是
+                     * idx1 的格式（见上面 st.Format 的赋值说明）；写它就会把
+                     * idx1/idx2 粘死在某一条腿上，之后再 COMMIT 也切不回来。 */
+                    const ULONG sel = ((st.FormatIndex == 2) && s->DualFmt)
+                                          ? (ULONG)s->Fmt2 : (ULONG)s->Fmt;
                     InterlockedExchange(&s->ReqFmtIdx, (LONG)st.FormatIndex);
-                if (st.Format != 0)
-                    InterlockedExchange(&s->ReqFmt, (LONG)st.Format);
+                    InterlockedExchange(&s->ReqFmt,    (LONG)sel);
+#if defined(_DEBUG)
+                    if (isVsCommit) {
+                        VCamLogLine("[VCamCam] port=%u COMMIT: DataLen=%u bFormatIndex=%u"
+                                    " -> 选中 idx%u 格式=%u（idx1=%u idx2=%u dual=%d）",
+                                    s->Port, dataLenDbg, hostIdxDbg,
+                                    (ULONG)st.FormatIndex, sel,
+                                    (ULONG)s->Fmt, (ULONG)s->Fmt2, s->DualFmt);
+                    }
+#endif
+                }
                 /* 双格式槽位：主机切换格式后立刻生效，否则会推错编码（黑屏） */
                 if (fmtChanged && s->DualFmt && st.Format != 0)
                     InterlockedExchange(&s->ReqFmt, (LONG)st.Format);
@@ -793,9 +811,13 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
     /* desc->Format（见 vcam_camera.h）：
      *   0=YUY2  1=MJPEG  2=H.264(Annex-B)  4=NV12  5=H.265(HEVC，Annex-B 直通)
      *   3=旧双格式：idx1=MJPEG + idx2=H.264（保留，兼容旧的 "dual" 配置）
-     *   6=NV12 + H.264 / 7=NV12 + H.265：新双格式 —— idx1=NV12（未压缩，兼容性好）、
-     *     idx2=压缩格式。不指定格式的应用默认取 idx1 直接出图，压缩格式由主机
-     *     COMMIT 显式选中（实测系统相机/微信/QQ/VLC3 对 H.264/H.265 采集不支持）。 */
+     *   6=MJPEG + H.264 / 7=MJPEG + H.265：新双格式 —— idx1=MJPEG、idx2=压缩格式。
+     *     【兼容腿改用 MJPEG，不用 NV12】MJPEG 是压缩帧，主机按帧长/标记取数，
+     *     不存在"未压缩格式行宽必须 256 对齐"的问题（NV12/YUY2 在 DShow/GraphEdit
+     *     那条渲染路径上有这个约束：实测 NV12 1920x1080、640x480、YUY2 320x240
+     *     画面逐行错位，而 1280x720 正常）；同时 MJPEG 是唯一所有应用
+     *     （DShow / MF / 微信 / QQ）都吃得下的格式，协商结果被粘住也不会打不开。
+     *     不指定格式的应用默认取 idx1 直接出图，压缩格式由主机 COMMIT 显式选中。 */
     ULONG fmt  = VCAM_FMT_YUY2;   /* 本槽位格式；双格式下 = idx1 */
     ULONG fmt2 = 0;               /* 双格式 idx2 的格式；0 = 单格式 */
     switch (desc->Format) {
@@ -804,8 +826,8 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
     case 3:  fmt = VCAM_FMT_MJPEG; fmt2 = VCAM_FMT_H264; break;
     case 4:  fmt = VCAM_FMT_NV12;  break;
     case 5:  fmt = VCAM_FMT_H265;  break;
-    case 6:  fmt = VCAM_FMT_NV12;  fmt2 = VCAM_FMT_H264; break;
-    case 7:  fmt = VCAM_FMT_NV12;  fmt2 = VCAM_FMT_H265; break;
+    case 6:  fmt = VCAM_FMT_MJPEG; fmt2 = VCAM_FMT_H264; break;
+    case 7:  fmt = VCAM_FMT_MJPEG; fmt2 = VCAM_FMT_H265; break;
     default: fmt = VCAM_FMT_YUY2;  break;
     }
     const int dualFmt = (fmt2 != 0);

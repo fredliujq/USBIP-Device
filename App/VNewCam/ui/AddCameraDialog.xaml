@@ -322,12 +322,15 @@
                 </Grid>
 
                 <!-- 双格式：不再单独列为一种帧格式，而是在 H.264 / H.265 上追加一路
-                     NV12（勾选才出现）。NV12 放 idx1：不指定格式的应用默认取 idx1，
-                     实测它们对 H.264 / H.265 采集全部不支持（黑屏）。 -->
-                <CheckBox x:Name="Nv12Check" Margin="0,10,0,0" Visibility="Collapsed"
+                     MJPEG（勾选才出现）。MJPEG 放 idx1：不指定格式的应用默认取 idx1，
+                     实测它们对 H.264 / H.265 采集全部不支持（黑屏）。
+                     兼容腿用 MJPEG 而不是 NV12：MJPEG 是压缩帧，主机按帧长/标记取数，
+                     没有"未压缩格式行宽必须 256 对齐"的约束（NV12 在 DShow/GraphEdit
+                     上 1920x1080、640x480 会画面逐行错位），且所有应用都吃得下。 -->
+                <CheckBox x:Name="DualCheck" Margin="0,10,0,0" Visibility="Collapsed"
                           Foreground="{StaticResource TextPrimary}"
-                          Content="同时提供 NV12 格式（兼容不支持 H.264/H.265 的应用）"
-                          ToolTip="描述符同时声明 NV12(idx1) 与上面选的压缩格式(idx2)，按主机 COMMIT 选定的格式出帧。"/>
+                          Content="同时提供 MJPEG 格式（兼容不支持 H.264/H.265 的应用）"
+                          ToolTip="描述符同时声明 MJPEG(idx1) 与上面选的压缩格式(idx2)，按主机 COMMIT 选定的格式出帧。"/>
 
                 <!-- 画质：与"摄像头名称"同一种展示（一行标签 + 输入框，宽度与其它输入框对齐）。
                      量纲随帧格式变：MJPEG 1-100，H.264 / 双格式 CRF 1-51。
