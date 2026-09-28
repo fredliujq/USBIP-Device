@@ -54,8 +54,9 @@ public partial class PlaylistDialog : Window
         _baseHint = when
             + $"\n新加入的文件必须与摄像头规格一致：{cam.Width}x{cam.Height} @ {cam.Fps}fps"
             + "（规格在添加摄像头时由首个素材决定，运行期改不了）。";
-        if (PassthroughOnly)
-            _baseHint += "\n本摄像头的帧格式走 H.264 直通（码流不改码），因此只接受 H.264 素材。";
+        if (PassthroughCodec is { } codec)
+            _baseHint += $"\n本摄像头的帧格式走 {ShowFormat(codec)} 直通（码流不改码），"
+                       + $"因此只接受 {ShowFormat(codec)} 素材。";
         HintText.Text = _baseHint;
 
         RefreshList(0);
@@ -85,13 +86,17 @@ public partial class PlaylistDialog : Window
                    .OrderBy(i => i)
                    .ToList();
 
-    /// <summary>本摄像头的压缩腿是否走直通（码流不改码）：H.264 / H.265，
-    /// 以及它们的双格式（"h264+nv12" / "h265+nv12"）—— 双格式同样声明了直通腿。</summary>
-    private bool PassthroughOnly =>
-        string.Equals(_cam.Format, "h264", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(_cam.Format, "h265", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(_cam.Format, "h264+nv12", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(_cam.Format, "h265+nv12", StringComparison.OrdinalIgnoreCase);
+    /// <summary>本摄像头的直通腿要求源用哪种编码（null = 不走直通，任何编码都能转）。
+    /// H.264 / H.265 以及它们的双格式（"h264+nv12" / "h265+nv12"）都声明了直通腿，
+    /// 双格式按主编码判断。
+    /// 【必须按编码分别判断】：以前这里写死成"是不是 h264"，H.265 摄像头会被判成
+    /// 不走直通，于是拿 H.264 的规则去卡 H.265 素材，两边都不对。</summary>
+    private string? PassthroughCodec => _cam.Format.ToLowerInvariant() switch
+    {
+        "h264" or "h264+nv12" => "h264",
+        "h265" or "h265+nv12" => "h265",
+        _                     => null,
+    };
 
     /// <summary>编码名显示用（探测返回的是 ffmpeg 的 codec 名）。</summary>
     private static string ShowFormat(string f) => f switch
@@ -131,14 +136,18 @@ public partial class PlaylistDialog : Window
                 rejected.Add($"{System.IO.Path.GetFileName(f)}：无法识别（文件可能损坏或后台不可用）");
                 continue;
             }
-            // 「直通的只接受直通的」：H.264 直通腿不改码，混进非 H.264 素材时库内会
-            // 直接跳过那个文件（日志："直通失败: 源编码为 xxx，该文件被跳过"）——
-            // 与其"加进去了却不播"，不如在这里就挡掉。
-            if (PassthroughOnly &&
-                !string.Equals(v.Format, "h264", StringComparison.OrdinalIgnoreCase))
+            // 「直通的只接受直通的」：直通腿不改码，混进别的编码时库内会直接跳过那个
+            // 文件（日志："直通失败: 源编码为 xxx，该文件被跳过"）——与其"加进去了
+            // 却不播"，不如在这里就挡掉。按【本摄像头自己的直通编码】判断
+            // （H.265 摄像头就该只接受 H.265），不再写死 h264。
+            var vfmt = v.Format.ToLowerInvariant();
+            if (vfmt == "hevc") vfmt = "h265";     // 兼容探测侧返回 ffmpeg 编码名
+            if (PassthroughCodec is { } ptCodec &&
+                !string.Equals(vfmt, ptCodec, StringComparison.OrdinalIgnoreCase))
             {
-                rejected.Add($"{System.IO.Path.GetFileName(f)}：编码为 {ShowFormat(v.Format)}，"
-                             + "而本摄像头走 H.264 直通，只接受 H.264 素材");
+                rejected.Add($"{System.IO.Path.GetFileName(f)}：编码为 {ShowFormat(vfmt)}，"
+                             + $"而本摄像头走 {ShowFormat(ptCodec)} 直通，"
+                             + $"只接受 {ShowFormat(ptCodec)} 素材");
                 continue;
             }
             if (v.Width != _cam.Width || v.Height != _cam.Height)

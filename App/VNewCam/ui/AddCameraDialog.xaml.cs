@@ -450,10 +450,18 @@ public partial class AddCameraDialog : Window
             // 填了 59.94 怎么变成 60"），这里在探测阶段就四舍五入，所见即所存。
             FpsBox.Text = ((int)Math.Round(v.Fps)).ToString(
                 System.Globalization.CultureInfo.InvariantCulture);
-        // 默认 MJPEG：压缩传输，高分辨率（4K）也能在 USB 2.0 带宽内出图；
-        // YUY2 未经压缩，4K@60 需 ~1GB/s 远超 USB2.0 的 ~24MB/s 实际 ISO 带宽。
-        // 源是 H.264 时沿用 h264（VCamBus 下可免转码直推），其余未知格式回落 MJPEG。
-        FormatBox.SelectedIndex = v.Format == "h264" ? 3 : 2;
+        // 按源编码自动选帧格式（VCamBus 下 H.264 / H.265 都能免转码直推）：
+        //   H.264      -> 3 (H.264)
+        //   H.265/HEVC -> 4 (H.265)
+        // 其余（MJPEG / YUY2 / 未知）回落 MJPEG：压缩传输，高分辨率（4K）也能在
+        // USB 2.0 带宽内出图；YUY2 未压缩，4K@60 需 ~1GB/s 远超 USB2.0 实际 ISO 带宽。
+        // 注意用 ToLowerInvariant：探测返回的编码名大小写不保证统一。
+        FormatBox.SelectedIndex = v.Format.ToLowerInvariant() switch
+        {
+            "h264"              => 3,
+            "h265" or "hevc"    => 4,
+            _                   => 2,
+        };
         // 这是探测完视频后的程序设值，不是用户切驱动，不能触发降级
         UpdateFormatAvailability(userDriven: false);
     }
