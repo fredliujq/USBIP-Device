@@ -66,6 +66,17 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
     </ClCompile>
+    <!-- 生成前事件：先把"生成后事件要拷进去"的目标目录建出来。
+         各工程（Camera / Usbip / 后端）的生成后事件是直接 copy / xcopy 到
+         SDK\Lib 与 RunFiles\<配置>，目录不存在时 copy 直接失败、整个生成报错
+         （全新克隆、或清空过产物目录后必现）。MediaCommon 是这些工程最底层的
+         依赖，由它最先执行，能保证后面所有工程拷贝时目录都已就绪。
+         用 $(Configuration) 而不是写死 Debug：Release 同样需要 RunFiles\Release。 -->
+    <PreBuildEvent>
+      <Message>建立 SDK\Lib 与 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib"
+if not exist "$(ProjectDir)..\..\RunFiles\$(Configuration)" mkdir "$(ProjectDir)..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib" &gt;nul
 copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</Command>
@@ -85,6 +96,12 @@ copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
+    <!-- 生成前事件：同 Debug 配置，见上面的说明 -->
+    <PreBuildEvent>
+      <Message>建立 SDK\Lib 与 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib"
+if not exist "$(ProjectDir)..\..\RunFiles\$(Configuration)" mkdir "$(ProjectDir)..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib" &gt;nul
 copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</Command>

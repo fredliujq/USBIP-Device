@@ -71,6 +71,19 @@
       <!-- 导出由 vcam_log.h 里的 VCAM_LOG_API（dllexport）提供，无需 .def。 -->
       <AdditionalDependencies>kernel32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <!-- 生成前：vcamlog 是这批工程里最先跑到【生成后事件】的那个（它不依赖
+         别的工程，且在解决方案工程表里靠前），所以由它先把"生成后事件要拷
+         进去"的目录建出来。
+         为什么必须建：目标目录不存在时，cmd 的 copy 会把目标当成【文件名】，
+         在 SDK\ 下建出一个叫 lib 的空文件（不是目录），之后所有工程的库拷贝
+         都往这个文件里覆盖 —— SDK\Lib 里一个库都没有，链接时
+         camera-D.lib / media_common-D.lib 全部报 LNK1104。
+         用 $(Configuration) 而不是写死 Debug：Release 同样需要 RunFiles\Release。 -->
+    <PreBuildEvent>
+      <Message>建立 SDK\Lib 与 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib"
+if not exist "$(ProjectDir)..\..\RunFiles\$(Configuration)" mkdir "$(ProjectDir)..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>copy $(OutDir)$(TargetName)$(TargetExt)  ..\SDK\lib
 copy $(OutDir)$(TargetName).lib  ..\SDK\lib</Command>
@@ -97,6 +110,12 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib</Command>
       <!-- 同 Debug：导出由 VCAM_LOG_API（dllexport）提供，无需 .def。 -->
       <AdditionalDependencies>kernel32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <!-- 生成前：同 Debug 配置，见上面的说明 -->
+    <PreBuildEvent>
+      <Message>建立 SDK\Lib 与 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib"
+if not exist "$(ProjectDir)..\..\RunFiles\$(Configuration)" mkdir "$(ProjectDir)..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Command>copy $(OutDir)$(TargetName)$(TargetExt)  ..\SDK\lib
 copy $(OutDir)$(TargetName).lib  ..\SDK\lib</Command>

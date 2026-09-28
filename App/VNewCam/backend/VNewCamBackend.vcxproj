@@ -109,13 +109,19 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
+    <!-- 生成前：目标目录不存在时，生成后事件的 copy / xcopy 会失败（cmd 会把
+         不存在的目标当成文件名，建出个同名的空文件）。先兜底建目录。 -->
+    <PreBuildEvent>
+      <Message>建立 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Message>Copying FFmpeg runtime DLLs + camera-D.dll to backend output</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll ..\..\..\RunFiles\Debug\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Debug\
-xcopy /Y /D "..\..\..\RunFiles\FFMpegDll\*.dll" ..\..\..\RunFiles\Debug\
+xcopy /Y /D "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -143,13 +149,18 @@ xcopy /Y /D "..\..\..\RunFiles\FFMpegDll\*.dll" ..\..\..\RunFiles\Debug\
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
+    <!-- 生成前：同 Debug 配置，见上面的说明 -->
+    <PreBuildEvent>
+      <Message>建立 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
     <PostBuildEvent>
       <Message>Copying FFmpeg runtime DLLs + camera-R.dll to backend output</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll ..\..\..\RunFiles\Release\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Release\
-xcopy /Y /D "..\..\..\RunFiles\FFMpegDll\*.dll" ..\..\..\RunFiles\Release\
+xcopy /Y /D "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>

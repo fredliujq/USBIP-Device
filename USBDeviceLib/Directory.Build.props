@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  USBDeviceLib\Directory.Build.props
+  ===================================================================
+  本目录树下所有工程（Camera / CameraDll / MediaCommon / Usbip / UsbipDll /
+  Mouse / MouseDll / vcamlog）自动导入本文件。
+
+  作用：每个工程在开始生成前，先确保下面两个"生成后事件要拷进去"的目录存在：
+    1) USBDeviceLib\SDK\Lib            —— 所有库的 .lib/.dll 汇聚处（各工程
+                                          生成后事件 copy 到这里；消费者用
+                                          ..\SDK\Lib 作为库搜索路径）
+    2) <仓库>\RunFiles\<配置>          —— 运行/部署目录
+
+  【为什么必须每个工程都做一次，而不是只在 MediaCommon 里做】
+  这些工程之间没有全部互相依赖（例如 Mouse / vcamlog 不依赖 MediaCommon），
+  多核并行生成时谁先跑到"生成后事件"是不确定的。只要最先跑到的那个工程
+  发现目标目录不存在，cmd 的 copy 就会把目标当成【文件名】，
+  在当前目录建出一个叫 lib 的文件（不是目录）—— 之后所有 copy 都往这个
+  文件里覆盖，SDK\Lib 里一个库都没有，消费者链接时报
+  LNK1104: 无法打开文件"camera-D.lib"。
+  所以兜底必须放在"每个工程自己的生成前"，与谁先谁后无关。
+
+  用 $(Configuration) 而不是写死 Debug：Release 同样需要 RunFiles\Release。
+-->
+<Project>
+  <Target Name="VCamEnsureOutputDirs" BeforeTargets="PrepareForBuild;Build">
+    <MakeDir Directories="$(MSBuildThisFileDirectory)SDK\Lib;$(MSBuildThisFileDirectory)..\RunFiles\$(Configuration)" />
+  </Target>
+</Project>
