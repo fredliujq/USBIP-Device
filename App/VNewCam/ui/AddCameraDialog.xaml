@@ -1,0 +1,374 @@
+<Window x:Class="VNewCam.AddCameraDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="添加摄像头" Width="450" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Background="#F3F4F6" FontFamily="Microsoft YaHei UI" FontSize="13">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Accent" Color="#2563EB"/>
+        <SolidColorBrush x:Key="AccentHover" Color="#1D4ED8"/>
+        <SolidColorBrush x:Key="BorderBrush" Color="#E5E7EB"/>
+        <SolidColorBrush x:Key="TextPrimary" Color="#1F2937"/>
+        <SolidColorBrush x:Key="TextSecondary" Color="#6B7280"/>
+
+        <!-- 字号只在窗口上定一次（FontSize=13），控件/标签这里不再各写各的
+             —— 以前 11/12/13 混用，看着"一些大一些小"，而且默认字号跟随系统，
+             换台机器就变样 -->
+        <Style x:Key="FieldLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="FieldBox" TargetType="TextBox">
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="BorderBrush" Value="#D1D5DB"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <!-- 最小高度：与下拉框（下面 ComboBox 样式）取同一个值，保证一行里两者等高。
+                 用 MinHeight 而不是 Height —— 定死高度时，一旦字号/字体度量比预期大
+                 （换系统、换缩放），文字下半边就被裁掉。 -->
+            <Setter Property="MinHeight" Value="32"/>
+            <Style.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- 带占位提示的输入框：内容为空时在框内显示浅灰提示，聚焦或已有内容就不显示。
+             提示文字写在 Tag 上（这些输入框的 Tag 没有别的用途）。
+             模板里必须保留 PART_ContentHost，否则输入框无法录入。 -->
+        <Style x:Key="HintBox" TargetType="TextBox" BasedOn="{StaticResource FieldBox}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <Grid>
+                                <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}"
+                                           Margin="{TemplateBinding Padding}"
+                                           VerticalAlignment="Center"
+                                           Foreground="#9CA3AF" TextTrimming="CharacterEllipsis"
+                                           IsHitTestVisible="False" Visibility="Collapsed"/>
+                                <ScrollViewer x:Name="PART_ContentHost"
+                                              Margin="{TemplateBinding Padding}"
+                                              VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <!-- 空 -> 显示提示 -->
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="Hint" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <!-- 聚焦 -> 藏提示 + 边框点亮（放在后面，覆盖上面的"空"）-->
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="Hint" Property="Visibility" Value="Collapsed"/>
+                                <Setter TargetName="Bd" Property="BorderBrush"
+                                        Value="{StaticResource Accent}"/>
+                            </Trigger>
+                            <!-- 禁用（编辑摄像头时文件框就是这个状态）-> 灰底灰字，
+                                 一眼看出"不能改"，而不是"能点但没反应" -->
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="#F3F4F6"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#E5E7EB"/>
+                                <Setter Property="Foreground" Value="#9CA3AF"/>
+                                <Setter TargetName="Hint" Property="Foreground" Value="#C2C7CE"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 下拉框：白底。系统默认主题（Aero2）的 ComboBox 模板把关闭态的填充色写死在
+             模板内的 Border 里，外层 Border 用的 TemplateBinding Background 被它盖住，
+             所以只设 Background="White" 不生效 —— 看上去一片灰，像被禁用了。这里直接给
+             出模板：白底 + 浅灰边框，只有真的 Disabled 时才变灰。
+             注意：模板里必须保留 PART_EditableTextBox，否则 IsEditable="True" 会失效
+             （图像大小 / 帧率是可编辑下拉框，靠它才能手输）。 -->
+        <Style TargetType="ComboBox">
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="BorderBrush" Value="#D1D5DB"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <!-- 最小高度与输入框（FieldBox / HintBox）取同一个值：一行里两者等高 -->
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid x:Name="templateRoot" SnapsToDevicePixels="True">
+                            <Border x:Name="Bd" CornerRadius="4"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"/>
+                            <ContentPresenter x:Name="ContentSite" Margin="{TemplateBinding Padding}"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center"
+                                              IsHitTestVisible="False"/>
+                            <Path x:Name="Arrow" Data="M0,0 L4,4 L8,0" Stroke="#6B7280"
+                                  StrokeThickness="1.4" HorizontalAlignment="Right"
+                                  VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <ToggleButton Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="Transparent"/>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <!-- 可编辑模式的输入框：必须排在 ToggleButton 之后（后画的在上面），
+                                 否则整块被 ToggleButton 挡住，敲不进字。
+                                 上下留白要和 ContentSite 的 Padding 一致（这里都是 6），否则可编辑
+                                 下拉框（图像大小 / 帧率）会比普通下拉框矮一截，看着"变小了"；
+                                 右边留 26 给箭头，别让文字压到箭头上。 -->
+                            <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed"
+                                     Margin="8,5,26,5" Padding="0" BorderThickness="0"
+                                     Background="Transparent"
+                                     Foreground="{TemplateBinding Foreground}"
+                                     VerticalContentAlignment="Center"/>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True"
+                                   Focusable="False" IsOpen="{TemplateBinding IsDropDownOpen}">
+                                <!-- 弹出列表要"一眼看出是浮起来的一层"：不能用白色（卡片就是白的，
+                                     糊在一起），也不能用对话框底色 #F3F4F6（同色，同样分不出来）。
+                                     取主色蓝的浅色调 #EFF6FF，配 #BFDBFE 边框，和上下两层都拉开。 -->
+                                <Border MinWidth="{Binding ActualWidth, ElementName=templateRoot}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}" Margin="0,2,0,0"
+                                        Background="#EFF6FF" CornerRadius="4"
+                                        BorderBrush="#BFDBFE" BorderThickness="1">
+                                    <ScrollViewer Margin="2" SnapsToDevicePixels="True">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEditable" Value="True">
+                                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="ContentSite" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#9CA3AF"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                            </Trigger>
+                            <Trigger Property="IsDropDownOpen" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="#F3F4F6"/>
+                                <Setter Property="Foreground" Value="#9CA3AF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 弹出列表里的一项：底色换成浅蓝后，系统默认那种"更浅一档的灰"高亮就看不出来了，
+             这里按主色蓝配一组：悬停浅蓝、选中稍深蓝，与弹层底色同族、层次清楚 -->
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="3"
+                                Margin="2,1" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#DBEAFE"/>
+                            </Trigger>
+                            <!-- 放在后面：既悬停又选中时以选中色为准 -->
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#BFDBFE"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 主按钮 -->
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource Accent}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0,8"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource AccentHover}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Opacity" Value="0.85"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <!-- 次要按钮 -->
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="#D1D5DB"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="0,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#F9FAFB"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Opacity" Value="0.8"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="20">
+        <!-- 模式选择卡片：两个来源并排一行（下面不再各带一段说明文字） -->
+        <Border Background="White" CornerRadius="8" Padding="14"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="28"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <RadioButton Grid.Column="0" x:Name="LocalRadio" Content="本地摄像头" GroupName="Mode"
+                             FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                             VerticalAlignment="Center" Checked="OnModeChanged"/>
+                <RadioButton Grid.Column="2" x:Name="NetRadio" Content="网络摄像头（USB/IP 服务器）" GroupName="Mode"
+                             FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                             VerticalAlignment="Center" Checked="OnModeChanged"/>
+            </Grid>
+        </Border>
+
+        <!-- 基本信息卡片 -->
+        <Border Background="White" CornerRadius="8" Padding="14" Margin="0,12,0,0"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+            <StackPanel>
+                <TextBlock Text="摄像头名称" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="NameBox" Text="VCamCam" Style="{StaticResource HintBox}"
+                         Tag="例如：VCamCam"/>
+
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="图像大小" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="ResolutionBox" IsEditable="True" Text="640x480">
+                            <ComboBoxItem Content="640x480"/>
+                            <ComboBoxItem Content="800x600"/>
+                            <ComboBoxItem Content="1024x768"/>
+                            <ComboBoxItem Content="1280x720"/>
+                            <ComboBoxItem Content="1920x1080"/>
+                            <ComboBoxItem Content="2560x1440"/>
+                            <ComboBoxItem Content="3840x2160"/>
+                        </ComboBox>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="帧率（fps）" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="FpsBox" IsEditable="True" Text="30">
+                            <ComboBoxItem Content="15"/>
+                            <ComboBoxItem Content="24"/>
+                            <ComboBoxItem Content="25"/>
+                            <ComboBoxItem Content="30"/>
+                            <ComboBoxItem Content="50"/>
+                            <ComboBoxItem Content="60"/>
+                            <ComboBoxItem Content="120"/>
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
+
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="帧格式" Style="{StaticResource FieldLabel}"/>
+                        <!-- 顺序：未压缩的两种放最前（YUY2 / NV12），其后才是压缩格式。
+                             原来 NV12 排在 H.264 之后，未压缩与压缩交错，看着没有规律。 -->
+                        <ComboBox x:Name="FormatBox" SelectedIndex="2" SelectionChanged="OnFormatChanged">
+                            <ComboBoxItem Content="YUY2（兼容性最好，未压缩）"/>
+                            <ComboBoxItem x:Name="FmtNv12" Content="NV12（未压缩 4:2:0）"
+                                          ToolTip="UVC 未压缩格式，guidFormat=NV12，半平面 4:2:0，帧长 W*H*3/2。由源视频解码后输出，不编码。"/>
+                            <ComboBoxItem Content="MJPEG（压缩传输）"/>
+                            <ComboBoxItem x:Name="FmtH264" Content="H.264（仅 VCamBus）"
+                                          ToolTip="UVC 1.5 帧基格式。系统相机/微信/QQ/VLC3 等不支持，仅 GraphEdit、VLC4、ffmpeg 等可采集。"/>
+                            <ComboBoxItem x:Name="FmtH265" Content="H.265 / HEVC（仅直通，仅 VCamBus）"
+                                          ToolTip="UVC 1.5 帧基格式，guidFormat=H265。本库不提供 HEVC 编码器，仅当源文件本身是 HEVC 且分辨率一致时可直通；非 HEVC 源无帧输出。"/>
+                        </ComboBox>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="USB 版本" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="UsbBox" SelectedIndex="0">
+                            <ComboBoxItem Content="USB 2.0"/>
+                            <ComboBoxItem Content="USB 3.0"/>
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 双格式：不再单独列为一种帧格式，而是在 H.264 / H.265 上追加一路
+                     NV12（勾选才出现）。NV12 放 idx1：不指定格式的应用默认取 idx1，
+                     实测它们对 H.264 / H.265 采集全部不支持（黑屏）。 -->
+                <CheckBox x:Name="Nv12Check" Margin="0,10,0,0" Visibility="Collapsed"
+                          Foreground="{StaticResource TextPrimary}"
+                          Content="同时提供 NV12 格式（兼容不支持 H.264/H.265 的应用）"
+                          ToolTip="描述符同时声明 NV12(idx1) 与上面选的压缩格式(idx2)，按主机 COMMIT 选定的格式出帧。"/>
+
+                <!-- 画质：与"摄像头名称"同一种展示（一行标签 + 输入框，宽度与其它输入框对齐）。
+                     量纲随帧格式变：MJPEG 1-100，H.264 / 双格式 CRF 1-51。
+                     打开时预填「设置 → 编解码参数」里的全局值，可直接改。 -->
+                <StackPanel x:Name="CodecPanel" Margin="0,12,0,0">
+                    <TextBlock x:Name="QualityLabel" Text="画质（1-100）"
+                               Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="QualityBox" Style="{StaticResource HintBox}"
+                             Tag="留空 = 跟随全局设置"
+                             ToolTip="默认取「设置 → 编解码参数」里的全局值，可在此单独修改"/>
+                </StackPanel>
+
+                <StackPanel Margin="0,12,0,0" x:Name="DriverGroup">
+                    <TextBlock Text="挂载驱动（本地模式，多驱动并存时选择用哪个添加）"
+                               Style="{StaticResource FieldLabel}"/>
+                    <ComboBox x:Name="DriverBox" SelectionChanged="OnDriverChanged"
+                              ToolTip="选择用哪个已装驱动添加本地摄像头；H.264 / H.265 仅 VCamBus 支持"/>
+                </StackPanel>
+
+                <TextBlock Text="视频文件（可选，留空显示彩条；分辨率/帧率按此文件自动填）"
+                           Style="{StaticResource FieldLabel}" Margin="0,12,0,4"/>
+                <DockPanel>
+                    <Button x:Name="BrowseBtn" DockPanel.Dock="Right" Content="浏览..." Padding="14,5"
+                            MinHeight="32" Margin="8,0,0,0" Click="OnBrowseVideo"
+                            Style="{StaticResource SecondaryButton}"/>
+                    <TextBox x:Name="VideoBox" Style="{StaticResource HintBox}"
+                             Tag="留空则显示彩条"
+                             ToolTip="关联的视频文件路径"/>
+                </DockPanel>
+                <!-- 编辑模式才显示：这里不能改文件，改文件请双击主窗口列表的那一行 -->
+                <TextBlock x:Name="VideoHintText" Visibility="Collapsed" TextWrapping="Wrap"
+                           Style="{StaticResource FieldLabel}" Margin="0,4,0,0"
+                           Text="视频文件不在这里修改。请【双击主窗口列表里的这一行】增删/排序文件 —— 之后加入的文件，分辨率与帧率必须与首次添加时选的素材一致。"/>
+            </StackPanel>
+        </Border>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button x:Name="OkButton" Content="添加摄像头" Width="120" Style="{StaticResource PrimaryButton}"
+                    Click="OnOk" IsDefault="True"/>
+            <Button Content="取消" Width="90" Margin="10,0,0,0" Style="{StaticResource SecondaryButton}"
+                    Click="OnCancel" IsCancel="True"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

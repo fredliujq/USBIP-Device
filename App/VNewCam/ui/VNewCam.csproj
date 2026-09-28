@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>VNewCam</AssemblyName>
+    <RootNamespace>VNewCam</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <!-- 后端 C++ 工程（标准 VS2022 工程 backend\VNewCamBackend.vcxproj，非 CMake）：
+       Build 前显式构建后端（MSBuild task，Properties 用 name=value 语法避免 MSB3100）；
+       Platform 固定 x64（后端工程只有 x64 平台）。
+       dotnet CLI（MSBuildRuntimeType=Core）加载不了 VC++ 工具集（MSB4278），
+       此时跳过构建、仅由 CopyBackendExe 从已构建产物复制。 -->
+  <Target Name="BuildBackend" BeforeTargets="Build" Condition="'$(MSBuildRuntimeType)' != 'Core' and Exists('..\backend\VNewCamBackend.vcxproj')">
+    <MSBuild Projects="..\backend\VNewCamBackend.vcxproj" Properties="Configuration=$(Configuration);Platform=x64" />
+  </Target>
+
+  <!-- 后端 exe + FFmpeg DLL 复制：
+       Build 后复制到 UI 输出目录（$(OutDir)，UI 启动时从 BaseDirectory 拉起后端）；
+       Publish 后额外复制到发布目录（$(PublishDir)）。
+       后端输出固定为 ..\build\backend\$(Configuration)\（见后端 vcxproj OutDir）。
+       驱动包资源【不做自动拷贝】：由部署时手工放到 <exe>\drivers\<id>\。 -->
+  <ItemGroup>
+    <_BackendBin Include="..\build\backend\$(Configuration)\VNewCamBackend.exe" Condition="Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')" />
+    <_BackendBin Include="..\build\backend\Release\VNewCamBackend.exe" Condition="!Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')&#xD;&#xA;                            and Exists('..\build\backend\Release\VNewCamBackend.exe')" />
+    <!-- 后端运行时依赖的 FFmpeg DLL（后端 vcxproj post-build 复制到其输出目录） -->
+    <_BackendBin Include="..\build\backend\$(Configuration)\*.dll" Condition="Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')" />
+    <_BackendBin Include="..\build\backend\Release\*.dll" Condition="!Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')&#xD;&#xA;                            and Exists('..\build\backend\Release\VNewCamBackend.exe')" />
+  </ItemGroup>
+
+  <Target Name="CopyBackendExe" AfterTargets="Build">
+    <Copy SourceFiles="@(_BackendBin)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyBackendToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="@(_BackendBin)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
+    <Exec Command="xcopy /Y /D /I &quot;$(OutDir)$(TargetName).exe&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;xcopy /Y /D /I &quot;$(OutDir)$(TargetName).dll&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;xcopy /Y /D /I &quot;$(OutDir)$(TargetName).deps.json&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;xcopy /Y /D /I &quot;$(OutDir)$(TargetName).runtimeconfig.json&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;&#xD;&#xA;" />
+  </Target>
+
+</Project>

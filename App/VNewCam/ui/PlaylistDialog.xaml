@@ -1,0 +1,130 @@
+<Window x:Class="VNewCam.PlaylistDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="视频文件播放列表" Width="660" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Background="#F3F4F6" FontFamily="Microsoft YaHei UI" FontSize="13">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Accent" Color="#2563EB"/>
+        <SolidColorBrush x:Key="TextPrimary" Color="#1F2937"/>
+        <SolidColorBrush x:Key="TextSecondary" Color="#6B7280"/>
+
+        <!-- 按钮统一用主色（浅底主色用于次要操作），避免灰底被当成"禁用" -->
+        <Style x:Key="DlgButton" TargetType="Button">
+            <Setter Property="Background" Value="#E8EFFD"/>
+            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" CornerRadius="5" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource DlgButton}">
+            <Setter Property="Background" Value="{StaticResource Accent}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <!-- 列表项：选中给一层浅蓝底，悬停再浅一点；行内容用模板排版 -->
+        <Style x:Key="PlaylistRow" TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="6,5"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#F3F4F6"/>
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="#DBEAFE"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="16">
+        <TextBlock x:Name="HeadText" FontSize="15" FontWeight="SemiBold"
+                   Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap"/>
+        <TextBlock Text="顺序即播放顺序：从上到下播完最后一个再回到第一个。列表留空 = 显示彩条。"
+                   Foreground="{StaticResource TextSecondary}"
+                   TextWrapping="Wrap" Margin="0,4,0,10"/>
+
+        <Border Background="White" BorderBrush="#D1D5DB" BorderThickness="1" CornerRadius="4">
+            <ListBox x:Name="VideoList" Height="230" BorderThickness="0" Background="Transparent"
+                     SelectionMode="Extended" Padding="2"
+                     HorizontalContentAlignment="Stretch"
+                     ItemContainerStyle="{StaticResource PlaylistRow}"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="30"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <!-- 序号 = 播放顺序 -->
+                            <TextBlock Grid.Column="0" Text="{Binding Index}"
+                                       TextAlignment="Right" VerticalAlignment="Center"
+                                       Margin="0,0,10,0" Foreground="{StaticResource TextSecondary}"/>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="{Binding Name}"
+                                           Foreground="{StaticResource TextPrimary}"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Folder}"
+                                           Foreground="{StaticResource TextSecondary}"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/>
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="{Binding StateText}"
+                                       VerticalAlignment="Center" Margin="10,0,2,0">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Missing}" Value="True">
+                                                <Setter Property="Foreground" Value="#DC2626"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+            <Button Content="添加文件..." Style="{StaticResource DlgButton}" Click="OnAddVideos"/>
+            <Button Content="上移" Style="{StaticResource DlgButton}" Margin="8,0,0,0" Click="OnMoveUp"/>
+            <Button Content="下移" Style="{StaticResource DlgButton}" Margin="8,0,0,0" Click="OnMoveDown"/>
+            <Button Content="删除选中" Style="{StaticResource DlgButton}" Margin="8,0,0,0"
+                    Click="OnRemove"/>
+        </StackPanel>
+
+        <TextBlock x:Name="HintText" Foreground="{StaticResource TextSecondary}"
+                   TextWrapping="Wrap" Margin="0,10,0,0"/>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="保存" Style="{StaticResource PrimaryButton}" MinWidth="104"
+                    Padding="20,8" Click="OnOk"/>
+            <Button Content="取消" Style="{StaticResource DlgButton}" MinWidth="104"
+                    Padding="20,8" Margin="10,0,0,0" Click="OnCancel"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -1,0 +1,353 @@
+<Window x:Class="H264UVCTranscoder.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:local="clr-namespace:H264UVCTranscoder"
+        mc:Ignorable="d"
+        Title="H.264 UVC 直通转码工具"
+        Width="1300" Height="840" MinWidth="1040" MinHeight="640"
+        Background="{StaticResource Brush.Bg}"
+        UseLayoutRounding="True"
+        WindowStartupLocation="CenterScreen">
+
+    <Window.Resources>
+        <local:PercentConverter x:Key="PercentConverter"/>
+
+        <Style x:Key="CardLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Brush.Dim}"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style x:Key="ValueText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Brush.Text}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- 状态文字颜色 -->
+        <Style x:Key="StateText" TargetType="TextBlock" BasedOn="{StaticResource ValueText}">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding StateText}" Value="排队中"><Setter Property="Foreground" Value="{StaticResource Brush.Dim}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StateText}" Value="转码中"><Setter Property="Foreground" Value="{StaticResource Brush.Accent}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StateText}" Value="成功"><Setter Property="Foreground" Value="{StaticResource Brush.Ok}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StateText}" Value="失败"><Setter Property="Foreground" Value="{StaticResource Brush.Danger}"/></DataTrigger>
+                <DataTrigger Binding="{Binding StateText}" Value="已取消"><Setter Property="Foreground" Value="{StaticResource Brush.Warn}"/></DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="AccentProgressBar" TargetType="ProgressBar">
+            <Setter Property="Height" Value="8"/>
+            <Setter Property="Foreground" Value="{StaticResource Brush.Accent}"/>
+            <Setter Property="Background" Value="{StaticResource Brush.Border}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- ============ 头部 ============ -->
+        <Border Grid.Row="0" Background="{StaticResource Brush.Panel}" CornerRadius="10" Padding="18,12" Margin="0,0,0,12">
+            <TextBlock Text="H.264 → UVC 直通转码" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
+        </Border>
+
+        <!-- ============ 中部：左任务列表 / 右设置 ============ -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2.3*"/>
+                <ColumnDefinition Width="340"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 左：任务列表 + 总体进度 -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" Background="{StaticResource Brush.Panel}" CornerRadius="10" Padding="10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="4,2,4,10">
+                        <TextBlock Text="任务列表" FontSize="14" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TxtListCount" DockPanel.Dock="Right" Foreground="{StaticResource Brush.Dim}" Text="0 个文件"/>
+                    </DockPanel>
+                    <DataGrid x:Name="Grid" Grid.Row="1"
+                              AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="True"
+                              HeadersVisibility="Column" SelectionMode="Extended" SelectionUnit="FullRow"
+                              IsReadOnly="True" RowHeight="44"
+                              Background="Transparent" BorderThickness="0" GridLinesVisibility="All"
+                              HorizontalGridLinesBrush="{StaticResource Brush.Border}"
+                              VerticalGridLinesBrush="{StaticResource Brush.Border}"
+                              Foreground="{StaticResource Brush.Text}"
+                              AlternationCount="2"
+                              SelectionChanged="Grid_SelectionChanged">
+                        <DataGrid.RowStyle>
+                            <Style TargetType="DataGridRow">
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Style.Triggers>
+                                    <Trigger Property="AlternationIndex" Value="1">
+                                        <Setter Property="Background" Value="{StaticResource Brush.Card}"/>
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter Property="Background" Value="#264F78"/>
+                                        <Setter Property="Foreground" Value="White"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGrid.RowStyle>
+                        <DataGrid.ColumnHeaderStyle>
+                            <Style TargetType="DataGridColumnHeader">
+                                <Setter Property="Background" Value="{StaticResource Brush.Card}"/>
+                                <Setter Property="Foreground" Value="{StaticResource Brush.Text}"/>
+                                <Setter Property="FontSize" Value="12"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter Property="Padding" Value="8,7"/>
+                                <Setter Property="BorderBrush" Value="{StaticResource Brush.BorderStrong}"/>
+                                <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                            </Style>
+                        </DataGrid.ColumnHeaderStyle>
+                        <DataGrid.CellStyle>
+                            <Style TargetType="DataGridCell">
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Setter Property="BorderThickness" Value="0"/>
+                                <Setter Property="Padding" Value="6,0"/>
+                                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                                <Style.Triggers>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="Foreground" Value="White"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGrid.CellStyle>
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="转码" Width="58" CanUserSort="False" IsReadOnly="False">
+                                <DataGridTemplateColumn.HeaderTemplate>
+                                    <DataTemplate>
+                                        <CheckBox x:Name="CbSelAll" Content="转码"
+                                                  Checked="CbSelAll_Changed" Unchecked="CbSelAll_Changed"
+                                                  ToolTip="点击切换 全选 / 全部不选"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.HeaderTemplate>
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="状态" Width="70">
+                                <DataGridTextColumn.Binding>
+                                    <Binding Path="StateText"/>
+                                </DataGridTextColumn.Binding>
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource StateText}"/>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+                            <DataGridTemplateColumn Header="文件" Width="230">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding InputPath}"/>
+                                            <TextBlock Text="{Binding OutFileName}" FontSize="11" Foreground="{StaticResource Brush.Dim}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="源信息" Width="*">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Info.Summary}" Style="{StaticResource ValueText}" ToolTip="{Binding Error}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="直通" Width="80">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Info.PassthroughText}"
+                                                   ToolTip="{Binding Info.PassthroughDetail}"
+                                                   FontSize="12">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource ValueText}">
+                                                    <Setter Property="Foreground" Value="{StaticResource Brush.Ok}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Info.CanPassthrough}" Value="False">
+                                                            <Setter Property="Foreground" Value="{StaticResource Brush.Warn}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="后端" Width="120">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{StaticResource Brush.Card}" CornerRadius="4" Padding="6,2"
+                                                HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding BackendText}" FontSize="11" ToolTip="{Binding Error}"/>
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="进度" Width="160">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <ProgressBar Style="{StaticResource AccentProgressBar}" Value="{Binding Progress, Mode=OneWay, Converter={StaticResource PercentConverter}}"/>
+                                            <TextBlock Text="{Binding ProgressText}" FontSize="11" Foreground="{StaticResource Brush.Dim}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="帧" Width="86">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding FpsText}" Style="{StaticResource ValueText}" FontSize="12"/></DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="耗时" Width="86">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding Elapsed}" Style="{StaticResource ValueText}" FontSize="12"/></DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </Border>
+
+                <!-- 总体进度（底端与右侧转码设置面板对齐） -->
+                <Border Grid.Row="1" Background="{StaticResource Brush.Panel}" CornerRadius="10" Padding="16,12" Margin="0,12,0,0">
+                    <DockPanel VerticalAlignment="Center">
+                        <TextBlock DockPanel.Dock="Left" Text="总体进度" Style="{StaticResource CardLabel}" Margin="0,0,12,0"/>
+                        <TextBlock DockPanel.Dock="Right" x:Name="TxtSummary" Foreground="{StaticResource Brush.Text}"
+                                   FontSize="12" Margin="14,0,0,0"/>
+                        <TextBlock DockPanel.Dock="Right" x:Name="TxtOverallPct" Foreground="{StaticResource Brush.Text}"
+                                   FontWeight="SemiBold" Margin="14,0,0,0"/>
+                        <ProgressBar x:Name="OverallBar" Style="{StaticResource AccentProgressBar}" Height="10"/>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- 右：操作按钮 + 转码设置 -->
+            <Grid Grid.Column="1" Margin="12,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- 操作按钮 -->
+                <Border Grid.Row="0" Background="{StaticResource Brush.Panel}" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="BtnAdd"    Grid.Row="0" Grid.Column="0" Content="＋ 添加文件"
+                                Margin="0,0,4,0" Padding="8,9" Click="BtnAdd_Click"/>
+                        <Button x:Name="BtnRemove" Grid.Row="0" Grid.Column="1" Content="移除选中"
+                                Margin="4,0" Padding="8,9" Click="BtnRemove_Click"/>
+                        <Button x:Name="BtnClear"  Grid.Row="0" Grid.Column="2" Content="清空列表"
+                                Margin="4,0,0,0" Padding="8,9" Click="BtnClear_Click"/>
+                        <Button x:Name="BtnStart"  Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Content="开始转码"
+                                Style="{StaticResource PrimaryButton}" Margin="0,8,4,0" Padding="8,9" Click="BtnStart_Click"/>
+                        <Button x:Name="BtnStop"   Grid.Row="1" Grid.Column="2" Content="停止" IsEnabled="False"
+                                Margin="4,8,0,0" Padding="8,9" Click="BtnStop_Click"/>
+                    </Grid>
+                </Border>
+
+                <!-- 转码设置 -->
+                <Border Grid.Row="1" Background="{StaticResource Brush.Panel}" CornerRadius="10" Padding="16">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  Padding="0,0,12,0">
+                        <StackPanel>
+                        <TextBlock Text="转码设置" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,14"/>
+
+                        <!-- 质量（唯一由本工具决定的参数：重编码必须给一个质量目标） -->
+                        <TextBlock Text="编码质量（CRF/CQ，越小越清晰）" Style="{StaticResource CardLabel}"/>
+                        <DockPanel Margin="0,4,0,12">
+                            <TextBlock DockPanel.Dock="Right" FontWeight="Bold" Foreground="{StaticResource Brush.Accent}"
+                                       Text="{Binding ElementName=SldQ, Path=Value, StringFormat={}{0:0}}"/>
+                            <Slider x:Name="SldQ" Minimum="1" Maximum="51" Value="23"/>
+                        </DockPanel>
+
+                        <!-- 目标码率 -->
+                        <TextBlock Text="目标码率 kbps（0 = 跟随源码率）" Style="{StaticResource CardLabel}"/>
+                        <TextBox x:Name="TxtBitrate" Margin="0,4,0,12" Text="0" VerticalContentAlignment="Center" Height="30"/>
+
+                        <!-- 并发 -->
+                        <TextBlock Text="并行任务数" Style="{StaticResource CardLabel}"/>
+                        <DockPanel Margin="0,4,0,12">
+                            <TextBlock DockPanel.Dock="Right" FontWeight="Bold" Foreground="{StaticResource Brush.Accent}"
+                                       Text="{Binding ElementName=SldConc, Path=Value, StringFormat={}{0:0}}"/>
+                            <Slider x:Name="SldConc" Minimum="1" Maximum="16" Value="4" IsSnapToTickEnabled="True"/>
+                        </DockPanel>
+
+                        <!-- 高级 -->
+                        <Expander Header="高级选项" Margin="0,6,0,10">
+                            <StackPanel Margin="0,10,0,0">
+                                <CheckBox x:Name="ChkForceSoft" Content="强制软压（不经硬件）" Margin="0,0,0,8"/>
+                                <CheckBox x:Name="ChkOverwrite" Content="覆盖已存在的输出" IsChecked="True" Margin="0,0,0,8"/>
+                                <CheckBox x:Name="ChkAllowB" Content="允许 B 帧（省体积，需设备支持 IBBP）" Margin="0,0,0,8" IsChecked="True"
+                                          ToolTip="UVC 1.5 H.264 Payload：bUsage 18 = IB…BP（带 B 帧）。
+规范只强制设备必须支持 D16(IPPP，无 B 帧)，D17(IBBP) 是可选能力。
+默认开启（体积接近源文件）；若目标设备只支持 IPPP 则取消勾选。
+选 baseline profile 时此项自动失效（baseline 不支持 B slice）。"/>
+                                <CheckBox x:Name="ChkKeepAudio" Content="保留音轨（不影响直通，仅本地播放）" Margin="0,0,0,8"
+                                          ToolTip="默认丢弃音轨；勾选后音轨直拷，源编码不兼容 MP4（如 AVI 的 PCM、MKV 的 Vorbis）时自动转 AAC。
+推流端只取视频包，音频不会送到摄像头。"/>
+                                <TextBlock Text="ffmpeg.exe 路径（旧显卡驱动可换旧版 ffmpeg）"
+                                           Style="{StaticResource CardLabel}" Margin="0,2,0,0"/>
+                                <DockPanel Margin="0,4,0,0">
+                                    <Button DockPanel.Dock="Right" Content="浏览" Padding="12,4" Margin="6,0,0,0"
+                                            Click="BtnBrowseFfmpeg_Click"/>
+                                    <TextBox x:Name="TxtFfmpeg" VerticalContentAlignment="Center" Height="30"
+                                             ToolTip="留空或填 ffmpeg.exe 则自动按 程序目录 → PATH 顺序查找"/>
+                                </DockPanel>
+                                <TextBlock Text="分辨率保持源值、帧率取整，不可调；以上为规范内可选项。"
+                                           Style="{StaticResource CardLabel}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Expander>
+
+                        <!-- 硬件加速检测结果 -->
+                        <Border Margin="0,12,0,0" Padding="10,8" CornerRadius="6" Background="{StaticResource Brush.Card}">
+                            <TextBlock x:Name="TxtHardware" Text="正在检测硬件加速…" FontSize="12"
+                                       Foreground="{StaticResource Brush.Text}" TextWrapping="Wrap"/>
+                        </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- ============ 底部：日志 ============ -->
+        <Border Grid.Row="2" Background="{StaticResource Brush.Panel}" CornerRadius="10" Padding="14,10" Margin="0,12,0,0">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="日志" Style="{StaticResource CardLabel}" Margin="2,0,0,6"/>
+                <TextBox x:Name="TxtSdk" Height="100" FontSize="11"
+                         Foreground="{StaticResource Brush.Dim}"
+                         IsReadOnly="True" AcceptsReturn="True"
+                         BorderThickness="0" Background="Transparent"
+                         TextWrapping="Wrap" VerticalContentAlignment="Top"
+                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                         ToolTip="可选中复制"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
