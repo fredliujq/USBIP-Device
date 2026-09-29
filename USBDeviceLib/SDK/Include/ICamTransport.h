@@ -52,6 +52,10 @@ struct CamConfig {
     std::vector<std::string> videoPaths;
     std::string videoPath = "";
     std::string usbVersion = "USB2.0"; // "USB2.0" / "USB3.0"（决定 bcdUSB 与带宽）
+    // UVC 版本号 → 描述符 VC Header 的 bcdUVC。
+    // "1.5"（默认）/ "1.1" / "1.0"；帧基格式（H.264 / H.265）只在 1.5 下有意义。
+    // Win7 的 USB 视频栈只认到 1.1 —— 上层应按系统版本限制取值。
+    std::string uvcVersion = "1.5";
 
     // MJPEG 质量 1..100。0 = 交给库内自动决定（按分辨率分档：分辨率越大越保守，
     // 以保证单帧塞得进一个 ISO URB）。>0 则直接用该值，分档不再生效。

@@ -79,7 +79,8 @@ public partial class MainWindow : Window
             return;
         int id = await _vm.AddCameraAsync(dlg.CameraType, dlg.CameraName, dlg.ResWidth,
                                           dlg.ResHeight, dlg.Fps, dlg.VideoPaths,
-                                          dlg.Format, dlg.UsbVersion, dlg.Driver,
+                                          dlg.Format, dlg.UsbVersion, dlg.UvcVersion,
+                                          dlg.Driver,
                                           dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps);
         if (id < 0)
             // 显式 owner：模态框必须在主窗口之上，否则主窗口被禁用却看不到框
@@ -108,7 +109,7 @@ public partial class MainWindow : Window
             return;
         var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, dlg.CameraType, dlg.CameraName, dlg.ResWidth,
                                                     dlg.ResHeight, dlg.Fps, dlg.VideoPaths, dlg.Format,
-                                                    dlg.UsbVersion, dlg.Driver,
+                                                    dlg.UsbVersion, dlg.UvcVersion, dlg.Driver,
                                                     dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps);
         if (!ok)
         {

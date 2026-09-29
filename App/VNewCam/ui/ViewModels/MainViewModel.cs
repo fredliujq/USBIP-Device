@@ -677,6 +677,7 @@ public sealed class MainViewModel : ObservableObject
                 existing.Fps        = (int)(o["fps"] ?? existing.Fps);
                 existing.Format     = (string?)o["format"] ?? existing.Format;
                 existing.UsbVersion = (string?)o["usbVersion"] ?? existing.UsbVersion;
+                existing.UvcVersion = (string?)o["uvcVersion"] ?? existing.UvcVersion;
                 existing.Driver     = (string?)o["driver"] ?? existing.Driver;
                 existing.VideoPaths = ParseVideoPaths(o);
                 ApplyCamCodec(existing, o);
@@ -698,6 +699,7 @@ public sealed class MainViewModel : ObservableObject
                 Fps = (int)(o["fps"] ?? 30),
                 Format = (string?)o["format"] ?? "yuy2",
                 UsbVersion = (string?)o["usbVersion"] ?? "",
+                UvcVersion = (string?)o["uvcVersion"] ?? "",
                 Driver = (string?)o["driver"] ?? "auto",
                 VideoPaths = ParseVideoPaths(o),
                 Status = (string?)o["status"] ?? "idle",
@@ -754,7 +756,7 @@ public sealed class MainViewModel : ObservableObject
     /// 传 -1 表示跟随全局（设置 → 编解码参数）。</summary>
     public async Task<int> AddCameraAsync(string type, string name, int w, int h, int fps,
                                           IReadOnlyList<string> videoPaths, string format,
-                                          string usbVersion,
+                                          string usbVersion, string uvcVersion,
                                           string driver = "auto",
                                           int mjpegQuality = -1, int h264Crf = -1,
                                           int h264BrKbps = -1)
@@ -772,6 +774,7 @@ public sealed class MainViewModel : ObservableObject
             ["videoPaths"] = VideoPathsJson(videoPaths),
             ["format"] = format,
             ["usbVersion"] = usbVersion,
+            ["uvcVersion"] = uvcVersion,
             ["driver"] = driver,
             ["codec"] = CamCodecJson(mjpegQuality, h264Crf, h264BrKbps),
         };
@@ -788,7 +791,8 @@ public sealed class MainViewModel : ObservableObject
                                                                 int w, int h, int fps,
                                                                 IReadOnlyList<string> videoPaths,
                                                                 string format,
-                                                                string usbVersion, string driver,
+                                                                string usbVersion, string uvcVersion,
+                                                                string driver,
                                                                 int mjpegQuality = -1,
                                                                 int h264Crf = -1,
                                                                 int h264BrKbps = -1)
@@ -807,6 +811,7 @@ public sealed class MainViewModel : ObservableObject
             ["videoPaths"] = VideoPathsJson(videoPaths),
             ["format"] = format,
             ["usbVersion"] = usbVersion,
+            ["uvcVersion"] = uvcVersion,
             ["driver"] = driver,
             ["codec"] = CamCodecJson(mjpegQuality, h264Crf, h264BrKbps),
         };

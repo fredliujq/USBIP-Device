@@ -60,7 +60,9 @@ public partial class AddCameraDialog : Window
     /// 勾选"同时提供 MJPEG"时拼成 "h264+mjpeg" / "h265+mjpeg" —— 双格式不再单独占
     /// 一种格式，而是"在所选压缩格式之上再声明一路 MJPEG（idx1，兼容腿）"。
     /// 兼容腿用 MJPEG 不用 NV12：MJPEG 是压缩帧，没有"未压缩行宽必须 256 对齐"
-    /// 的约束（NV12/YUY2 在 DShow/GraphEdit 上会逐行错位），且所有应用都吃得下。</summary>
+    /// 的约束（NV12/YUY2 在 DShow/GraphEdit 上会逐行错位，实测 NV12 1920x1080 /
+    /// 640x480、YUY2 320x240 错位，1280x720 正常）。
+    /// 【注意】"哪些应用支持 / 不支持压缩格式"未做穷举验证，不作断言。</summary>
     public string Format
     {
         get
@@ -82,6 +84,15 @@ public partial class AddCameraDialog : Window
     private bool DualMjpeg => DualCheck.IsChecked == true && FormatBox.SelectedIndex is 3 or 4;
     /// <summary>USB 版本："2.0" / "3.0"。</summary>
     public string UsbVersion => UsbBox.SelectedIndex == 1 ? "3.0" : "2.0";
+    /// <summary>UVC 版本号（描述符 bcdUVC）："1.0" / "1.1" / "1.5"，默认 1.5。
+    /// TODO：以后按系统版本判断 —— Windows 7 的 USB 视频栈只认到 UVC 1.1，
+    /// 那时应把可选项限制为 1.0 / 1.1 并默认 1.1（且不允许帧基格式 H.264/H.265）。</summary>
+    public string UvcVersion => UvcBox.SelectedIndex switch
+    {
+        0 => "1.0",
+        1 => "1.1",
+        _ => "1.5",
+    };
     /// <summary>挂载驱动 id（仅本地模式有效；未选返回空串）。
     /// 下拉里只会有能做本地摄像头的驱动（见 LocalDriverIds），不会再出现 "auto"、
     /// 或已改名的旧 "usbip-win" 这类占位值。</summary>
@@ -187,6 +198,12 @@ public partial class AddCameraDialog : Window
         DualCheck.IsChecked = cam.Format.ToLowerInvariant() is
                               "h264+mjpeg" or "h265+mjpeg" or "h264+nv12" or "h265+nv12";
         UsbBox.SelectedIndex = cam.UsbVersion == "3.0" ? 1 : 0;
+        UvcBox.SelectedIndex = cam.UvcVersion switch
+        {
+            "1.0" => 0,
+            "1.1" => 1,
+            _     => 2,      // 空 / 未知 / "1.5" 都按 1.5（描述符现状）
+        };
         // 本摄像头独立的画质（一个框，按格式取对应字段；-1 显示为留空）。
         // 先清掉"自动预填"标记：下面填的是本摄像头【已保存】的值，不能被当自动值再覆盖
         // —— 否则保存过 95 的摄像头会被全局值静默改写。
@@ -206,6 +223,8 @@ public partial class AddCameraDialog : Window
         UpdateFormatAvailability(userDriven: false);
         UpdateCodecVisibility();
         _loading = false;
+        // 回填结束后再联动一次：已保存的组合（如 H.264 + UVC 1.5）要把 1.0 / 1.1 锁掉
+        UpdateUvcLink(userDriven: false);
     }
 
     /// <summary>选中指定挂载驱动。
@@ -277,6 +296,7 @@ public partial class AddCameraDialog : Window
         UpdateModeEnabled();
         // 放在模式确定之后：格式可用性取决于"本地/网络"，而不是驱动下拉的内容
         UpdateFormatAvailability(userDriven: false);
+        UpdateUvcLink(userDriven: false);
         _loading = false;
 
         // 全局画质要等窗口显示后再读（读配置走 IPC，是异步的）；读到后就预填"画质"框，
@@ -363,44 +383,49 @@ public partial class AddCameraDialog : Window
     /// <summary>帧格式变化时联动"编码参数"区：YUY2 不做压缩，没有可调项；
     /// MJPEG 只有画质；H.264 / 双格式给质量与码率。</summary>
     private void OnFormatChanged(object sender, SelectionChangedEventArgs e)
-        => UpdateCodecVisibility();
-
-    /// <summary>分辨率变化：未压缩格式要重新算"行宽 256 对齐"提示。</summary>
-    private void OnResolutionChanged(object sender, SelectionChangedEventArgs e)
-        => UpdateUncompressedWarn();
-
-    /// <summary>未压缩格式（YUY2 / NV12）在 DShow / GraphEdit 那条渲染路径上要求
-    /// 行宽是 256 字节的整数倍，否则画面逐行错位（实测：NV12 1920x1080、640x480 与
-    /// YUY2 320x240 错位，NV12 1280x720 正常；系统相机 / MF 不受影响）。
-    /// 这里只提示、不改用户填的分辨率 —— 要 DShow 采集就换 MJPEG 或换个合法宽度。</summary>
-    private void UpdateUncompressedWarn()
     {
-        if (FmtWarnText is null) return;
-        // 0=YUY2 1=NV12 2=MJPEG 3=H.264 4=H.265
-        int idx = FormatBox?.SelectedIndex ?? -1;
-        if (idx != 0 && idx != 1)
-        {
-            FmtWarnText.Visibility = Visibility.Collapsed;
+        UpdateCodecVisibility();
+        UpdateUvcLink(userDriven: true);
+    }
+
+    /// <summary>UVC 版本变化：与帧格式联动（见 UpdateUvcLink）。</summary>
+    private void OnUvcChanged(object sender, SelectionChangedEventArgs e)
+        => UpdateUvcLink(userDriven: true);
+
+    /// <summary>UVC 版本 ↔ 帧格式联动。
+    /// 帧基格式（H.264 / H.265）是 UVC 1.5 才有的 —— 声明 1.0 / 1.1 时主机不会
+    /// 按帧基格式解析，所以：
+    ///   · 帧格式选 H.264 / H.265 → UVC 版本强制 1.5，并禁用 1.0 / 1.1 两项；
+    ///   · UVC 选 1.0 / 1.1      → 禁用 H.264 / H.265，当前就选中的话回落到 MJPEG。
+    /// 回填期间（_loading）一律不动，避免改写用户已保存的组合。</summary>
+    private void UpdateUvcLink(bool userDriven)
+    {
+        if (UvcBox is null || FormatBox is null)
             return;
-        }
-        // 每行字节数：YUY2 = 宽*2；NV12 = 宽（Y 平面行宽，UV 同行宽）
-        int rowBytes = (idx == 1) ? ResWidth : (ResWidth * 2);
-        if (rowBytes % 256 == 0)
-        {
-            FmtWarnText.Visibility = Visibility.Collapsed;
+        if (_loading)
             return;
+
+        const int MJPEG = 2, H264 = 3, H265 = 4;
+        int idx = FormatBox.SelectedIndex;
+        bool frameBased = idx is H264 or H265;
+
+        if (frameBased)
+        {
+            // 帧基格式只有 UVC 1.5 有：版本框【整体禁用】并固定 1.5。
+            // 不做"能点开但低版本两项灰着" —— 那看着像能选、点了没反应。
+            UvcBox.SelectedIndex = 2;
+            UvcBox.IsEnabled = false;
+            UvcBox.ToolTip = "H.264 / H.265 是 UVC 1.5 的帧基格式，版本固定为 1.5；"
+                           + "要改版本请先选 MJPEG / 未压缩格式。";
         }
-        int wantW = (idx == 1) ? ((ResWidth / 256) + 1) * 256      // NV12：宽本身
-                               : (((ResWidth * 2) / 256) + 1) * 128; // YUY2：宽*2 → 宽
-        FmtWarnText.Text = idx == 1
-            ? $"注意：NV12 在 DirectShow 类应用（GraphEdit / AMCap）里要求宽度是 256 的倍数，" +
-              $"当前 {ResWidth} 会导致画面逐行错位（系统相机 / MediaFoundation 正常）。" +
-              $"需要 DShow 采集请改用 MJPEG，或把宽度改成 {wantW}（如 1024 / 1280 / 2048）。"
-            : $"注意：YUY2 在 DirectShow 类应用（GraphEdit / AMCap）里要求" +
-              $"「宽度×2」是 256 的倍数，当前 {ResWidth}×2={rowBytes} 会导致画面逐行错位" +
-              $"（系统相机 / MediaFoundation 正常）。需要 DShow 采集请改用 MJPEG，" +
-              $"或把宽度改成 {wantW}。";
-        FmtWarnText.Visibility = Visibility.Visible;
+        else
+        {
+            UvcBox.IsEnabled = true;
+            UvcBox.ToolTip = "描述符 bcdUVC 声明的 UVC 版本号。1.0 / 1.1 只有未压缩与 MJPEG。";
+        }
+        bool uvc15 = UvcBox.SelectedIndex == 2;
+
+        UpdateFormatAvailability(userDriven && !uvc15);
     }
 
     private void UpdateCodecVisibility()
@@ -412,18 +437,27 @@ public partial class AddCameraDialog : Window
         if (CodecPanel is null || QualityLabel is null)
             return;
 
-        // 未压缩格式的"行宽 256 对齐"提示（DShow/GraphEdit 会画面逐行错位）
-        UpdateUncompressedWarn();
-
         // SelectedIndex: 0=YUY2 1=NV12 2=MJPEG 3=H.264 4=H.265
-        // YUY2 / NV12 不做压缩，H.265 只直通（库内无 HEVC 编码器）→ 整行隐藏
+        // 画质区【常驻】：以前整块隐藏，切到 YUY2 / NV12 / H.265 就"画质不见了"，
+        // 位置一变更容易被当成丢控件。现在改为始终占位，不适用时置灰 + 文字说明。
         int idx = FormatBox.SelectedIndex;
         bool show = idx is 2 or 3;
-        CodecPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        CodecPanel.Visibility = Visibility.Visible;
+        if (!show)
+        {
+            QualityLabel.Text = idx == 4 ? "画质（H.265 只直通，无编码参数）"
+                                         : "画质（未压缩，无编码参数）";
+            QualityBox.IsEnabled = false;
+            QualityBox.Text = "";
+            QualityBox.Tag = "该格式无编码参数";
+            QualityBox.ToolTip = idx == 4
+                ? "H.265 只能直通（库内没有 HEVC 编码器），没有可调的画质 / 码率。"
+                : "YUY2 / NV12 是未压缩格式，不经过编码器，没有可调的画质 / 码率。";
+        }
 
-        // "同时提供 MJPEG"只在 H.264 / H.265 出现 —— 这两种是压缩格式，兼容性差，
-        // 才需要再挂一路 MJPEG（压缩帧：所有应用都吃得下，也没有未压缩格式那种
-        // "行宽必须 256 对齐"的约束）。YUY2 / NV12 / MJPEG 本身兼容性就够。
+        // "同时提供 MJPEG"只在 H.264 / H.265 出现 —— 这两种是帧基压缩格式，
+        // 才需要再挂一路 MJPEG（压缩帧，也没有未压缩格式那种"行宽必须 256 对齐"
+        // 的约束）。YUY2 / NV12 / MJPEG 不需要兼容腿。
         // 切到别的格式时要把勾清掉，否则下次切回 H.264 会带着上次的选择。
         bool canDual = idx is 3 or 4;
         DualCheck.Visibility = canDual ? Visibility.Visible : Visibility.Collapsed;
@@ -475,13 +509,21 @@ public partial class AddCameraDialog : Window
     private void UpdateFormatAvailability(bool userDriven)
     {
         bool h264Supported = LocalRadio.IsChecked == true;   // 本地 = VCamBus
-        FmtH264.IsEnabled = h264Supported;
+        // 帧基格式（H.264 / H.265）还要求 UVC 1.5：声明 1.0 / 1.1 时主机不按帧基解析
+        bool uvc15 = UvcBox is null || UvcBox.SelectedIndex == 2;
+        bool frameBasedOk = h264Supported && uvc15;
+        FmtH264.IsEnabled = frameBasedOk;
         // NV12 / H.265 同样只有本地 VCamBus 路线支持（网络 USB/IP 只有 YUY2 / MJPEG）
         FmtNv12.IsEnabled = h264Supported;
-        FmtH265.IsEnabled = h264Supported;
-        // 只有用户自己切了模式，才把不支持的格式降回 MJPEG（索引 2）
-        if (userDriven && !h264Supported && FormatBox.SelectedIndex is 1 or 3 or 4)
-            FormatBox.SelectedIndex = 2;
+        FmtH265.IsEnabled = frameBasedOk;
+        // 只有用户自己切了模式/版本，才把不支持的格式降回 MJPEG（索引 2）
+        if (userDriven)
+        {
+            if (!h264Supported && FormatBox.SelectedIndex is 1 or 3 or 4)
+                FormatBox.SelectedIndex = 2;
+            else if (h264Supported && !uvc15 && FormatBox.SelectedIndex is 3 or 4)
+                FormatBox.SelectedIndex = 2;
+        }
     }
 
     /// <summary>选择视频文件（只能选一个）。选完后按它自动填分辨率 / 帧率 / 帧格式 ——

@@ -55,17 +55,29 @@ static void CliUsage(void)
 "  -mjpeg               MJPEG format (static SMPTE color-bar JPEG stream)\n"
 "  -h264                H.264 format (UVC 1.5 frame-based static Annex-B IDR\n"
 "                       stream with in-band SPS/PPS)\n"
-"  -dual                H.264+MJPEG dual format (compat mode: idx1=MJPEG\n"
-"                       default stream + idx2=H.264 declared)\n"
+"  -dual                H.264+MJPEG dual format (old: idx1=MJPEG, idx2=H.264)\n"
+"  -nv12                NV12 format (uncompressed semi-planar 4:2:0)\n"
+"  -h265                H.265 / HEVC (UVC 1.5 frame-based; no HEVC encoder in\n"
+"                       the lib -> needs an HEVC source file, pass-through)\n"
+"  -dual264             H.264+MJPEG dual (new: idx1=H.264, idx2=MJPEG)\n"
+"  -dual265             H.265+MJPEG dual (idx1=H.265, idx2=MJPEG)\n"
+"  -uvc 1.0|1.1|1.5     bcdUVC declared in the descriptor (default 1.5);\n"
+"                       no cross-check against the format is done\n"
 "  -run N               Run N seconds then auto-detach (default 10)\n"
 "  -stay                Stay resident; Ctrl+C to detach\n"
 "  -remove N|-detach N  Detach cameras added by this process (0=all)\n");
 }
 
+/* 这两个函数在 GUI 区定义，CLI 区的日志也要用 —— 前置声明 */
+static const wchar_t *FmtName(int fmt);
+static const wchar_t *UvcName(int code);
+
 static int CliMain(int argc, wchar_t **argv)
 {
     int portArg = 1, usb3 = 0, wArg = 0, hArg = 0, fArg = 0;
-    int fmtArg = 0;        /* VCAM_CAMERA_DESC.Format: 0=YUY2 1=MJPEG 2=H.264 */
+    int fmtArg = 0;        /* VCAM_CAMERA_DESC.Format: 0=YUY2 1=MJPEG 2=H.264
+                              3=旧双格式 4=NV12 5=H.265 6/7=新双格式 */
+    int uvcArg = 150;      /* bcdUVC: 100=1.0 110=1.1 150=1.5（默认） */
     int stay = 0, runSec = 10, removeOnly = -1;
     const wchar_t *nameArg = NULL;
     const wchar_t *fileArg = NULL;
@@ -93,9 +105,21 @@ static int CliMain(int argc, wchar_t **argv)
         if ((_wcsicmp(a, L"-f") == 0 || _wcsicmp(a, L"-fps") == 0) && i + 1 < argc)    { fArg = _wtoi(argv[++i]); continue; }
         if (_wcsicmp(a, L"-name") == 0 && i + 1 < argc) { nameArg = argv[++i]; continue; }
         if (_wcsicmp(a, L"-file") == 0 && i + 1 < argc) { fileArg = argv[++i]; continue; }
-        if (_wcsicmp(a, L"-mjpeg") == 0) { fmtArg = 1; continue; }
-        if (_wcsicmp(a, L"-h264") == 0)  { fmtArg = 2; continue; }
-        if (_wcsicmp(a, L"-dual") == 0)  { fmtArg = 3; continue; }
+        if (_wcsicmp(a, L"-mjpeg") == 0)    { fmtArg = 1; continue; }
+        if (_wcsicmp(a, L"-h264") == 0)     { fmtArg = 2; continue; }
+        if (_wcsicmp(a, L"-dual") == 0)     { fmtArg = 3; continue; }
+        if (_wcsicmp(a, L"-nv12") == 0)     { fmtArg = 4; continue; }
+        if (_wcsicmp(a, L"-h265") == 0)     { fmtArg = 5; continue; }
+        if (_wcsicmp(a, L"-dual264") == 0)  { fmtArg = 6; continue; }
+        if (_wcsicmp(a, L"-dual265") == 0)  { fmtArg = 7; continue; }
+        if (_wcsicmp(a, L"-uvc") == 0 && i + 1 < argc) {
+            const wchar_t *v = argv[++i];
+            /* 100 / 110 / 150 与 "1.0" / "1.1" / "1.5" 都认 */
+            if (_wcsicmp(v, L"1.0") == 0 || _wcsicmp(v, L"100") == 0)      uvcArg = 100;
+            else if (_wcsicmp(v, L"1.1") == 0 || _wcsicmp(v, L"110") == 0) uvcArg = 110;
+            else                                                            uvcArg = 150;
+            continue;
+        }
         if (_wcsicmp(a, L"-run") == 0 && i + 1 < argc) {
             runSec = _wtoi(argv[++i]);
             if (runSec < 1) runSec = 1;
@@ -118,7 +142,8 @@ static int CliMain(int argc, wchar_t **argv)
     d.Port = portArg;
     d.Usb3 = usb3;
     d.Width = wArg; d.Height = hArg; d.Fps = fArg;
-    d.Format = fmtArg;   /* 0=YUY2 1=MJPEG 2=H.264 */
+    d.Format = fmtArg;   /* 0=YUY2 1=MJPEG 2=H.264 3=旧双格式 4=NV12 5=H.265 6/7=新双格式 */
+    d.UvcVersion = uvcArg;   /* 描述符 bcdUVC；与 Format 不做联动 */
     if (nameArg != NULL) {
         d.Name = nameArg;
     } else {
@@ -133,11 +158,13 @@ static int CliMain(int argc, wchar_t **argv)
     }
     d.AutoBar = 1;
 
-    printf("CameraApp CLI: bus=%s fmt=%s port=%d name=\"%ls\"\n",
-           usb3 ? "USB3.0 SS" : "USB2.0 HS",
-           (fmtArg == 2) ? "H.264" : ((fmtArg == 3) ? "H.264+MJPEG"
-                       : ((fmtArg == 1) ? "MJPEG" : "YUY2")),
-           portArg, d.Name);
+    {
+        char fmtA[64], uvcA[16];
+        WideCharToMultiByte(CP_UTF8, 0, FmtName(fmtArg), -1, fmtA, sizeof(fmtA), NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, UvcName(uvcArg), -1, uvcA, sizeof(uvcA), NULL, NULL);
+        printf("CameraApp CLI: bus=%s fmt=%s uvc=%s port=%d name=\"%ls\"\n",
+               usb3 ? "USB3.0 SS" : "USB2.0 HS", fmtA, uvcA, portArg, d.Name);
+    }
     ULONG realPort = 0;
     LONG r = VCamCameraAdd(&d, &realPort);
     if (r != 0) {
@@ -156,7 +183,9 @@ static int CliMain(int argc, wchar_t **argv)
         s.Fps = d.Fps;
         s.Format = d.Format;
         s.VideoPath = NULL;
-        if (2 == s.Format || 3 == s.Format) {
+        /* 压缩 / 帧基格式都要喂视频文件（H.265 库内无编码器，只能直通） */
+        if (2 == s.Format || 3 == s.Format || 5 == s.Format ||
+            6 == s.Format || 7 == s.Format) {
             s.VideoPath = fileArg ? fileArg : L"D:\\TestVideo\\UVC\\1K@30-0.mp4";
         }
         // 编码参数一律显式填，不读 VCAM_* 环境变量。需要调这些值时改这里，
@@ -216,6 +245,22 @@ static int CliMain(int argc, wchar_t **argv)
 #define IDC_FMT_CMB        1013
 #define IDC_SEL_FILE       1014
 #define IDC_SEL_FILE_EDIT  1015
+#define IDC_UVC_CMB        1016
+
+/* 格式组合框的显示项 + 对应的 VCAM_CAMERA_DESC.Format 值（两者不再一一对应：
+ * 界面只暴露"新双格式"6 / 7，旧双格式 3 仅保留 CLI 的 -dual）。 */
+static const wchar_t *const kFmtItems[] = {
+    L"YUY2", L"MJPEG", L"H.264", L"NV12",
+    L"H.265", L"H.264+MJPEG", L"H.265+MJPEG",
+};
+static const int kFmtCode[] = { 0, 1, 2, 4, 5, 6, 7 };
+#define FMT_ITEM_COUNT  ((int)(sizeof(kFmtItems) / sizeof(kFmtItems[0])))
+/* UVC 版本组合框：0=1.0 1=1.1 2=1.5（默认）。只决定描述符 bcdUVC，不做任何联动。 */
+static int UvcComboToCode(int sel) { return (sel == 0) ? 100 : (sel == 1) ? 110 : 150; }
+static const wchar_t *UvcName(int code)
+{
+    return (code == 100) ? L"1.0" : (code == 110) ? L"1.1" : L"1.5";
+}
 
 static HWND g_hLog;
 
@@ -240,9 +285,16 @@ static void LogLine(const wchar_t *fmt, ...)
 
 static const wchar_t *FmtName(int fmt)
 {
-    return (fmt == 2) ? L"H.264"
-         : ((fmt == 3) ? L"H.264+MJPEG"
-         : ((fmt == 1) ? L"MJPEG" : L"YUY2"));
+    switch (fmt) {
+    case 1:  return L"MJPEG";
+    case 2:  return L"H.264";
+    case 3:  return L"H.264+MJPEG(旧)";
+    case 4:  return L"NV12";
+    case 5:  return L"H.265";
+    case 6:  return L"H.264+MJPEG";
+    case 7:  return L"H.265+MJPEG";
+    default: return L"YUY2";
+    }
 }
 
 static HWND MkCtl(HWND hParent, const wchar_t *cls, const wchar_t *text,
@@ -278,9 +330,14 @@ static void OnAdd(HWND hwnd)
     GetDlgItemTextW(hwnd, IDC_FPS_EDIT, tmp, 64); d.Fps    = _wtoi(tmp);
     d.AutoBar = (IsDlgButtonChecked(hwnd, IDC_AUTOBAR_CHK) == BST_CHECKED);
     {
-        /* 组合框顺序与 desc->Format 一致：0=YUY2 1=MJPEG 2=H.264 3=H.264+MJPEG */
+        /* 组合框下标 -> desc->Format（见 kFmtItems / kFmtCode） */
         int fmtSel = (int)SendMessageW(GetDlgItem(hwnd, IDC_FMT_CMB), CB_GETCURSEL, 0, 0);
-        d.Format = (fmtSel >= 1 && fmtSel <= 3) ? fmtSel : 0;
+        d.Format = (fmtSel >= 0 && fmtSel < FMT_ITEM_COUNT) ? kFmtCode[fmtSel] : 0;
+    }
+    /* UVC 版本号：只决定描述符 bcdUVC，与帧格式【不做联动】 */
+    {
+        int uvcSel = (int)SendMessageW(GetDlgItem(hwnd, IDC_UVC_CMB), CB_GETCURSEL, 0, 0);
+        d.UvcVersion = UvcComboToCode(uvcSel);
     }
     GetDlgItemTextW(hwnd, IDC_NAME_EDIT, name, 128);
     d.Name = name[0] ? name : NULL;
@@ -288,8 +345,8 @@ static void OnAdd(HWND hwnd)
     ULONG realPort = 0;
     LONG r = VCamCameraAdd(&d, &realPort);
     if (r == 0) {
-        LogLine(L"摄像头已添加: port=%lu (%s, %s)", realPort,
-                d.Usb3 ? L"USB3.0" : L"USB2.0", FmtName(d.Format));
+        LogLine(L"摄像头已添加: port=%lu (%s, %s, UVC %s)", realPort,
+                d.Usb3 ? L"USB3.0" : L"USB2.0", FmtName(d.Format), UvcName(d.UvcVersion));
         LogLine(L"usbvideo 将在 2~6 秒内完成枚举，可用相机应用/GraphEdit 验证");
         _snwprintf_s(ps, _countof(ps), _TRUNCATE, L"%lu", realPort);
         SetWindowTextW(GetDlgItem(hwnd, IDC_PORT_EDIT), ps);
@@ -356,7 +413,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageW(hwnd, WM_SETFONT, (WPARAM)hf, TRUE);
 
         MkCtl(hwnd, L"BUTTON", L"摄像头参数",
-              BS_GROUPBOX, 10, 8, 484, 150, 0);
+              BS_GROUPBOX, 10, 8, 484, 178, 0);
         MkCtl(hwnd, L"STATIC", L"Port:", 0, 24, 34, 34, 18, 0);
         MkCtl(hwnd, L"EDIT", L"1", WS_BORDER | ES_LEFT, 62, 31, 44, 21, IDC_PORT_EDIT);
         MkCtl(hwnd, L"BUTTON", L"USB2.0",
@@ -365,16 +422,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
               BS_AUTORADIOBUTTON, 200, 31, 74, 20, IDC_USB3_RADIO);
         MkCtl(hwnd, L"BUTTON", L"自动推彩条",
               BS_AUTOCHECKBOX, 285, 31, 110, 20, IDC_AUTOBAR_CHK);
-        MkCtl(hwnd, L"STATIC", L"格式:", 0, 342, 33, 48, 18, 0);
-        {
-            HWND hFmt = MkCtl(hwnd, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
-                              392, 29, 96, 110, IDC_FMT_CMB);
-            SendMessageW(hFmt, CB_ADDSTRING, 0, (LPARAM)L"YUY2");
-            SendMessageW(hFmt, CB_ADDSTRING, 0, (LPARAM)L"MJPEG");
-            SendMessageW(hFmt, CB_ADDSTRING, 0, (LPARAM)L"H.264");
-            SendMessageW(hFmt, CB_ADDSTRING, 0, (LPARAM)L"H.264+MJPEG");
-            SendMessageW(hFmt, CB_SETCURSEL, 0, 0);
-        }
         MkCtl(hwnd, L"STATIC", L"宽:", 0, 24, 64, 26, 18, 0);
         MkCtl(hwnd, L"EDIT", L"1920", WS_BORDER, 62, 61, 60, 21, IDC_W_EDIT);
         MkCtl(hwnd, L"STATIC", L"高:", 0, 140, 64, 26, 18, 0);
@@ -388,17 +435,37 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         MkCtl(hwnd, L"BUTTON", L"选择...",
               BS_PUSHBUTTON, 380, 116, 90, 23, IDC_SEL_FILE);
 
-        MkCtl(hwnd, L"BUTTON", L"添加摄像头",
-              BS_PUSHBUTTON, 10, 170, 110, 30, IDC_ADD_BTN);
-        MkCtl(hwnd, L"BUTTON", L"移除(按Port)",
-              BS_PUSHBUTTON, 130, 170, 110, 30, IDC_REMOVE_BTN);
-        MkCtl(hwnd, L"BUTTON", L"移除全部",
-              BS_PUSHBUTTON, 250, 170, 110, 30, IDC_REMOVEALL_BTN);
+        /* 帧格式（放这一行，宽度足够放完整文字，不再顶出参数框） */
+        MkCtl(hwnd, L"STATIC", L"格式:", 0, 210, 148, 40, 18, 0);
+        {
+            HWND hFmt = MkCtl(hwnd, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+                              252, 144, 240, 150, IDC_FMT_CMB);
+            for (int i = 0; i < FMT_ITEM_COUNT; i++)
+                SendMessageW(hFmt, CB_ADDSTRING, 0, (LPARAM)kFmtItems[i]);
+            SendMessageW(hFmt, CB_SETCURSEL, 0, 0);
+        }
+        /* UVC 版本号（描述符 bcdUVC）：与帧格式不做联动，选什么就报什么 */
+        MkCtl(hwnd, L"STATIC", L"UVC 版本:", 0, 24, 148, 74, 18, 0);
+        {
+            HWND hUvc = MkCtl(hwnd, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+                              104, 144, 92, 90, IDC_UVC_CMB);
+            SendMessageW(hUvc, CB_ADDSTRING, 0, (LPARAM)L"UVC 1.0");
+            SendMessageW(hUvc, CB_ADDSTRING, 0, (LPARAM)L"UVC 1.1");
+            SendMessageW(hUvc, CB_ADDSTRING, 0, (LPARAM)L"UVC 1.5");
+            SendMessageW(hUvc, CB_SETCURSEL, 2, 0);   /* 默认 1.5 */
+        }
 
-        MkCtl(hwnd, L"STATIC", L"日志:", 0, 10, 206, 60, 18, 0);
+        MkCtl(hwnd, L"BUTTON", L"添加摄像头",
+              BS_PUSHBUTTON, 10, 196, 110, 30, IDC_ADD_BTN);
+        MkCtl(hwnd, L"BUTTON", L"移除(按Port)",
+              BS_PUSHBUTTON, 130, 196, 110, 30, IDC_REMOVE_BTN);
+        MkCtl(hwnd, L"BUTTON", L"移除全部",
+              BS_PUSHBUTTON, 250, 196, 110, 30, IDC_REMOVEALL_BTN);
+
+        MkCtl(hwnd, L"STATIC", L"日志:", 0, 10, 232, 60, 18, 0);
         g_hLog = MkCtl(hwnd, L"EDIT", L"",
                        WS_BORDER | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
-                       WS_VSCROLL, 10, 226, 484, 180, IDC_LOG_EDIT);
+                       WS_VSCROLL, 10, 252, 484, 180, IDC_LOG_EDIT);
 
         CheckRadioButton(hwnd, IDC_USB2_RADIO, IDC_USB3_RADIO, IDC_USB2_RADIO);
         CheckDlgButton(hwnd, IDC_AUTOBAR_CHK, BST_CHECKED);
@@ -458,7 +525,7 @@ static int GuiMain(HINSTANCE hInst, int nCmdShow)
     wc.lpszClassName = L"VCamCameraAppWnd";
     RegisterClassW(&wc);
 
-    r.left = 0; r.top = 0; r.right = 514; r.bottom = 430;
+    r.left = 0; r.top = 0; r.right = 514; r.bottom = 456;
     AdjustWindowRect(&r, (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX)), FALSE);
     hwnd = CreateWindowW(wc.lpszClassName, L"VCamBus 虚拟摄像头",
                          WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX),

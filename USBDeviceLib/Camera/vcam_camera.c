@@ -815,13 +815,15 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
     /* desc->Format（见 vcam_camera.h）：
      *   0=YUY2  1=MJPEG  2=H.264(Annex-B)  4=NV12  5=H.265(HEVC，Annex-B 直通)
      *   3=旧双格式：idx1=MJPEG + idx2=H.264（保留，兼容旧的 "dual" 配置）
-     *   6=MJPEG + H.264 / 7=MJPEG + H.265：新双格式 —— idx1=MJPEG、idx2=压缩格式。
+     *   6=H.264 + MJPEG / 7=H.265 + MJPEG：新双格式 —— idx1=压缩格式（默认腿）、
+     *     idx2=MJPEG（需要的应用在格式列表里显式选它）。
      *     【兼容腿改用 MJPEG，不用 NV12】MJPEG 是压缩帧，主机按帧长/标记取数，
      *     不存在"未压缩格式行宽必须 256 对齐"的问题（NV12/YUY2 在 DShow/GraphEdit
      *     那条渲染路径上有这个约束：实测 NV12 1920x1080、640x480、YUY2 320x240
-     *     画面逐行错位，而 1280x720 正常）；同时 MJPEG 是唯一所有应用
-     *     （DShow / MF / 微信 / QQ）都吃得下的格式，协商结果被粘住也不会打不开。
-     *     不指定格式的应用默认取 idx1 直接出图，压缩格式由主机 COMMIT 显式选中。 */
+     *     画面逐行错位，而 1280x720 正常）。
+     *     【注意】"哪些应用支持 / 不支持压缩格式"未做穷举验证，不作断言；
+     *     唯一确定的机制是：不指定格式的应用默认取 idx1，压缩格式由主机 COMMIT
+     *     显式选中。 */
     ULONG fmt  = VCAM_FMT_YUY2;   /* 本槽位格式；双格式下 = idx1 */
     ULONG fmt2 = 0;               /* 双格式 idx2 的格式；0 = 单格式 */
     switch (desc->Format) {
@@ -830,8 +832,13 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
     case 3:  fmt = VCAM_FMT_MJPEG; fmt2 = VCAM_FMT_H264; break;
     case 4:  fmt = VCAM_FMT_NV12;  break;
     case 5:  fmt = VCAM_FMT_H265;  break;
-    case 6:  fmt = VCAM_FMT_MJPEG; fmt2 = VCAM_FMT_H264; break;
-    case 7:  fmt = VCAM_FMT_MJPEG; fmt2 = VCAM_FMT_H265; break;
+    /* 新双格式 6 / 7：【idx1 = 压缩格式（H.264 / H.265），idx2 = MJPEG】。
+     * 两路都写进描述符供主机协商：应用按自身解码能力挑选，能解压縮格式就选它，
+     * 解不了就选 MJPEG。idx 顺序只决定"枚举时的先后 / 取默认那一路的取值"——
+     * 要 H.264/H.265 排在最前，就把它放 idx1。
+     * （旧双格式 3 保持 idx1=MJPEG 不变，兼容历史 "dual" 配置。） */
+    case 6:  fmt = VCAM_FMT_H264; fmt2 = VCAM_FMT_MJPEG; break;
+    case 7:  fmt = VCAM_FMT_H265; fmt2 = VCAM_FMT_MJPEG; break;
     default: fmt = VCAM_FMT_YUY2;  break;
     }
     const int dualFmt = (fmt2 != 0);
@@ -862,16 +869,22 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
     ac.Vid = 0xBB10;
     ac.Pid = 0xCC10;
     ac.DeviceDescLen = VCAM_APP_DEVDESC_LEN;
+    /* bcdUVC：0 / 未设 -> 1.50（与旧行为一致）；否则按 desc->UvcVersion
+     * （100 = 1.00 / 110 = 1.10 / 150 = 1.50）。 */
+    const ULONG uvcVer = (desc->UvcVersion == 100) ? 0x0100UL
+                       : (desc->UvcVersion == 110) ? 0x0110UL
+                       : (desc->UvcVersion == 150) ? 0x0150UL
+                       : 0UL;                     /* 0 = 让构建函数用默认 1.50 */
     if (hubType == 2) {
         memcpy(ac.DeviceDesc, g_UvcDeviceSS, 18);
         ac.ConfigDescLen = dualFmt
-            ? BuildCfgDualSS(ac.ConfigDesc, w, h, f, cfgFmt, cfgFmt2)
-            : BuildCfgSS(ac.ConfigDesc, w, h, f, cfgFmt);
+            ? BuildCfgDualSS(ac.ConfigDesc, w, h, f, cfgFmt, cfgFmt2, uvcVer)
+            : BuildCfgSS(ac.ConfigDesc, w, h, f, cfgFmt, uvcVer);
     } else {
         memcpy(ac.DeviceDesc, g_UvcDeviceHS, 18);
         ac.ConfigDescLen = dualFmt
-            ? BuildCfgDualHS(ac.ConfigDesc, w, h, f, cfgFmt, cfgFmt2)
-            : BuildCfgHS(ac.ConfigDesc, w, h, f, cfgFmt);
+            ? BuildCfgDualHS(ac.ConfigDesc, w, h, f, cfgFmt, cfgFmt2, uvcVer)
+            : BuildCfgHS(ac.ConfigDesc, w, h, f, cfgFmt, uvcVer);
     }
     /* 设备无关传输参数：驱动不理解"格式/分辨率"，只需要一次传输的最大字节数
      * 和传输周期。按本设备的格式换算好给它（YUY2 每像素 2 字节，NV12 / H.265

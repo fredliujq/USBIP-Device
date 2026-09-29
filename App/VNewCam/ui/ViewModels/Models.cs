@@ -83,6 +83,14 @@ public sealed class CameraItemVm : ObservableObject
         set { if (Set(ref _usbVersion, value)) OnPropertyChanged(nameof(UsbText)); }
     }
 
+    // UVC 版本号（描述符 bcdUVC）："1.0" / "1.1" / "1.5"
+    private string _uvcVersion = "";
+    public string UvcVersion
+    {
+        get => _uvcVersion;
+        set => Set(ref _uvcVersion, value);
+    }
+
     private string _driver = "auto";
     public string Driver
     {

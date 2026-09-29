@@ -111,9 +111,11 @@ typedef struct _VCAM_CAMERA_DESC {
                                    （以 00 00 00 01 起始码开头，长度 ≤ W*H）。
                                3 = MJPEG + H.264 双格式兼容：描述符同时声明
                                    idx1=MJPEG + idx2=H.264，同分辨率同帧率。
-                                   MJPEG 放 idx1 是关键 —— 不指定格式的应用
-                                   （系统相机/设置/微信QQ/VLC3 等）默认取 idx1，
-                                   实测它们对 H.264 采集全部不支持（黑屏）。
+                                   MJPEG 放 idx1 是关键 —— UVC 里不指定格式的应用
+                                   默认取 idx1，把压缩度更低/更通用的那一腿放这里，
+                                   这类应用才不至于开不出流。
+                                   【注意】“某个具体应用是否支持 H.264”取决于该应用
+                                   自身的解码能力，本库未做穷举验证，不要凭此断言。
                                    AutoBar：库内自动编码两份并按主机 COMMIT
                                    选定值切换推送。
                                    PushFrame(AutoBar=0)：调用方必须先用
@@ -126,19 +128,25 @@ typedef struct _VCAM_CAMERA_DESC {
                                    guidFormat='H265' + Frame 0x11）：PushFrame 传一个
                                    完整访问单元的 Annex-B（关键帧须带 VPS/SPS/PPS），
                                    长度 ≤ W*H。
-                               6 = MJPEG + H.264 / 7 = MJPEG + H.265 双格式：
-                                   描述符同时声明 idx1=MJPEG + idx2=H.264 / H.265，
+                               6 = H.264 + MJPEG / 7 = H.265 + MJPEG 双格式：
+                                   描述符同时声明 idx1=H.264 / H.265 + idx2=MJPEG，
                                    同分辨率同帧率。
-                                   【兼容腿用 MJPEG，不用 NV12】两条理由：
+                                   两路都如实声明在描述符里【供主机协商】：应用
+                                   （或 DS/MF 框架）在自己能解码的那些媒体类型里挑，
+                                   能解压缩格式就选它，解不了就选 MJPEG。
+                                   idx 顺序只影响"按默认 / 第一路取流"的应用 ——
+                                   想让压缩格式排在最前，就把它放 idx1。
+                                   本库不替应用做选择，也不对"某个应用会选哪一路"
+                                   下断言（未做穷举验证）。
+                                   【兼容腿用 MJPEG，不用 NV12】理由：
                                      · MJPEG 是压缩帧，主机按帧长/标记取数，没有
                                        未压缩格式那种"行宽必须 256 对齐"的约束 ——
                                        实测 NV12 在 DShow/GraphEdit 上 1920x1080、
                                        640x480 画面逐行错位，1280x720 才正常
-                                       （MF/系统相机不受影响）；
-                                     · MJPEG 是唯一所有应用（DShow/MF/微信/QQ）
-                                       都吃得下的格式，协商结果被粘住也不会打不开。
-                                   不指定格式的应用默认取 idx1，实测它们对
-                                   H.264/H.265 采集全部不支持（黑屏）。主机 COMMIT
+                                       （MF/系统相机不受影响）。
+                                   【注意】"哪些应用支持 / 不支持 H.264、H.265"未做
+                                   穷举验证，本库不作断言；唯一确定的机制是：
+                                   不指定格式的应用默认取 idx1。主机 COMMIT
                                    选定哪一路就推哪一路，用 VCamCameraGetStreamCfg
                                    的 Format 查询（库只打格式标签，不做转码）。
                                    未配视频文件（彩条源）时两路都由 YUY2 彩条现编码；
@@ -159,6 +167,13 @@ typedef struct _VCAM_CAMERA_DESC {
     int                  IsoMode;
     VCAM_CAMERA_FETCH_CB FetchCallback;
     void*                FetchCtx;
+    /* ---- UVC 版本号（描述符 VC Header 的 bcdUVC）----
+     * 0（默认，也是旧调用方的取值）= 1.50，与加这个字段之前完全一致；
+     * 100 = UVC 1.00，110 = UVC 1.10，150 = UVC 1.50。
+     * 【注意】帧基格式（H.264 / H.265）是 UVC 1.5 才有的，声明 1.0 / 1.1 时
+     * 主机侧不会按帧基格式解析 —— 这类组合需要上层自己规避（例如 Win7 上
+     * 只允许 1.1 + 未压缩/MJPEG）。 */
+    int                  UvcVersion;
 } VCAM_CAMERA_DESC, *PVCAM_CAMERA_DESC;
 
 /* 增加摄像头（ATTACH + 可选启动彩条推帧线程）。

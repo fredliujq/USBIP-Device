@@ -80,9 +80,10 @@ typedef struct _VCAM_CAMERA_DESC {
                                    （以 00 00 00 01 起始码开头，长度 ≤ W*H）。
                                3 = MJPEG + H.264 双格式兼容：描述符同时声明
                                    idx1=MJPEG + idx2=H.264，同分辨率同帧率。
-                                   MJPEG 放 idx1 是关键 —— 不指定格式的应用
-                                   （系统相机/设置/微信QQ/VLC3 等）默认取 idx1，
-                                   实测它们对 H.264 采集全部不支持（黑屏）。
+                                   MJPEG 放 idx1 是关键 —— UVC 里不指定格式的应用
+                                   默认取 idx1。
+                                   【注意】"某个具体应用是否支持 H.264"取决于该应用自身
+                                   的解码能力，未做穷举验证，不作断言。
                                    AutoBar：库内自动编码两份并按主机 COMMIT
                                    选定值切换推送。
                                    PushFrame(AutoBar=0)：调用方必须先用

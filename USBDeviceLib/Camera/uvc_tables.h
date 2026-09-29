@@ -75,7 +75,7 @@ static inline ULONG
 BuildCfgHS(
     _Out_writes_bytes_(2048) UCHAR *buf,
     _In_ ULONG W, _In_ ULONG H, _In_ ULONG Fps,
-    _In_ ULONG Format)
+    _In_ ULONG Format, _In_ ULONG UvcVer)
 {
     const int mjpeg = (Format == UVC_FMT_MJPEG);
     const int h264  = (Format == UVC_FMT_H264);
@@ -161,9 +161,10 @@ BuildCfgHS(
     /* VC alt0 Std ifc 9 : ifc 0 alt0, 1 EP, CC=0x0E Video, SC=0x01 VC, proto=0 */
     PUT(9); PUT(4); PUT(0); PUT(0); PUT(1); PUT(0x0E); PUT(0x01); PUT(0x00); PUT(0x00);
     /* VC Header 13 (CS_VC_IFACE_HDR subtype=1)
-     * bcdUVC=1.50(0x0150), wTotalLength=13+18+12+9=52(0x0034), dwClockFrequency=30MHz (0x01C9C380), bInCollection=1, baInterfaceNr[0]=1 */
+     * bcdUVC = UvcVer（0 → 1.50(0x0150)，与旧行为一致）,
+     * wTotalLength=13+18+12+9=52(0x0034), dwClockFrequency=30MHz (0x01C9C380), bInCollection=1, baInterfaceNr[0]=1 */
     PUT(13); PUT(0x24); PUT(0x01);
-    PUT(0x50); PUT(0x01);
+    PUT_W(UvcVer ? UvcVer : 0x0150UL);   /* bcdUVC（小端：低字节在前） */
     PUT(0x34); PUT(0x00);
     PUT(0x80); PUT(0xC3); PUT(0xC9); PUT(0x01);
     PUT(1); PUT(1);
@@ -298,7 +299,7 @@ BuildCfgHS(
  * UVC_FMT_H264 : H.264 帧基描述符（HS 187B → SS 199B）
  */
 static inline ULONG
-BuildCfgSS(UCHAR *buf, ULONG W, ULONG H, ULONG Fps, ULONG Format)
+BuildCfgSS(UCHAR *buf, ULONG W, ULONG H, ULONG Fps, ULONG Format, ULONG UvcVer)
 {
     /* 先拿 HS 的版本，再在两处插入 SS EP Companion。
      * BuildCfgHS 输出布局（fmtLen = 按 Format：H264=28 / MJPEG=11 / YUY2=27）：
@@ -319,7 +320,7 @@ BuildCfgSS(UCHAR *buf, ULONG W, ULONG H, ULONG Fps, ULONG Format)
     const ULONG offIsoEp = 152 + fmtLen;   /* ISO EP 在 HS tmp 内的起始偏移 */
 
     UCHAR tmp[256];
-    ULONG hsLen = BuildCfgHS(tmp, W, H, Fps, Format);
+    ULONG hsLen = BuildCfgHS(tmp, W, H, Fps, Format, UvcVer);
     (void)hsLen;
 
     memset(buf, 0, 256);
@@ -524,7 +525,7 @@ static inline ULONG
 BuildCfgDualHS(
     _Out_writes_bytes_(2048) UCHAR *buf,
     _In_ ULONG W, _In_ ULONG H, _In_ ULONG Fps,
-    _In_ ULONG Fmt1, _In_ ULONG Fmt2)
+    _In_ ULONG Fmt1, _In_ ULONG Fmt2, _In_ ULONG UvcVer)
 {
     const ULONG frameInterval = (ULONG)(10000000ULL / Fps);
     const ULONG fb1 = UvcFrameBytesOf(Fmt1, W, H);
@@ -546,9 +547,9 @@ BuildCfgDualHS(
     PUT(8); PUT(0x0B); PUT(0); PUT(2); PUT(0x0E); PUT(0x03); PUT(0x00); PUT(0x00);
     /* VC alt0 Std ifc 9 */
     PUT(9); PUT(4); PUT(0); PUT(0); PUT(1); PUT(0x0E); PUT(0x01); PUT(0x00); PUT(0x00);
-    /* VC Header 13 */
+    /* VC Header 13（bcdUVC = UvcVer，0 → 1.50） */
     PUT(13); PUT(0x24); PUT(0x01);
-    PUT(0x50); PUT(0x01); PUT(0x34); PUT(0x00);
+    PUT_W(UvcVer ? UvcVer : 0x0150UL); PUT(0x34); PUT(0x00);
     PUT(0x80); PUT(0xC3); PUT(0xC9); PUT(0x01);
     PUT(1); PUT(1);
     /* Camera Terminal 18 */
@@ -571,8 +572,11 @@ BuildCfgDualHS(
     PUT_W(13UL + len1 + len2);
     PUT(0x82); PUT(0x01); PUT(0x03); PUT(0x01); PUT(0x01); PUT(0x00); PUT(0x00);
 
-    /* 两路：idx1 = Fmt1（兼容格式，不指定格式的应用默认取它），
-     *       idx2 = Fmt2（压缩格式） */
+    /* 两路都写进描述符【供主机协商】，应用按自身解码能力挑其中一路：
+     *   idx1 = Fmt1（枚举时排在最前、也是"取默认那一路"时的取值）
+     *   idx2 = Fmt2
+     * 顺序由调用方（vcam_camera.c 的 fmt / fmt2）决定，这里只按 bFormatIndex 1/2 写。
+     * 本库不替应用选择，也不对"某应用会选哪一路"下断言。 */
     VBusPutFormatBlock(buf, &p, Fmt1, W, H, fb1, br1, frameInterval, 1);
     VBusPutFormatBlock(buf, &p, Fmt2, W, H, fb2, br2, frameInterval, 2);
 
@@ -592,7 +596,7 @@ static inline ULONG
 BuildCfgDualSS(
     _Out_writes_bytes_(2048) UCHAR *buf,
     _In_ ULONG W, _In_ ULONG H, _In_ ULONG Fps,
-    _In_ ULONG Fmt1, _In_ ULONG Fmt2)
+    _In_ ULONG Fmt1, _In_ ULONG Fmt2, _In_ ULONG UvcVer)
 {
     /* BuildCfgDualHS 布局（len = UvcFmtDescLen+30）：
      *   0..85        CFG+IAD+VC+IntEP (85)
@@ -608,7 +612,7 @@ BuildCfgDualSS(
     const ULONG offIsoEp = hsLen - 7UL;      /* ISO EP 在 HS tmp 内的起始偏移 */
 
     UCHAR tmp[512];
-    BuildCfgDualHS(tmp, W, H, Fps, Fmt1, Fmt2);
+    BuildCfgDualHS(tmp, W, H, Fps, Fmt1, Fmt2, UvcVer);
 
     memset(buf, 0, totalLenSS + 8);
     ULONG p = 0;

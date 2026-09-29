@@ -914,12 +914,34 @@ bool InstallDriverPackage(const std::wstring& infPath)
 // 再删包。只调 SetupUninstallOEMInf 会删掉 INF 却把设备注册表里的上层过滤引用
 // 留着（USB\ROOT_HUB30\*\Filters），之后服务没了、引用还在 —— 集线器一启动
 // 就是代码 19。这是 usbip-win2 卸载必须走这里的原因。
+//
+// 【Win8+ 才有】DiUninstallDriverW 是 newdev.dll 的 Win8 导出；直接链接会让 exe
+// 在 Win7 上加载期就报"无法定位程序输入点 DiUninstallDriverW"。所以改成运行时
+// 解析：解析不到（Win7）就返回 false，调用方（UninstallDriver 的 uninstallPkg
+// 兜底链）会落到 RemoveOemInfByContent —— 那条路是 SetupUninstallOEMInfW，
+// flags=0 时会先解除 USB\ROOT_HUB30 上的过滤引用再删包，且设备本体已由
+// RemoveAllUsbipWin2Devices 先删，语义等价。
 bool UninstallDriverPackage(const std::wstring& infPath)
 {
     BOOL reboot = FALSE;
-    BOOL ok = DiUninstallDriverW(nullptr, infPath.c_str(), 0, &reboot);
+    using PFN_DiUninstallDriverW = BOOL(WINAPI*)(HWND, LPCWSTR, DWORD, PBOOL);
+    BOOL ok = FALSE;
+    DWORD err = 0;
+    HMODULE h = LoadLibraryW(L"newdev.dll");
+    if (!h) {
+        err = GetLastError();
+    } else {
+        const auto p = (PFN_DiUninstallDriverW)GetProcAddress(h, "DiUninstallDriverW");
+        if (p) {
+            ok  = p(nullptr, infPath.c_str(), 0, &reboot);
+            err = ok ? 0 : GetLastError();
+        } else {
+            err = ERROR_PROC_NOT_FOUND;   /* Win7：newdev.dll 没有这个导出 */
+        }
+        FreeLibrary(h);
+    }
     LogLine("[Drv] DiUninstallDriver(%ls) -> %d（reboot=%d, err=%lu）",
-            infPath.c_str(), (int)ok, (int)reboot, ok ? 0 : GetLastError());
+            infPath.c_str(), (int)ok, (int)reboot, (unsigned long)err);
     return ok != FALSE;
 }
 

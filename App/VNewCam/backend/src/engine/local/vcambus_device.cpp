@@ -69,10 +69,11 @@ std::wstring Utf8ToWide(const std::string& s)
 //   0=YUY2 1=MJPEG 2=H.264 3=MJPEG+H.264（旧双格式，保留兼容旧配置）
 //   4=NV12 5=H.265
 //   6=MJPEG+H.264 / 7=MJPEG+H.265 —— 双格式：MJPEG 放 idx1，压缩格式放 idx2
-//     （不指定格式的应用默认取 idx1，实测它们对 H.264 / H.265 采集全部黑屏。
+//     （UVC 里不指定格式的应用默认取 idx1。哪些应用支持 / 不支持 H.264、H.265
+//      未做穷举验证，不作断言。
 //      兼容腿用 MJPEG 而不是 NV12：MJPEG 是压缩帧，没有"未压缩行宽必须 256 对齐"
 //      的约束 —— NV12 在 DShow/GraphEdit 上 1920x1080 / 640x480 会逐行错位，
-//      1280x720 才正常；且 MJPEG 是唯一所有应用都吃得下的格式。）
+//      1280x720 才正常。）
 int FmtStringToCode(const std::string& s)
 {
     if (s == "mjpeg")      return 1;
@@ -215,6 +216,12 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
     // AutoBar=0：画面一律由库内源引擎供给（有视频文件推视频，无视频文件推
     // 彩条），与"彩条交给库"的旧行为等价，但两条路径共用同一套 AU 组装策略。
     d.AutoBar = 0;
+    // UVC 版本号 → 描述符 VC Header 的 bcdUVC（"1.0"/"1.1"/"1.5"；空或认不出 = 1.5）。
+    // 帧基格式（H.264 / H.265）只在 1.5 下有意义：声明 1.0/1.1 时主机不会按帧基
+    // 格式解析，这类组合以后由上层按系统版本规避（Win7 只允许 1.1 + 未压缩/MJPEG）。
+    d.UvcVersion = (cfg.uvcVersion == "1.0") ? 100
+                 : (cfg.uvcVersion == "1.1") ? 110
+                 : 150;
 
     m_nameW = cfg.name.empty() ? L"VCam Virtual Camera" : Utf8ToWide(cfg.name);
     if (m_nameW.empty())

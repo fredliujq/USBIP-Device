@@ -68,9 +68,11 @@ DWORD IdrBurstMsFromDesc(int descVal)
 
 // SDK desc.Format → VCAM_FMT_*
 //   0=YUY2 1=MJPEG 2=H.264 4=NV12 5=H.265
-//   3=旧双格式(MJPEG+H.264) / 6=NV12+H.264 / 7=NV12+H.265
-// 双格式返回的是【idx1】（兼容腿）的格式 —— 主机实际选定哪一路由 UVC COMMIT
-// 决定（运行期查 sc.Format），不能拿这个返回值当"当前该推什么"。
+//   3=旧双格式(MJPEG+H.264) / 6=H.264+MJPEG / 7=H.265+MJPEG
+// 双格式返回的是【idx1】的格式 —— 与描述符里 bFormatIndex=1 那一腿一致
+// （新双格式 idx1 = 压缩格式，旧双格式 idx1 = MJPEG）。
+// 主机实际选定哪一路由 UVC COMMIT 决定（运行期查 sc.Format），不能拿这个
+// 返回值当"当前该推什么"。
 int SdkFmtToStreamFmt(int sdkFmt)
 {
     switch (sdkFmt) {
@@ -78,8 +80,8 @@ int SdkFmtToStreamFmt(int sdkFmt)
     case 2:  return VCAM_FMT_H264;
     case 4:  return VCAM_FMT_NV12;
     case 5:  return VCAM_FMT_H265;
-    case 6:
-    case 7:  return VCAM_FMT_MJPEG;  // 新双格式：idx1 = MJPEG（兼容腿）
+    case 6:  return VCAM_FMT_H264;  // 新双格式：idx1 = H.264（默认腿）
+    case 7:  return VCAM_FMT_H265;  // 新双格式：idx1 = H.265（默认腿）
     case 3:  return VCAM_FMT_MJPEG;  // 旧双格式：idx1 = MJPEG
     case 1:
     default: return VCAM_FMT_MJPEG;

@@ -267,8 +267,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
                         <TextBlock Text="图像大小" Style="{StaticResource FieldLabel}"/>
-                        <ComboBox x:Name="ResolutionBox" IsEditable="True" Text="640x480"
-                                  SelectionChanged="OnResolutionChanged">
+                        <ComboBox x:Name="ResolutionBox" IsEditable="True" Text="640x480">
                             <ComboBoxItem Content="640x480"/>
                             <ComboBoxItem Content="800x600"/>
                             <ComboBoxItem Content="1024x768"/>
@@ -308,49 +307,63 @@
                                           ToolTip="UVC 未压缩格式，guidFormat=NV12，半平面 4:2:0，帧长 W*H*3/2。由源视频解码后输出，不编码。"/>
                             <ComboBoxItem Content="MJPEG（压缩传输）"/>
                             <ComboBoxItem x:Name="FmtH264" Content="H.264（仅 VCamBus）"
-                                          ToolTip="UVC 1.5 帧基格式。系统相机/微信/QQ/VLC3 等不支持，仅 GraphEdit、VLC4、ffmpeg 等可采集。"/>
+                                          ToolTip="UVC 1.5 帧基格式（需 UVC 1.5）。能否被某个应用采集取决于该应用自身的解码能力，未做穷举验证。"/>
                             <ComboBoxItem x:Name="FmtH265" Content="H.265 / HEVC（仅直通，仅 VCamBus）"
                                           ToolTip="UVC 1.5 帧基格式，guidFormat=H265。本库不提供 HEVC 编码器，仅当源文件本身是 HEVC 且分辨率一致时可直通；非 HEVC 源无帧输出。"/>
                         </ComboBox>
                     </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Text="USB 版本" Style="{StaticResource FieldLabel}"/>
-                        <ComboBox x:Name="UsbBox" SelectedIndex="0">
-                            <ComboBoxItem Content="USB 2.0"/>
-                            <ComboBoxItem Content="USB 3.0"/>
-                        </ComboBox>
+                    <!-- 画质：量纲随帧格式变（MJPEG 1-100，H.264 / 双格式 CRF 1-51）。
+                         打开时预填「设置 → 编解码参数」里的全局值，可直接改。
+                         YUY2 / NV12 / H.265 下整块隐藏（见 UpdateCodecVisibility）。 -->
+                    <StackPanel x:Name="CodecPanel" Grid.Column="2">
+                        <TextBlock x:Name="QualityLabel" Text="画质（1-100）"
+                                   Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="QualityBox" Style="{StaticResource HintBox}"
+                                 Tag="留空 = 跟随全局设置"
+                                 ToolTip="默认取「设置 → 编解码参数」里的全局值，可在此单独修改"/>
                     </StackPanel>
                 </Grid>
 
                 <!-- 双格式：不再单独列为一种帧格式，而是在 H.264 / H.265 上追加一路
-                     MJPEG（勾选才出现）。MJPEG 放 idx1：不指定格式的应用默认取 idx1，
-                     实测它们对 H.264 / H.265 采集全部不支持（黑屏）。
+                     MJPEG（勾选才出现）。两路都写进描述符供主机协商：应用按自己的
+                     解码能力挑一路（能解压縮格式就选它，解不了就选 MJPEG）。
+                     idx 顺序只决定枚举先后 / "取默认那一路"取到什么 —— 要让
+                     H.264 / H.265 排在最前，就把它放 idx1。
                      兼容腿用 MJPEG 而不是 NV12：MJPEG 是压缩帧，主机按帧长/标记取数，
                      没有"未压缩格式行宽必须 256 对齐"的约束（NV12 在 DShow/GraphEdit
-                     上 1920x1080、640x480 会画面逐行错位），且所有应用都吃得下。 -->
+                     上 1920x1080、640x480 会画面逐行错位，1280x720 正常）。 -->
                 <CheckBox x:Name="DualCheck" Margin="0,10,0,0" Visibility="Collapsed"
                           Foreground="{StaticResource TextPrimary}"
                           Content="同时提供 MJPEG 格式（兼容不支持 H.264/H.265 的应用）"
-                          ToolTip="描述符同时声明 MJPEG(idx1) 与上面选的压缩格式(idx2)，按主机 COMMIT 选定的格式出帧。"/>
+                          ToolTip="描述符同时声明两路，由应用自行协商选择（能解压縮格式就选它，解不了就选 MJPEG）：idx1 = 上面选的压缩格式（枚举时排在最前），idx2 = MJPEG。按主机 COMMIT 选定的格式出帧。"/>
 
-                <!-- 未压缩格式的"行宽 256 对齐"提示：DShow/GraphEdit 那条渲染路径按
-                     256 字节对齐的行宽取图，行宽不是 256 的倍数时画面逐行错位
-                     （实测 NV12 1920x1080 / 640x480、YUY2 320x240 错位，
-                      NV12 1280x720 正常；系统相机/MF 不受影响）。这里只提示，不改动
-                     用户填的分辨率 —— 要 DShow 采集就改 MJPEG 或换个合法宽度。 -->
-                <TextBlock x:Name="FmtWarnText" Margin="0,6,0,0" Visibility="Collapsed"
-                           Foreground="Orange" TextWrapping="Wrap"/>
-
-                <!-- 画质：与"摄像头名称"同一种展示（一行标签 + 输入框，宽度与其它输入框对齐）。
-                     量纲随帧格式变：MJPEG 1-100，H.264 / 双格式 CRF 1-51。
-                     打开时预填「设置 → 编解码参数」里的全局值，可直接改。 -->
-                <StackPanel x:Name="CodecPanel" Margin="0,12,0,0">
-                    <TextBlock x:Name="QualityLabel" Text="画质（1-100）"
-                               Style="{StaticResource FieldLabel}"/>
-                    <TextBox x:Name="QualityBox" Style="{StaticResource HintBox}"
-                             Tag="留空 = 跟随全局设置"
-                             ToolTip="默认取「设置 → 编解码参数」里的全局值，可在此单独修改"/>
-                </StackPanel>
+                <!-- USB 版本（原在"帧格式"那一行，现与画质互换位置） + UVC 版本号。
+                     UVC 版本号 = 描述符 bcdUVC 声明的版本：1.5 才支持帧基格式
+                     （H.264 / H.265）。-->
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="USB 版本" Style="{StaticResource FieldLabel}"/>
+                        <!-- 默认 USB 3.0（SuperSpeed）：带宽足够跑 1080p 及以上的未压缩帧 -->
+                        <ComboBox x:Name="UsbBox" SelectedIndex="1">
+                            <ComboBoxItem Content="USB 2.0"/>
+                            <ComboBoxItem Content="USB 3.0"/>
+                        </ComboBox>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="UVC 版本" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="UvcBox" SelectedIndex="2" SelectionChanged="OnUvcChanged"
+                                  ToolTip="描述符 bcdUVC 声明的 UVC 版本号。1.5 才有帧基格式（H.264 / H.265）；1.0 / 1.1 只有未压缩与 MJPEG —— 选了 H.264 / H.265 会自动锁到 1.5。">
+                            <ComboBoxItem x:Name="Uvc10" Content="UVC 1.0"/>
+                            <ComboBoxItem x:Name="Uvc11" Content="UVC 1.1"/>
+                            <ComboBoxItem Content="UVC 1.5"/>
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
 
                 <StackPanel Margin="0,12,0,0" x:Name="DriverGroup">
                     <TextBlock Text="挂载驱动（本地模式，多驱动并存时选择用哪个添加）"
