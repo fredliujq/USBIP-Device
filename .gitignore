@@ -57,3 +57,6 @@ packages/
 # MP4 → UVC 素材转换工具（WPF），目录内含自带的 ffmpeg-7.0.2 发行包（约 470MB）。
 # 需要时自己留在本地用，仓库不跟踪、也不提交。
 /H264UVCTranscoder/
+
+# ---- Win7 compat test tree (VS2019/v142 build + run outputs), local only, not tracked ----
+/QVDEviceAll/VS2019/
