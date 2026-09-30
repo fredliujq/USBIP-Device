@@ -87,7 +87,7 @@ namespace VNewCam.ViewModels
                 if (Set(ref _backendRunning, value))
                 {
                     OnPropertyChanged(nameof(BackendButtonText));
-                    OnPropertyChanged(nameof(BackendButtonIcon));
+                    OnPropertyChanged(nameof(BackendButtonIconGeom));
                     OnPropertyChanged(nameof(BackendStatusText));
                 }
             }
@@ -96,8 +96,16 @@ namespace VNewCam.ViewModels
         /// <summary>工具条按钮文字：运行中显示"停止后台"，未运行显示"启动后台"。</summary>
         public string BackendButtonText => BackendRunning ? "停止后台" : "启动后台";
 
-        /// <summary>工具条按钮图标（Segoe MDL2）：运行中 = 停止，未运行 = 播放。</summary>
-        public string BackendButtonIcon => BackendRunning ? "\uE71A" : "\uE768";
+        // 工具条图标改用【矢量图形】，不再用 Segoe MDL2 Assets 字形：
+        // 那个字体是 Win10 才有的，Win7 上整排图标会全部空白（同 MainWindow.xaml 里的按钮图标）。
+        private static readonly System.Windows.Media.Geometry PlayIconGeom =
+            System.Windows.Media.Geometry.Parse("M8,5.14 L8,19.14 L19,12.14 Z");
+        private static readonly System.Windows.Media.Geometry StopIconGeom =
+            System.Windows.Media.Geometry.Parse("M18,18 L6,18 L6,6 L18,6 Z");
+
+        /// <summary>工具条按钮图标（矢量）：运行中 = 停止（方块），未运行 = 播放（三角）。</summary>
+        public System.Windows.Media.Geometry BackendButtonIconGeom =>
+            BackendRunning ? StopIconGeom : PlayIconGeom;
 
         /// <summary>工具条最右侧状态文字。</summary>
         public string BackendStatusText => BackendRunning ? "后台运行中" : "后台未运行";
