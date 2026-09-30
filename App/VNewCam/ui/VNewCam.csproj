@@ -1,18 +1,48 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- ============================ 目标框架 ============================
+       本工程面向【VS2019 可编译 + Windows 7 可运行】，因此目标框架为
+       .NET Framework 4.8，语言级别锁 C# 9（VS2019 编译器上限）：
+         * VS2019 开箱即可打开/编译（net5+ 的目标框架 VS2019 项目系统不支持，
+           会显示"不兼容、无法加载"）；
+         * .NET 9 官方不支持 Windows 7；.NET Framework 4.8 支持 Win7 SP1；
+         * Win10/11 自带 4.8（无需装运行时），Win7 装一次 4.8 运行时即可。
+       约束（请勿随意引入，否则 VS2019 编不过）：
+         * 不使用 C# 10+ 语法：文件级命名空间、全局 using（ImplicitUsings）、
+           record struct、list pattern、raw string、required 等；
+         * 不使用 .NET 5+ 专有 API（Task.WaitAsync、Process.Kill(entireProcessTree)、
+           Environment.TickCount64 等），需要时在 Compat\Compat.cs 里做兼容封装。
+       ================================================================= -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net9.0-windows</TargetFramework>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>9.0</LangVersion>
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
-    <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VNewCam</AssemblyName>
     <RootNamespace>VNewCam</RootNamespace>
+    <!-- 应用图标：多尺寸 ico（16/24/32/48/64/128/256），素材取自
+         Material Design Icons 的 mdi:video（Apache-2.0），圆角渐变底为本地合成。 -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- net48 + NuGet 依赖需要绑定重定向（System.Text.Json 会带一串 netstandard 包） -->
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
   </PropertyGroup>
 
-  <!-- 后端 C++ 工程（标准 VS2022 工程 backend\VNewCamBackend.vcxproj，非 CMake）：
+  <!-- 图标同时作为 WPF 资源，供窗口 Icon="app.ico" 使用 -->
+  <ItemGroup>
+    <None Remove="app.ico" />
+    <Resource Include="app.ico" />
+  </ItemGroup>
+
+  <!-- net48 没有内建 System.Text.Json（JsonNode/JsonObject/JsonArray 是 6.0 起才有），
+       该包支持 net462/netstandard2.0，会同时带入 System.Memory 等依赖（自动绑定重定向）。 -->
+  <ItemGroup>
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+  </ItemGroup>
+
+  <!-- 后端 C++ 工程（标准 VS2019/v142 工程 backend\VNewCamBackend.vcxproj，非 CMake）：
        Build 前显式构建后端（MSBuild task，Properties 用 name=value 语法避免 MSB3100）；
        Platform 固定 x64（后端工程只有 x64 平台）。
        dotnet CLI（MSBuildRuntimeType=Core）加载不了 VC++ 工具集（MSB4278），
@@ -42,8 +72,17 @@
     <Copy SourceFiles="@(_BackendBin)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>
 
-  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
-    <Exec Command="xcopy /Y /D /I &quot;$(OutDir)$(TargetName).exe&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;xcopy /Y /D /I &quot;$(OutDir)$(TargetName).dll&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;xcopy /Y /D /I &quot;$(OutDir)$(TargetName).deps.json&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;xcopy /Y /D /I &quot;$(OutDir)$(TargetName).runtimeconfig.json&quot; &quot;$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\&quot;&#xD;&#xA;&#xD;&#xA;" />
+  <!-- UI 部署：把 UI 本体 + 应用配置 + 所有 NuGet 依赖（net48 下 ReferenceCopyLocalPaths
+       含 System.Text.Json 等）拷进 RunFiles\$(Configuration)。
+       旧实现用 xcopy 只拷 exe/dll/deps.json/runtimeconfig.json —— net48 下 deps.json 与
+       runtimeconfig.json 不存在（xcopy 报错会让生成失败），且 NuGet 依赖不会被带过去。 -->
+  <Target Name="DeployUi" AfterTargets="Build">
+    <ItemGroup>
+      <_UiArtifact Include="$(TargetPath)" />
+      <_UiArtifact Include="$(TargetPath).config" Condition="Exists('$(TargetPath).config')" />
+      <_UiArtifact Include="@(ReferenceCopyLocalPaths)" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_UiArtifact)" DestinationFolder="$(ProjectDir)..\..\..\RunFiles\$(ConfigurationName)\" SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

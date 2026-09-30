@@ -2,8 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="添加摄像头" Width="450" SizeToContent="Height"
-        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        Background="#F3F4F6" FontFamily="Microsoft YaHei UI" FontSize="13">
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" Icon="app.ico"
+        Background="#F3F4F6" FontFamily="Microsoft YaHei UI, Microsoft YaHei" FontSize="13">
     <Window.Resources>
         <SolidColorBrush x:Key="Accent" Color="#2563EB"/>
         <SolidColorBrush x:Key="AccentHover" Color="#1D4ED8"/>
@@ -356,10 +356,10 @@
                     </StackPanel>
                     <StackPanel Grid.Column="2">
                         <TextBlock Text="UVC 版本" Style="{StaticResource FieldLabel}"/>
-                        <ComboBox x:Name="UvcBox" SelectedIndex="2" SelectionChanged="OnUvcChanged"
-                                  ToolTip="描述符 bcdUVC 声明的 UVC 版本号。1.5 才有帧基格式（H.264 / H.265）；1.0 / 1.1 只有未压缩与 MJPEG —— 选了 H.264 / H.265 会自动锁到 1.5。">
-                            <ComboBoxItem x:Name="Uvc10" Content="UVC 1.0"/>
-                            <ComboBoxItem x:Name="Uvc11" Content="UVC 1.1"/>
+                        <ComboBox x:Name="UvcBox" SelectedIndex="2"
+                                  ToolTip="描述符 bcdUVC 声明的 UVC 版本号（1.0 / 1.1 / 1.5），与帧格式无关，选什么就报什么。">
+                            <ComboBoxItem Content="UVC 1.0"/>
+                            <ComboBoxItem Content="UVC 1.1"/>
                             <ComboBoxItem Content="UVC 1.5"/>
                         </ComboBox>
                     </StackPanel>
