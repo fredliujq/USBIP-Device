@@ -20,6 +20,7 @@
 #include "../common/vcam_app_api.h"
 #include "uac_tables.h"
 #include "uac_control.h"
+#include "mic_source.h"
 
 #pragma comment(lib, "winmm.lib")   /* timeBeginPeriod：1ms 定时精度 */
 
@@ -64,6 +65,7 @@ typedef struct _MicSlot {
     HANDLE           hPush;
     VCAM_MIC_STATE_CB cb;
     void            *cbCtx;
+    MicSource       *src;        /* 文件音源；NULL = 用库内合成音 */
     UAC_STATE        uac;
 } MicSlot;
 
@@ -77,6 +79,18 @@ static void MicLock(void)
     EnterCriticalSection(&g_cs);
 }
 static void MicUnlock(void) { LeaveCriticalSection(&g_cs); }
+
+/* 音源单独一把锁：换文件（VCamMicSetFile 会关闭旧源）与推流线程读源
+ * 必须互斥，否则可能出现"推流线程正读、另一线程已释放"的悬空指针。
+ * 与 g_cs 分开是为了不把 1ms 一次的取数拖进槽位管理的锁竞争。 */
+static CRITICAL_SECTION g_srcCs;
+static int              g_srcCsInit = 0;
+static void MicSrcLock(void)
+{
+    if (!g_srcCsInit) { InitializeCriticalSection(&g_srcCs); g_srcCsInit = 1; }
+    EnterCriticalSection(&g_srcCs);
+}
+static void MicSrcUnlock(void) { LeaveCriticalSection(&g_srcCs); }
 
 static MicSlot *MicFind(ULONG port)
 {
@@ -108,6 +122,16 @@ static ULONG MicGenPcm(MicSlot *s, UCHAR *dst, ULONG bytes)
     const ULONG frameBytes = s->ch * (s->bits / 8UL);
     ULONG frames = bytes / frameBytes;
     ULONG i, c;
+
+    /* 文件音源优先：内容已按本设备的采样率/声道重采样好。
+     * 源不可用（打不开/解码失败）时回落到下面的合成音。 */
+    if (s->src != NULL) {
+        int ok = 0;
+        MicSrcLock();
+        if (s->src != NULL) ok = MicSourceRead(s->src, dst, (int)bytes);
+        MicSrcUnlock();
+        if (ok) return bytes;
+    }
     double amp = 0.0;
     if (s->toneHz > 0 && s->tonePercent > 0)
         amp = ((double)s->tonePercent / 100.0) * 32767.0 * 0.5;
@@ -176,6 +200,21 @@ static DWORD WINAPI MicPushThread(LPVOID param)
     DWORD pushed = 0;
     DWORD t0 = GetTickCount();
 
+    /* 诊断：问驱动"单个等时包最大多少字节"——它决定了本设备能跑多高的码率 */
+    {
+        MIC_ISO_PKT_CAP q;
+        DWORD ret = 0;
+        memset(&q, 0, sizeof(q));
+        q.Port = s->port;
+        if (DeviceIoControl(s->hBus, IOCTL_MIC_GET_ISO_PKT_CAP,
+                            &q, (DWORD)sizeof(q), &q, (DWORD)sizeof(q), &ret, NULL))
+            VCamLogLine("[VCamMic] port=%lu 驱动等时包容量=%lu 字节（本设备每包 %lu）",
+                        s->port, (unsigned long)q.PacketCap, (unsigned long)s->bytesPerMs);
+        else
+            VCamLogLine("[VCamMic] port=%lu 查询等时包容量失败 GetLastError=%lu",
+                        s->port, (unsigned long)GetLastError());
+    }
+
     timeBeginPeriod(1);
     if (hTimer != NULL) {
         due.QuadPart = -10000LL;                     /* 1ms（100ns 单位，负=相对） */
@@ -226,20 +265,35 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
         if (r == (LONG)0xC0000120L) break;           /* CANCELLED：正在退出 */
         if (r != 0) { Sleep(10); continue; }
 
+        /* 非控制类事件也记一笔：排查"主机为什么不开流"时，
+         * 需要知道主机到底发过哪些 URB（数据下发/等时索取）。 */
+        if (evt.Kind != VCAM_APP_EVT_CTRL) {
+            VCamLogLine("[VCamMic] port=%lu EVT kind=%lu seq=%lu dataLen=%u",
+                        s->port, evt.Kind, evt.Seq, evt.DataLen);
+        }
+
         if (evt.Kind == VCAM_APP_EVT_CTRL) {
             if (evt.Setup[1] == 0x0B) {              /* SET_INTERFACE */
                 UCHAR alt = evt.Setup[2];
                 LONG was = InterlockedExchange(&s->streaming, alt >= 1 ? 1 : 0);
                 VcamReply(s->hEvt, s->port, evt.Seq, 0, NULL, 0);
-                VCamLogLine("[VCamMic] port=%lu SET_INTERFACE alt=%u → %s",
-                            s->port, (unsigned)alt, alt >= 1 ? "开流" : "停流");
+                /* wIndex = 接口号：能看出 Windows 是否碰到了 AudioStreaming(接口1)。
+                 * 只出现 if=0 就说明流接口根本没交给 usbaudio.sys。 */
+                VCamLogLine("[VCamMic] port=%lu SET_INTERFACE if=%u alt=%u → %s",
+                            s->port,
+                            (unsigned)(evt.Setup[4] | (evt.Setup[5] << 8)),
+                            (unsigned)alt,
+                            alt >= 1 ? "开流" : "停流");
                 if ((was != 0) != (alt >= 1) && s->cb)
                     s->cb(s->port, alt >= 1 ? VCAM_MIC_STATE_OPENED : VCAM_MIC_STATE_CLOSED,
                           s->cbCtx);
             } else {
                 UCHAR reply[512];
                 ULONG outLen = 0;
-                const int hostToDev = ((evt.Setup[0] & 0x80) == 0);
+                /* 方向按【请求码】判断：实测驱动送来的类请求 setup[0] 可能是 0x00
+                 * （见 uac_control.c ClassifyControl 的注释），不能看方向位。
+                 * UAC：SET_* = 0x01~0x05（主机→设备），GET_* = 0x81~0x87。 */
+                const int hostToDev = (evt.Setup[1] < 0x80);
                 memset(reply, 0, sizeof(reply));
                 if (hostToDev && evt.DataLen != 0)
                     memcpy(reply, evt.Data,
@@ -247,6 +301,18 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
                 int rc = UacClassControl(&s->uac, evt.Setup, reply,
                                          hostToDev ? evt.DataLen : (ULONG)sizeof(reply),
                                          &outLen);
+                /* 类请求跟踪：排查"音量滑块不可调/显示 0"这类问题用 ——
+                 * 看 Windows 到底问了哪些控制项、我们是应答还是 STALL。
+                 *   类型 0x21/0xA1=接口(AC)，0x22/0xA2=端点(AS)；
+                 *   cs=控制选择子(01=静音 02=音量)，ent=实体ID(2=特性单元)。 */
+                VCamLogLine("[VCamMic] port=%lu CTRL type=0x%02X req=0x%02X cs=0x%02X cn=%u "
+                            "ent=%u if=%u wLen=%u dataLen=%u → %s(len=%lu)",
+                            s->port, evt.Setup[0], evt.Setup[1], evt.Setup[3], evt.Setup[2],
+                            evt.Setup[5], evt.Setup[4],
+                            (unsigned)(evt.Setup[6] | (evt.Setup[7] << 8)),
+                            evt.DataLen,
+                            (rc != 0) ? "STALL" : (hostToDev ? "SET-OK" : "GET-OK"),
+                            (unsigned long)outLen);
                 if (rc != 0) {
                     VcamReply(s->hEvt, s->port, evt.Seq, 0x00000004UL, NULL, 0);  /* STALL */
                 } else if (outLen == 0) {
@@ -282,6 +348,10 @@ static LONG MicSlotStop(MicSlot *s)
 {
     InterlockedExchange(&s->quit, 1);
     InterlockedExchange(&s->streaming, 0);
+
+    MicSrcLock();
+    if (s->src != NULL) { MicSourceClose(s->src); s->src = NULL; }
+    MicSrcUnlock();
 
     if (s->hPush != NULL) {
         WaitForSingleObject(s->hPush, 2500);
@@ -322,7 +392,11 @@ LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
     if (desc != NULL) memcpy(&d, desc, sizeof(d));
 
     if (d.SampleRate == 0) d.SampleRate = 48000UL;
-    if (d.Channels   == 0) d.Channels   = 2UL;
+    /* 【默认单声道】实测（本机 Win10）：单声道 8/16/32/44.1/48/64 kHz 全部可用
+     * （主机开流 + WASAPI 能录到声音）；立体声在任何采样率下都拿不到格式
+     * （GetMixFormat 失败）—— 已排除 IAD 组合、设备类 EF/02/01、AC 中断端点、
+     * wChannelConfig、端点 bInterval 等因素。立体声待查，先用单声道落地。 */
+    if (d.Channels   == 0) d.Channels   = 1UL;
     if (d.Bits       == 0) d.Bits       = 16UL;
     if (d.TonePercent < 0)  d.TonePercent = 0;
     if (d.TonePercent > 100) d.TonePercent = 100;
@@ -386,9 +460,11 @@ LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
     FillString(&ac.Strings[2], 2, name);
     FillString(&ac.Strings[3], 3, L"0001");
 
+    /* 注意：VCamLogLine 是 char* 的 printf 风格，宽字符串要用 %ls；
+     * 这里用窄字符串（USB2.0/USB3.0 是 ASCII），避免 %s 配 wchar_t 打出一个 "U"。 */
     VCamLogLine("[VCamMic] 挂载参数: port=%lu %s %luHz/%luch/%lubit 包=%luB/ms "
                 "isoMode=%d tone=%dHz/%d%% name=\"%ls\"",
-                d.Port, s->hubType == 2 ? L"USB3.0" : L"USB2.0",
+                d.Port, s->hubType == 2 ? "USB3.0" : "USB2.0",
                 d.SampleRate, d.Channels, d.Bits, s->bytesPerMs,
                 d.IsoMode, d.ToneHz, d.TonePercent, name);
     VCamLogLine("[VCamMic] 描述符自检: 配置长度=%lu 字节", (unsigned long)ac.ConfigDescLen);
@@ -466,6 +542,33 @@ LONG VCamMicSetTone(ULONG port, int hz, int percent)
     s->tonePercent = (percent < 0) ? 0 : ((percent > 100) ? 100 : percent);
     MicUnlock();
     return 0;
+}
+
+LONG VCamMicSetFile(ULONG port, const wchar_t *path)
+{
+    MicSlot   *s;
+    MicSource *nu = NULL;
+    LONG       rc = 0;
+
+    MicLock();
+    s = MicFind(port);
+    if (s == NULL) { MicUnlock(); return (LONG)0xC000000D; }
+
+    if (path != NULL && path[0] != L'\0')
+        nu = MicSourceOpen(path, (int)s->rate, (int)s->ch);
+
+    if (nu != NULL || path == NULL || path[0] == L'\0') {
+        MicSrcLock();
+        if (s->src != NULL) MicSourceClose(s->src);
+        s->src = nu;                       /* NULL = 回到合成音 */
+        MicSrcUnlock();
+        VCamLogLine("[VCamMic] port=%lu 音源切换：%ls", port,
+                    (nu != NULL) ? L"文件" : L"合成音");
+    } else {
+        rc = (LONG)0xC0000001;             /* 打不开：保持原音源不变 */
+    }
+    MicUnlock();
+    return rc;
 }
 
 ULONG VCamMicBytesPerMs(ULONG port)

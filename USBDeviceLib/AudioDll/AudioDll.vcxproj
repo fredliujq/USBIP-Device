@@ -69,7 +69,9 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- winmm：库内 1ms 节拍（timeBeginPeriod）；vcam_log：库内日志出口 -->
-      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- avformat / avcodec / swresample：mic_source.cpp 解码音频文件并重采样成设备 PCM -->
+      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- /WHOLEARCHIVE：把静态库全部成员拉进 DLL，否则库里 VCAM_AUDIO_API
            （dllexport）标记的符号不会进入导出表，调用方链接 audio-D.lib 会 LNK2019。 -->
       <AdditionalOptions>/WHOLEARCHIVE:audio_static-D.lib %(AdditionalOptions)</AdditionalOptions>
@@ -98,7 +100,8 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalOptions>/WHOLEARCHIVE:audio_static-R.lib %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <PostBuildEvent>

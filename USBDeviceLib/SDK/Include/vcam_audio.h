@@ -59,6 +59,11 @@ VCAM_AUDIO_API LONG  VCamMicRemove(ULONG port);
 VCAM_AUDIO_API LONG  VCamMicIsStreaming(ULONG port);
 /* 改音源：hz<=0 输出静音；percent 0..100。 */
 VCAM_AUDIO_API LONG  VCamMicSetTone(ULONG port, int hz, int percent);
+/* 音源改成音频文件（wav/mp3/aac/flac…，UTF-16 路径）：
+ *   - 解码并按本设备的采样率/声道重采样成 S16 交错 PCM，读完自动从头循环；
+ *   - path 为 NULL 或空串 = 改回库内合成音（VCamMicSetTone 的那一路）。
+ * 可在运行期调用（与摄像头换播放列表同语义）。文件打不开时保持原音源。 */
+VCAM_AUDIO_API LONG  VCamMicSetFile(ULONG port, const wchar_t *path);
 /* 当前配置下"每毫秒多少字节"（= 每个等时包的负载），调用方可据此对齐节拍。 */
 VCAM_AUDIO_API ULONG VCamMicBytesPerMs(ULONG port);
 

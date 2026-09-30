@@ -64,7 +64,7 @@
            麦克风不依赖 ffmpeg，故不含 ffmpeg include。 -->
       <PreprocessorDefinitions>_DEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;VCAM_AUDIO_SHARED;VCAM_AUDIO_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\common;..\SDK\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
@@ -82,7 +82,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;VCAM_AUDIO_SHARED;VCAM_AUDIO_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\common;..\SDK\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
@@ -96,10 +96,14 @@
   <ItemGroup>
     <ClCompile Include="uac_control.c" />
     <ClCompile Include="vam_audio.c" />
+    <!-- mic_source.cpp：音频文件解码（avformat/avcodec/swresample）。
+         静态库不链接 ffmpeg，由宿主（AudioDll）链接。 -->
+    <ClCompile Include="mic_source.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="uac_control.h" />
     <ClInclude Include="uac_tables.h" />
+    <ClInclude Include="mic_source.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -16,28 +16,28 @@ void UacStateInit(UAC_STATE *st, ULONG rate, ULONG ch, ULONG bits)
 /* 控制项分类：0 = 不支持（STALL） */
 enum { CTL_NONE = 0, CTL_MUTE, CTL_VOLUME, CTL_SAMPFREQ };
 
+/* 【重要】不要依赖 bmRequestType(setup[0]) 判断"是不是 class 请求"：
+ * 实测驱动送来的类请求里 setup[0] 是 0x00（wLength 也是 0，长度改由事件的
+ * DataLen 指示）—— 若按规范判定"必须是 Class(0xA1)"，所有音量/静音查询都会
+ * 被判成不支持并 STALL，表现就是 Windows 里音量滑块显示 0 且不可调。
+ * （摄像头那套不受影响，因为它的分发只看 wIndex，不看类型字节。）
+ * 因此这里只看【实体/接口 + 控制选择子】；方向由请求码本身决定（见下面
+ * UacClassControl：GET_* = 0x81~0x87，SET_* = 0x01~0x05）。 */
 static int ClassifyControl(const UCHAR setup[8])
 {
-    const UCHAR type  = setup[0];
     const UCHAR cs    = setup[3];      /* wValue 高字节 = 控制选择子 */
     const UCHAR idxLo = setup[4];      /* wIndex 低字节 = 接口号 / 端点地址 */
     const UCHAR idxHi = setup[5];      /* wIndex 高字节 = 实体 ID */
-    const UCHAR recip = type & 0x1F;
-    const int  isClass = (((type >> 5) & 0x03) == 0x01);   /* 01 = Class */
 
-    if (!isClass) return CTL_NONE;
-
-    /* 接口接收者：AudioControl 接口上的 Feature Unit（静音 / 音量） */
-    if (recip == 0x01 && idxLo == UAC_IF_AC && idxHi == UAC_ID_FU) {
+    /* AudioControl 接口上的 Feature Unit（静音 / 音量） */
+    if (idxHi == UAC_ID_FU) {
         if (cs == UAC_FU_MUTE_CONTROL)   return CTL_MUTE;
         if (cs == UAC_FU_VOLUME_CONTROL) return CTL_VOLUME;
         return CTL_NONE;
     }
-    /* 接口接收者：AudioStreaming 接口上的采样率 */
-    if (recip == 0x01 && idxLo == UAC_IF_AS && cs == UAC_AS_SAMPLING_FREQ_CONTROL)
-        return CTL_SAMPFREQ;
-    /* 端点接收者：等时 IN 端点上的采样率（主机更常见这种问法） */
-    if (recip == 0x02 && idxLo == UAC_EP_ISO_IN && cs == UAC_AS_SAMPLING_FREQ_CONTROL)
+    /* AudioStreaming 接口 / 等时 IN 端点上的采样率 */
+    if ((idxLo == UAC_IF_AS || idxLo == UAC_EP_ISO_IN) &&
+        cs == UAC_AS_SAMPLING_FREQ_CONTROL)
         return CTL_SAMPFREQ;
 
     return CTL_NONE;
@@ -82,13 +82,17 @@ int UacClassControl(UAC_STATE *st, const UCHAR setup[8],
     const USHORT wLen = (USHORT)(setup[6] | ((USHORT)setup[7] << 8));
     const int kind = ClassifyControl(setup);
     ULONG size = 0;
+    /* wLength 可能为 0（驱动把长度放在事件的 DataLen 里）—— 这时按控制项长度回 */
+    const ULONG want = (wLen != 0) ? (ULONG)wLen : 0UL;
 
     if (outLen == NULL) return -1;
     *outLen = 0;
     if (st == NULL || buf == NULL || bufLen == 0) return -1;
     if (kind == CTL_NONE) return -1;
 
-    const int hostToDev = ((setup[0] & 0x80) == 0);   /* 方向位：0 = 主机 -> 设备 */
+    /* 方向按【请求码】判断，不看 bmRequestType（实测它可能是 0x00）：
+     * UAC 里 SET_* = 0x01~0x05（主机 -> 设备），GET_* = 0x81~0x87（设备 -> 主机）。 */
+    const int hostToDev = (req < 0x80);
 
     /* 主机下发（SET_*） */
     if (req == UAC_SET_CUR || req == UAC_SET_MIN || req == UAC_SET_MAX ||
@@ -129,7 +133,7 @@ int UacClassControl(UAC_STATE *st, const UCHAR setup[8],
         memset(tmp, 0, sizeof(tmp));
         FillValue(kind, st, req, tmp, &size);
         if (size == 0) return -1;
-        *outLen = (wLen < size) ? wLen : size;      /* 主机要多少给多少（不超过自身长度） */
+        *outLen = ((want != 0) && (want < size)) ? want : size;
         if (*outLen > bufLen) *outLen = bufLen;
         memcpy(buf, tmp, *outLen);
         return 0;
