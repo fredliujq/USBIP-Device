@@ -353,7 +353,8 @@
                     <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="130" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTextColumn Header="类型" Binding="{Binding TypeText}" Width="70" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTextColumn Header="规格" Binding="{Binding Spec}" Width="110" ElementStyle="{StaticResource CellText}"/>
-                    <DataGridTextColumn Header="帧格式" Binding="{Binding FormatText}" Width="80" ElementStyle="{StaticResource CellText}"/>
+                    <!-- 帧格式最长为 "H.264+MJPEG" / "H.265+MJPEG"（11 字符），80 会被截断 -->
+                    <DataGridTextColumn Header="帧格式" Binding="{Binding FormatText}" Width="130" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTextColumn Header="USB" Binding="{Binding UsbText}" Width="60" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTextColumn Header="驱动" Binding="{Binding DriverText}" Width="90" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTemplateColumn Header="视频文件" Width="*">
@@ -415,7 +416,9 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="操作" Width="128">
+                    <!-- 操作列：4 个图标按钮（各约 28px，编辑前另有 12px 间隔）+
+                         单元格内边距，128 会把"删除"挤到看不见；168 留出余量 -->
+                    <DataGridTemplateColumn Header="操作" Width="168">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
