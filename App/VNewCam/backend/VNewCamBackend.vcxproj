@@ -180,6 +180,8 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
          colorbar / frame_source / VideoDecoder / H264Encoder / MjpegEncoder 等
          源码在 USBDeviceLib\Camera，编成 camera-D/R.dll，此处不编译。 -->
     <ClCompile Include="src\engine\local\vcambus_device.cpp" />
+    <!-- 应用图标（与 UI 共用 App\VNewCam\ui\app.ico，见 VNewCamBackend.rc） -->
+    <ResourceCompile Include="VNewCamBackend.rc" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\CameraManager.h" />

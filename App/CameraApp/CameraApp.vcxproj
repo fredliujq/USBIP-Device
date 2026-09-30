@@ -98,6 +98,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="CameraApp.cpp" />
+    <!-- 应用图标（与 UI 共用 App\VNewCam\ui\app.ico，见 CameraApp.rc） -->
+    <ResourceCompile Include="CameraApp.rc" />
   </ItemGroup>
   <!-- 与 VNewCamBackend 同款部署：编完拷进 RunFiles\$(Configuration)，
        CameraApp.exe 运行期只依赖 camera-R.dll（已在 RunFiles），直接同目录跑 -->

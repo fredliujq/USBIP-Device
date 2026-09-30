@@ -1,0 +1,6 @@
+// CameraApp 的资源脚本：只放应用图标。
+//
+// 与 UI / 后端共用同一份 app.ico（App\VNewCam\ui\app.ico），不复制第二份；
+// 路径相对本文件所在目录（App\CameraApp\）→ 上两级到仓库根。
+
+1 ICON "..\\..\\App\\VNewCam\\ui\\app.ico"

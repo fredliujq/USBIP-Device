@@ -1,0 +1,8 @@
+// VNewCamBackend 的资源脚本：只放应用图标。
+//
+// 图标与 UI 共用同一份文件（App\VNewCam\ui\app.ico），不复制第二份；
+// 路径相对本文件所在目录（App\VNewCam\backend\）→ 上三级到仓库根。
+// 该 ico 为 8 个尺寸的 32bpp DIB 帧（16/24/32/48/64/96/128/256）——
+// Win7 的 shell/任务栏取小尺寸图标时只认 DIB 帧，不能只放 PNG 帧。
+
+1 ICON "..\\..\\..\\App\\VNewCam\\ui\\app.ico"
