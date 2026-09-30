@@ -44,4 +44,18 @@
 #  define VCAM_MOUSE_API
 #endif
 
+/* Audio 库（audio_static-D/R.lib、audio-D/R.dll）—— 与 Camera/Mouse 同一套机制。
+ * Audio 静态库工程同时定义 VCAM_AUDIO_SHARED 与 VCAM_AUDIO_BUILD（dllexport）；
+ * AudioDll 链接该静态库时这些符号进入 DLL 导出表；调用方只定义
+ * VCAM_AUDIO_SHARED 则为 dllimport，都不定义则为空（静态链接）。 */
+#if defined(_WIN32) && defined(VCAM_AUDIO_SHARED)
+#  if defined(VCAM_AUDIO_BUILD)
+#    define VCAM_AUDIO_API __declspec(dllexport)
+#  else
+#    define VCAM_AUDIO_API __declspec(dllimport)
+#  endif
+#else
+#  define VCAM_AUDIO_API
+#endif
+
 #endif /* VCAM_EXPORT_H */

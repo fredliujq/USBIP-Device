@@ -1,0 +1,71 @@
+/* vcam_audio.h —— 虚拟麦克风库（UAC1 / USB Audio Class 1.0）对外接口
+ *
+ * 形态与摄像头库完全同构：
+ *   - 静态库 audio_static-D.lib / audio_static-R.lib
+ *   - 动态库 audio-D.dll     / audio-R.dll（AudioDll 用 /WHOLEARCHIVE 打包）
+ *
+ * 设备形态：在 VCamBus 虚拟 USB 总线上挂一个【UAC1 麦克风】，由 Windows 自带的
+ * usbaudio.sys 认领（Win7/10/11 都内置 UAC1，不需要我们的驱动做音频语义）：
+ *     AudioControl(AC)  : InputTerminal(麦克风) -> FeatureUnit(静音/音量) -> OutputTerminal(USB流)
+ *     AudioStreaming(AS): alt0(0 带宽) / alt1(1 个等时 IN 端点，48kHz/16bit/2ch = 192 B/ms)
+ *
+ * 数据：与其他 USB 音频设备一样走【等时 IN】，不是中断端点。默认 PUSH 模式
+ * （库内按 1ms 节拍推 PCM），也支持 PULL（由主机 URB 驱动，见 IsoMode）。
+ *
+ * 返回值：NTSTATUS，0 成功；0xC0000035 = 端口被占用（与 vcam_camera.h 一致）。
+ *
+ * 音源：第一版只做库内合成音（正弦 / 静音），用来打通"Windows 认到麦克风 +
+ * 能收到数据"这条链路；文件/系统回环等真实音源在链路验证通过后再加。
+ */
+#ifndef VCAM_AUDIO_H
+#define VCAM_AUDIO_H
+
+#include <windows.h>
+#include "vcam_export.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 设备状态（StateCallback 的 state 参数） */
+#define VCAM_MIC_STATE_CLOSED   0
+#define VCAM_MIC_STATE_OPENED   1
+
+/* 等时数据模式：与 VCAM_ISO_MODE_* 一致 */
+#define VCAM_MIC_ISO_PUSH       0   /* 库内按 1ms 节拍推（默认） */
+#define VCAM_MIC_ISO_PULL       1   /* 由主机 URB 驱动取数据 */
+
+typedef void (CALLBACK *VCAM_MIC_STATE_CB)(ULONG port, int state, void *ctx);
+
+typedef struct _VCAM_MIC_DESC {
+    ULONG          Port;         /* 0 = 驱动自动分配端口 */
+    ULONG          Usb3;         /* 0 = Hub20(USB2.0 HS，默认)，1 = Hub30(USB3.0 SS) */
+    ULONG          SampleRate;   /* 48000（默认）；44100 / 16000 等 */
+    ULONG          Channels;     /* 2（默认）/ 1 */
+    ULONG          Bits;         /* 16（默认） */
+    int            IsoMode;      /* VCAM_MIC_ISO_PUSH / VCAM_MIC_ISO_PULL */
+    int            ToneHz;       /* >0 = 正弦音（如 440）；0 = 输出静音 */
+    int            TonePercent;  /* 音量百分比 0..100（默认 30） */
+    const WCHAR   *Name;         /* 设备名（iProduct）；NULL = 默认名 */
+    VCAM_MIC_STATE_CB StateCallback;  /* 开/关流通知，仅日志用，可 NULL */
+    void          *CbCtx;
+} VCAM_MIC_DESC;
+
+/* 挂载一个虚拟麦克风；outPort 可为 NULL。 */
+VCAM_AUDIO_API LONG  VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort);
+/* 拔下（port=0 表示本进程挂载的所有麦克风）。 */
+VCAM_AUDIO_API LONG  VCamMicRemove(ULONG port);
+/* 主机是否正在取流（SET_INTERFACE alt>=1）。 */
+VCAM_AUDIO_API LONG  VCamMicIsStreaming(ULONG port);
+/* 改音源：hz<=0 输出静音；percent 0..100。 */
+VCAM_AUDIO_API LONG  VCamMicSetTone(ULONG port, int hz, int percent);
+/* 当前配置下"每毫秒多少字节"（= 每个等时包的负载），调用方可据此对齐节拍。 */
+VCAM_AUDIO_API ULONG VCamMicBytesPerMs(ULONG port);
+
+/* 日志：与 Camera 库共用 vcam_log（VCamLogLine / VCamLogSetSink，见 vcam_log.h）。
+ * 宿主不设置 sink 时库内日志走 OutputDebugString。 */
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* VCAM_AUDIO_H */

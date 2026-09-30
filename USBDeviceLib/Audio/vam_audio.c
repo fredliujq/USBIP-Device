@@ -1,0 +1,480 @@
+/* vam_audio.c —— 虚拟麦克风（UAC1）在 VCamBus 虚拟 USB 总线上的实现
+ *
+ * 与摄像头库（Camera/vcam_camera.c）同构：
+ *   1) VcamAttach 提交设备/配置描述符 + 字符串 → 驱动造 PDO，PnP 加载
+ *      Windows 自带的 usbaudio.sys（UAC1 在 Win7/10/11 都内置）；
+ *   2) 独立 hEvt 句柄 + EvtThread：应答主机的类请求（静音/音量/采样率），
+ *      并监听 SET_INTERFACE 判断主机是否开流；
+ *   3) 开流后按 1ms 节拍把 PCM 从等时 IN 端点（0x81）推给主机（PUSH 模式），
+ *      或用 ISO_PROVIDE 应答驱动的索取（PULL 模式）。
+ *
+ * 【数据走等时，不是中断】USB 音频的录音数据与视频一样是等时 IN；UAC1 里
+ * 的中断端点是可选的 AC 通知端点，这里没有声明。
+ */
+#include <windows.h>
+#include <math.h>
+#include <stdio.h>
+
+#include "vcam_audio.h"
+#include "vcam_log.h"
+#include "../common/vcam_app_api.h"
+#include "uac_tables.h"
+#include "uac_control.h"
+
+#pragma comment(lib, "winmm.lib")   /* timeBeginPeriod：1ms 定时精度 */
+
+/* ---- 等时 IOCTL / 结构：驱动常量，与 Camera/vcam_camera.c 里那份一致。
+ * TODO：若再出现第三类等时设备，应把这几个常量上提到 common/vcam_app_api.h，
+ *       避免多处重复定义（目前只此两处）。 ---- */
+#define IOCTL_MIC_APP_PUSH_ISO     0x00222094UL
+#define IOCTL_MIC_GET_ISO_PKT_CAP  0x0022204CUL
+#define IOCTL_MIC_APP_ISO_PROVIDE  0x00222098UL
+
+typedef struct _MIC_ISO_PUSH_INPUT {
+    ULONG Port; UCHAR EpAddr; UCHAR Reserved[3]; ULONG DataLen; UCHAR Data[1];
+} MIC_ISO_PUSH_INPUT;
+
+typedef struct _MIC_ISO_PKT_CAP { ULONG Port; ULONG PacketCap; } MIC_ISO_PKT_CAP;
+
+typedef struct _MIC_ISO_PROVIDE_INPUT {
+    ULONG Port; ULONG Seq; ULONG DataLen; UCHAR Data[1];
+} MIC_ISO_PROVIDE_INPUT;
+
+typedef struct _MIC_ISO_FETCH_DATA {
+    ULONG Port; ULONG Seq; ULONG Capacity;
+} MIC_ISO_FETCH_DATA;
+
+#define MIC_MAX_SLOTS 16
+
+typedef struct _MicSlot {
+    int              used;
+    ULONG            port;
+    ULONG            hubType;
+    ULONG            rate, ch, bits;
+    ULONG            bytesPerMs;
+    int              isoMode;
+    int              toneHz;
+    int              tonePercent;
+    volatile LONG    streaming;
+    volatile LONG    quit;
+    double           phase;
+    HANDLE           hBus;
+    HANDLE           hEvt;
+    HANDLE           hEvtTh;
+    HANDLE           hPush;
+    VCAM_MIC_STATE_CB cb;
+    void            *cbCtx;
+    UAC_STATE        uac;
+} MicSlot;
+
+static MicSlot  g_Mics[MIC_MAX_SLOTS];
+static CRITICAL_SECTION g_cs;
+static int      g_csInit = 0;
+
+static void MicLock(void)
+{
+    if (!g_csInit) { InitializeCriticalSection(&g_cs); g_csInit = 1; }
+    EnterCriticalSection(&g_cs);
+}
+static void MicUnlock(void) { LeaveCriticalSection(&g_cs); }
+
+static MicSlot *MicFind(ULONG port)
+{
+    ULONG i;
+    if (port == 0) return NULL;
+    for (i = 0; i < MIC_MAX_SLOTS; i++)
+        if (g_Mics[i].used && g_Mics[i].port == port) return &g_Mics[i];
+    return NULL;
+}
+
+/* ---- 字符串描述符条目 ---- */
+static void FillString(VCAM_APP_STRING_ENTRY *e, UCHAR index, const WCHAR *text)
+{
+    size_t n = wcslen(text);
+    ULONG  len = (ULONG)(2 + n * 2);
+    memset(e, 0, sizeof(*e));
+    e->Index  = index;
+    e->LangId = 0x0409;
+    if (len > VCAM_APP_STR_MAX) len = VCAM_APP_STR_MAX;
+    e->DataLen = (USHORT)len;
+    e->Data[0] = (UCHAR)len;
+    e->Data[1] = 0x03;                 /* STRING */
+    memcpy(e->Data + 2, text, len - 2);
+}
+
+/* ---- 生成一包 PCM（16bit，小端，各声道同相） ---- */
+static ULONG MicGenPcm(MicSlot *s, UCHAR *dst, ULONG bytes)
+{
+    const ULONG frameBytes = s->ch * (s->bits / 8UL);
+    ULONG frames = bytes / frameBytes;
+    ULONG i, c;
+    double amp = 0.0;
+    if (s->toneHz > 0 && s->tonePercent > 0)
+        amp = ((double)s->tonePercent / 100.0) * 32767.0 * 0.5;
+
+    for (i = 0; i < frames; i++) {
+        SHORT v = 0;
+        if (amp > 0.0) {
+            v = (SHORT)(amp * sin(s->phase));
+            s->phase += 2.0 * 3.14159265358979323846 * (double)s->toneHz / (double)s->rate;
+            if (s->phase > 2.0 * 3.14159265358979323846)
+                s->phase -= 2.0 * 3.14159265358979323846;
+        }
+        for (c = 0; c < s->ch; c++) {
+            dst[i * frameBytes + c * 2 + 0] = (UCHAR)(v & 0xFF);
+            dst[i * frameBytes + c * 2 + 1] = (UCHAR)((v >> 8) & 0xFF);
+        }
+    }
+    return frames * frameBytes;
+}
+
+/* ---- 等时推送 ---- */
+static LONG MicPushIso(MicSlot *s, const UCHAR *data, ULONG len)
+{
+    DWORD ret = 0;
+    ULONG cap = (ULONG)(sizeof(MIC_ISO_PUSH_INPUT) + len);
+    MIC_ISO_PUSH_INPUT *p = (MIC_ISO_PUSH_INPUT *)HeapAlloc(GetProcessHeap(), 0, cap);
+    if (p == NULL) return (LONG)0xC000009A;
+    memset(p, 0, sizeof(*p));
+    p->Port = s->port; p->EpAddr = UAC_EP_ISO_IN; p->DataLen = len;
+    memcpy(p->Data, data, len);
+    if (!DeviceIoControl(s->hBus, IOCTL_MIC_APP_PUSH_ISO, p, cap, NULL, 0, &ret, NULL)) {
+        LONG e = (LONG)GetLastError();
+        HeapFree(GetProcessHeap(), 0, p);
+        return e;
+    }
+    HeapFree(GetProcessHeap(), 0, p);
+    return 0;
+}
+
+static LONG MicProvideIso(MicSlot *s, ULONG seq, const UCHAR *data, ULONG len)
+{
+    DWORD ret = 0;
+    ULONG cap = (ULONG)(sizeof(MIC_ISO_PROVIDE_INPUT) + len);
+    MIC_ISO_PROVIDE_INPUT *p = (MIC_ISO_PROVIDE_INPUT *)HeapAlloc(GetProcessHeap(), 0, cap);
+    if (p == NULL) return (LONG)0xC000009A;
+    memset(p, 0, sizeof(*p));
+    p->Port = s->port; p->Seq = seq; p->DataLen = len;
+    if (len) memcpy(p->Data, data, len);
+    if (!DeviceIoControl(s->hBus, IOCTL_MIC_APP_ISO_PROVIDE, p, cap, NULL, 0, &ret, NULL)) {
+        LONG e = (LONG)GetLastError();
+        HeapFree(GetProcessHeap(), 0, p);
+        return e;
+    }
+    HeapFree(GetProcessHeap(), 0, p);
+    return 0;
+}
+
+/* ---- PUSH 模式推流线程：每 1ms 推一包 ---- */
+static DWORD WINAPI MicPushThread(LPVOID param)
+{
+    MicSlot *s = (MicSlot *)param;
+    UCHAR   *pcm = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, 4096);
+    HANDLE   hTimer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    LARGE_INTEGER due;
+    LONG err = 0;
+    DWORD pushed = 0;
+    DWORD t0 = GetTickCount();
+
+    timeBeginPeriod(1);
+    if (hTimer != NULL) {
+        due.QuadPart = -10000LL;                     /* 1ms（100ns 单位，负=相对） */
+        SetWaitableTimer(hTimer, &due, 1, NULL, NULL, FALSE);
+    }
+    VCamLogLine("[VCamMic] port=%lu 推流线程启动：%lu Hz/%luch/%lubit，%lu B/ms",
+                s->port, s->rate, s->ch, s->bits, s->bytesPerMs);
+
+    while (InterlockedCompareExchange(&s->quit, 0, 0) == 0) {
+        if (!InterlockedCompareExchange(&s->streaming, 0, 0)) {
+            Sleep(20);                               /* 主机没开流：不推 */
+            continue;
+        }
+        if (pcm == NULL) break;
+        MicGenPcm(s, pcm, s->bytesPerMs);
+        err = MicPushIso(s, pcm, s->bytesPerMs);
+        if (err != 0) {
+            VCamLogLine("[VCamMic] port=%lu PushIso 失败 err=%ld", s->port, (long)err);
+            Sleep(5);
+        } else {
+            pushed++;
+            if ((pushed % 1000) == 0) {              /* 每 1000 包（约 1 秒）一条统计 */
+                DWORD dt = GetTickCount() - t0;
+                VCamLogLine("[VCamMic] port=%lu 已推 %lu 包（%lu B/ms），用时 %lu ms",
+                            s->port, pushed, s->bytesPerMs, dt);
+                t0 = GetTickCount();
+            }
+        }
+        if (hTimer != NULL) WaitForSingleObject(hTimer, INFINITE);
+        else Sleep(1);
+    }
+
+    if (hTimer != NULL) CloseHandle(hTimer);
+    if (pcm != NULL) HeapFree(GetProcessHeap(), 0, pcm);
+    timeEndPeriod(1);
+    VCamLogLine("[VCamMic] port=%lu 推流线程退出", s->port);
+    return 0;
+}
+
+/* ---- 事件线程：类请求应答 + SET_INTERFACE 开/关流 + PULL 取数 ---- */
+static DWORD WINAPI MicEvtThread(LPVOID param)
+{
+    MicSlot *s = (MicSlot *)param;
+    VCAM_APP_EVENT evt;
+
+    while (InterlockedCompareExchange(&s->quit, 0, 0) == 0) {
+        LONG r = VcamGetEventEx(s->hEvt, s->port, &evt);
+        if (r == (LONG)0xC0000120L) break;           /* CANCELLED：正在退出 */
+        if (r != 0) { Sleep(10); continue; }
+
+        if (evt.Kind == VCAM_APP_EVT_CTRL) {
+            if (evt.Setup[1] == 0x0B) {              /* SET_INTERFACE */
+                UCHAR alt = evt.Setup[2];
+                LONG was = InterlockedExchange(&s->streaming, alt >= 1 ? 1 : 0);
+                VcamReply(s->hEvt, s->port, evt.Seq, 0, NULL, 0);
+                VCamLogLine("[VCamMic] port=%lu SET_INTERFACE alt=%u → %s",
+                            s->port, (unsigned)alt, alt >= 1 ? "开流" : "停流");
+                if ((was != 0) != (alt >= 1) && s->cb)
+                    s->cb(s->port, alt >= 1 ? VCAM_MIC_STATE_OPENED : VCAM_MIC_STATE_CLOSED,
+                          s->cbCtx);
+            } else {
+                UCHAR reply[512];
+                ULONG outLen = 0;
+                const int hostToDev = ((evt.Setup[0] & 0x80) == 0);
+                memset(reply, 0, sizeof(reply));
+                if (hostToDev && evt.DataLen != 0)
+                    memcpy(reply, evt.Data,
+                           evt.DataLen < sizeof(reply) ? evt.DataLen : sizeof(reply));
+                int rc = UacClassControl(&s->uac, evt.Setup, reply,
+                                         hostToDev ? evt.DataLen : (ULONG)sizeof(reply),
+                                         &outLen);
+                if (rc != 0) {
+                    VcamReply(s->hEvt, s->port, evt.Seq, 0x00000004UL, NULL, 0);  /* STALL */
+                } else if (outLen == 0) {
+                    VcamReply(s->hEvt, s->port, evt.Seq, 0, NULL, 0);
+                } else {
+                    VcamReply(s->hEvt, s->port, evt.Seq, 0, reply, outLen);
+                }
+            }
+        } else if (evt.Kind == VCAM_APP_EVT_DATA_OUT) {
+            VcamReply(s->hEvt, s->port, evt.Seq, 0, NULL, 0);
+        } else if (evt.Kind == VCAM_APP_EVT_ISO_FETCH) {
+            /* PULL 模式：驱动按 URB 索取数据 */
+            if (evt.DataLen >= sizeof(MIC_ISO_FETCH_DATA)) {
+                const MIC_ISO_FETCH_DATA *fd = (const MIC_ISO_FETCH_DATA *)evt.Data;
+                UCHAR buf[1024];
+                ULONG want = fd->Capacity;
+                if (want == 0 || want > sizeof(buf)) want = s->bytesPerMs;
+                if (want > sizeof(buf)) want = sizeof(buf);
+                if (InterlockedCompareExchange(&s->streaming, 0, 0)) {
+                    MicGenPcm(s, buf, want);
+                    MicProvideIso(s, fd->Seq, buf, want);
+                } else {
+                    MicProvideIso(s, fd->Seq, NULL, 0);   /* 没开流：交空包 */
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* ---- 停止（发信号 + 收尾） ---- */
+static LONG MicSlotStop(MicSlot *s)
+{
+    InterlockedExchange(&s->quit, 1);
+    InterlockedExchange(&s->streaming, 0);
+
+    if (s->hPush != NULL) {
+        WaitForSingleObject(s->hPush, 2500);
+        CloseHandle(s->hPush);
+        s->hPush = NULL;
+    }
+    if (s->hEvt != NULL && s->hEvt != INVALID_HANDLE_VALUE) {
+        CancelIoEx(s->hEvt, NULL);
+        if (s->hEvtTh != NULL) {
+            WaitForSingleObject(s->hEvtTh, 2000);
+            CloseHandle(s->hEvtTh);
+            s->hEvtTh = NULL;
+        }
+        CloseHandle(s->hEvt);
+        s->hEvt = INVALID_HANDLE_VALUE;
+    }
+    if (s->hBus != INVALID_HANDLE_VALUE && s->hBus != NULL) {
+        VcamDetach(s->hBus, s->port);
+        CloseVcamBus(s->hBus);
+        s->hBus = INVALID_HANDLE_VALUE;
+    }
+    memset(s, 0, sizeof(*s));
+    return 0;
+}
+
+/* ============================ 对外接口 ============================ */
+
+LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
+{
+    VCAM_MIC_DESC d;
+    MicSlot *s = NULL;
+    ULONG i, realPort = 0;
+    LONG r;
+    VCAM_APP_DEVICE_CONFIG ac;
+    WCHAR defName[80];
+
+    memset(&d, 0, sizeof(d));
+    if (desc != NULL) memcpy(&d, desc, sizeof(d));
+
+    if (d.SampleRate == 0) d.SampleRate = 48000UL;
+    if (d.Channels   == 0) d.Channels   = 2UL;
+    if (d.Bits       == 0) d.Bits       = 16UL;
+    if (d.TonePercent < 0)  d.TonePercent = 0;
+    if (d.TonePercent > 100) d.TonePercent = 100;
+    if (d.TonePercent == 0 && d.ToneHz == 0) d.TonePercent = 30;   /* 默认 30% */
+
+    MicLock();
+    if (d.Port != 0) {
+        if (MicFind(d.Port) != NULL) { MicUnlock(); return (LONG)0xC0000035; }
+    }
+    for (i = 0; i < MIC_MAX_SLOTS; i++) {
+        if (!g_Mics[i].used) { s = &g_Mics[i]; break; }
+    }
+    if (s == NULL) { MicUnlock(); return (LONG)0xC000009A; }
+    memset(s, 0, sizeof(*s));
+
+    s->hubType     = d.Usb3 ? 2 : 1;
+    s->rate        = d.SampleRate;
+    s->ch          = d.Channels;
+    s->bits        = d.Bits;
+    s->isoMode     = d.IsoMode;
+    s->toneHz      = d.ToneHz;
+    s->tonePercent = d.TonePercent;
+    s->bytesPerMs  = d.SampleRate * d.Channels * (d.Bits / 8UL) / 1000UL;
+    if (s->bytesPerMs == 0) s->bytesPerMs = 1;
+    s->cb          = d.StateCallback;
+    s->cbCtx       = d.CbCtx;
+    s->hBus        = INVALID_HANDLE_VALUE;
+    s->hEvt        = INVALID_HANDLE_VALUE;
+    UacStateInit(&s->uac, d.SampleRate, d.Channels, d.Bits);
+
+    const WCHAR *name = d.Name;
+    if (name == NULL || name[0] == L'\0') {
+        _snwprintf_s(defName, _countof(defName), _TRUNCATE,
+                     L"VCam Virtual Mic (%luHz %luch)", d.SampleRate, d.Channels);
+        name = defName;
+    }
+
+    s->hBus = OpenVcamBus();
+    if (s->hBus == INVALID_HANDLE_VALUE) {
+        memset(s, 0, sizeof(*s));
+        MicUnlock();
+        return (LONG)0xC0000001;
+    }
+
+    memset(&ac, 0, sizeof(ac));
+    ac.Port                = d.Port;
+    ac.HubType             = s->hubType;
+    ac.Vid                 = 0xBB10;
+    ac.Pid                 = 0xCC20;
+    ac.DeviceDescLen       = VCAM_APP_DEVDESC_LEN;
+    if (s->hubType == 2) memcpy(ac.DeviceDesc, g_UacDeviceSS, 18);
+    else                 memcpy(ac.DeviceDesc, g_UacDeviceHS, 18);
+    ac.ConfigDescLen       = UacBuildConfig(ac.ConfigDesc, d.SampleRate, d.Channels, d.Bits);
+    ac.MaxTransferBytes    = s->bytesPerMs * 8UL + 64UL;   /* 驱动按它分配槽位缓冲 */
+    ac.TransferPeriodUs    = 1000UL;                       /* 1ms */
+    ac.IsoMode             = (d.IsoMode == VCAM_MIC_ISO_PULL) ? VCAM_ISO_MODE_PULL
+                                                             : VCAM_ISO_MODE_PUSH;
+    ac.StringCount         = 4;
+    FillString(&ac.Strings[0], 0, L"\x0409");              /* LANGID（占位，驱动按 Data 取） */
+    FillString(&ac.Strings[1], 1, L"VCamProject");
+    FillString(&ac.Strings[2], 2, name);
+    FillString(&ac.Strings[3], 3, L"0001");
+
+    VCamLogLine("[VCamMic] 挂载参数: port=%lu %s %luHz/%luch/%lubit 包=%luB/ms "
+                "isoMode=%d tone=%dHz/%d%% name=\"%ls\"",
+                d.Port, s->hubType == 2 ? L"USB3.0" : L"USB2.0",
+                d.SampleRate, d.Channels, d.Bits, s->bytesPerMs,
+                d.IsoMode, d.ToneHz, d.TonePercent, name);
+    VCamLogLine("[VCamMic] 描述符自检: 配置长度=%lu 字节", (unsigned long)ac.ConfigDescLen);
+
+    r = VcamAttach(s->hBus, &ac, &realPort);
+    if (r != 0 || realPort == 0) {
+        CloseVcamBus(s->hBus);
+        memset(s, 0, sizeof(*s));
+        MicUnlock();
+        return (r != 0) ? r : (LONG)0xC0000001;
+    }
+    s->port  = realPort;
+    s->used  = 1;
+
+    s->hEvt = OpenVcamBus();
+    if (s->hEvt == INVALID_HANDLE_VALUE) {
+        MicSlotStop(s);
+        MicUnlock();
+        return (LONG)0xC0000001;
+    }
+    s->hEvtTh = CreateThread(NULL, 0, MicEvtThread, s, 0, NULL);
+    if (s->hEvtTh == NULL) {
+        MicSlotStop(s);
+        MicUnlock();
+        return (LONG)0xC0000001;
+    }
+    /* PUSH 模式才需要自己的节拍线程；PULL 由驱动 URB 驱动（见 MicEvtThread） */
+    if (ac.IsoMode == VCAM_ISO_MODE_PUSH) {
+        s->hPush = CreateThread(NULL, 0, MicPushThread, s, 0, NULL);
+        if (s->hPush == NULL) {
+            MicSlotStop(s);
+            MicUnlock();
+            return (LONG)0xC0000001;
+        }
+    }
+
+    VCamLogLine("[VCamMic] port=%lu 麦克风已挂载，等待外部应用打开", realPort);
+    MicUnlock();
+    if (outPort) *outPort = realPort;
+    return 0;
+}
+
+LONG VCamMicRemove(ULONG port)
+{
+    ULONG i;
+    LONG r = 0;
+    MicLock();
+    for (i = 0; i < MIC_MAX_SLOTS; i++) {
+        if (g_Mics[i].used && (port == 0 || g_Mics[i].port == port)) {
+            if (MicSlotStop(&g_Mics[i]) != 0) r = (LONG)0xC0000001;
+        }
+    }
+    MicUnlock();
+    return r;
+}
+
+LONG VCamMicIsStreaming(ULONG port)
+{
+    MicSlot *s;
+    LONG v = 0;
+    MicLock();
+    s = MicFind(port);
+    if (s) v = InterlockedCompareExchange(&s->streaming, 0, 0);
+    MicUnlock();
+    return v;
+}
+
+LONG VCamMicSetTone(ULONG port, int hz, int percent)
+{
+    MicSlot *s;
+    MicLock();
+    s = MicFind(port);
+    if (s == NULL) { MicUnlock(); return (LONG)0xC000000D; }
+    s->toneHz = hz;
+    s->tonePercent = (percent < 0) ? 0 : ((percent > 100) ? 100 : percent);
+    MicUnlock();
+    return 0;
+}
+
+ULONG VCamMicBytesPerMs(ULONG port)
+{
+    MicSlot *s;
+    ULONG v = 0;
+    MicLock();
+    s = MicFind(port);
+    if (s) v = s->bytesPerMs;
+    MicUnlock();
+    return v;
+}
