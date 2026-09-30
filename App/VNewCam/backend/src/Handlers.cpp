@@ -5,7 +5,7 @@
 
 #include "Log.h"
 #include "Protocol.h"
-#include "VideoDecoder.h"
+#include "frame_source.h"   // 视频文件探测走 C 接口（不要在 exe 里构造 DLL 的 C++ 类）
 
 // 后端版本号（main.cpp 全局命名空间定义）。声明必须在 namespace vcam 之外，
 // 与定义处命名空间一致，否则链接器找不到 vcam::kVersion。
@@ -376,19 +376,18 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
             err = "缺少 path 参数";
             return {};
         }
-        VideoDecoder dec;
-        if (!dec.open(path)) {
+        // 【必须走库内 C 接口】以前这里直接构造 VideoDecoder（DLL 导出的 C++ 类）：
+        // 静态 CRT 下每个模块各一套堆，跨模块的 C++ 对象会在 Debug 下命中
+        // debug_heap.cpp:996 `_acrt_first_block == header`。详见 frame_source.h。
+        VCAM_VIDEO_INFO info;
+        if (!frame_source_probe_video(path.c_str(), &info)) {
             err = "无法打开视频文件";
             return {};
         }
-        const int w = dec.width();
-        const int h = dec.height();
-        if (w <= 0 || h <= 0) {
-            err = "视频文件不含有效画面";
-            return {};
-        }
-        json out = {{"width", w}, {"height", h}, {"fps", dec.fps()}};
-        const std::string codec = dec.codecName();
+        const int w = info.width;
+        const int h = info.height;
+        json out = {{"width", w}, {"height", h}, {"fps", info.fps}};
+        const std::string codec = info.codec;
         if (codec == "mjpeg")             out["format"] = "mjpeg";
         else if (codec == "h264")         out["format"] = "h264";
         else if (codec == "hevc")         out["format"] = "h265";

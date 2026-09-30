@@ -2,6 +2,7 @@
  * VideoDecoder.cpp - FFmpeg SDK video file decoder (-> YUY2 frames).
  */
 #include "VideoDecoder.h"
+#include "frame_source.h"   // VCAM_VIDEO_INFO / VCAM_API（视频文件探测的 C 接口）
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -625,4 +626,41 @@ size_t VideoDecoder::readCompressedFrame(uint8_t* out, size_t cap, bool* outIsKe
         if (outIsKey) *outIsKey = key;
         return im.annexB.size();
     }
+}
+
+// ---------------------------------------------------------------------------
+// 视频文件探测（C 接口，见 frame_source.h 的说明）
+//
+// 为什么必须有这层：调用方（VNewCamBackend.exe）以前直接 `VideoDecoder dec;`
+// 自己构造/析构这个 DLL 导出的 C++ 类，而本工程用静态 CRT（Debug /MTd、
+// Release /MT）——每个模块各一套堆，跨模块的 C++ 对象/STL 成员释放会命中
+// debug_heap.cpp:996 `_acrt_first_block == header`（Debug 必炸，Release 只是
+// 因为都落在同一个进程堆才没暴露）。
+// 现在把解码器的构造/析构留在库内，调用方只拿 POD 结果，彻底消除跨模块对象。
+// ---------------------------------------------------------------------------
+extern "C" VCAM_API int frame_source_probe_video(const char* utf8Path, VCAM_VIDEO_INFO* out)
+{
+    if (utf8Path == nullptr || out == nullptr)
+        return 0;
+    std::memset(out, 0, sizeof(*out));
+
+    if (utf8Path[0] == '\0')
+        return 0;
+
+    VideoDecoder dec;                       // 构造/析构都在本模块内
+    if (!dec.open(std::string(utf8Path)))
+        return 0;
+
+    const int w = dec.width();
+    const int h = dec.height();
+    if (w <= 0 || h <= 0)
+        return 0;
+
+    out->width  = w;
+    out->height = h;
+    out->fps    = dec.fps();
+    const std::string name = dec.codecName();
+    std::strncpy(out->codec, name.c_str(), sizeof(out->codec) - 1);
+    out->codec[sizeof(out->codec) - 1] = '\0';
+    return 1;
 }

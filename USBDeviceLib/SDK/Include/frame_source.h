@@ -80,6 +80,25 @@ VCAM_API void frame_source_colorinfo(const frame_source_t* src,
                             int* colorRange, int* colorSpace,
                             int* colorPrimaries, int* colorTrc);
 
+// ---- 视频文件探测（供"添加摄像头"自动填充分辨率/帧率/格式）----
+//
+// 【必须走这个 C 接口，禁止在调用方（exe）里直接构造 VideoDecoder 这类
+//   DLL 导出的 C++ 类】：静态 CRT（/MT、/MTd）下每个模块各有一套堆，
+//   C++ 对象/STL 成员一旦"在 A 模块分配、在 B 模块释放"，Debug 会立刻命中
+//   debug_heap.cpp:996 `_acrt_first_block == header`（Release 因为各模块的
+//   malloc 最终都落到同一个进程堆，只是"碰巧"不炸，属于隐患）。
+//   本函数在库内构造/析构解码器，调用方只拿 POD 结果。
+typedef struct VCAM_VIDEO_INFO {
+    int    width;
+    int    height;
+    double fps;          // 0 = 未知
+    char   codec[64];    // 小写编解码器名："h264"/"hevc"/"mjpeg"/"rawvideo"/"yuyv422"…
+} VCAM_VIDEO_INFO;
+
+// 打开并探测视频文件：成功返回 1（out 已填好）；返回 0 时 out 已被清零，
+// 语义为"打不开 / 没有有效画面 / 参数非法"。
+VCAM_API int frame_source_probe_video(const char* utf8Path, VCAM_VIDEO_INFO* out);
+
 #ifdef __cplusplus
 }
 #endif
