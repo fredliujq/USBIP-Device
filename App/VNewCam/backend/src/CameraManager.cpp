@@ -82,6 +82,10 @@ CamConfig ToLocalConfig(const Cam& c, const CodecCfg& codec,
     cfg.videoPaths = c.videoPaths;                  // 播放列表（顺序即播放顺序）
     cfg.videoPath  = FirstVideoPath(c.videoPaths);  // 兼容镜像
     cfg.usbVersion = c.usbVersion.empty() ? "USB2.0" : c.usbVersion;
+    /* UVC 版本号（描述符 bcdUVC）："1.0" / "1.1" / "1.5"，空 = 1.5。
+     * 【必须显式填】CamConfig 的默认值是 "1.5"，漏填就会把用户的 1.1/1.0 悄悄
+     * 变成 1.5 —— 表现为"界面配了 1.1，挂载日志却是 uvc=1.5"。 */
+    cfg.uvcVersion = c.uvcVersion.empty() ? "1.5" : c.uvcVersion;
     cfg.isoMode    = isoMode;                   // 等时传输模式（全局项，见上）
     ApplyCodecToCamConfig(cfg, codec);          // 全局参数
     ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖这三项
@@ -103,6 +107,7 @@ CamConfig ToNetCamConfig(const Cam& c, const CodecCfg& codec)
     cfg.vid        = c.vid.empty() ? "0xBB20" : c.vid;
     cfg.pid        = c.pid.empty() ? "0xCC10" : c.pid;
     cfg.usbVersion = c.usbVersion.empty() ? "USB2.0" : c.usbVersion;
+    cfg.uvcVersion = c.uvcVersion.empty() ? "1.5" : c.uvcVersion;   // 见本地路径注释
     // 网络路径此前把 MJPEG 质量写死 50，配置对它不起作用；现在同本地一起走
     // ApplyCodecToCamConfig（未设置给 0，由库内按分辨率自动分档）。
     ApplyCodecToCamConfig(cfg, codec);          // 全局参数

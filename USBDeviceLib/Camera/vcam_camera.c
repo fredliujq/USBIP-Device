@@ -799,10 +799,22 @@ static DWORD WINAPI PushFramesThread(LPVOID param)
  * 不再拉起任何外部进程（devcon）兜底：它写死旧工作区路径、依赖 PATH，且按
  * 硬件 ID 通配删除会误伤同 VID 的其它摄像头。失败即如实返回，由调用方决定
  * 记日志还是提示用户在设备管理器移除。 */
-static LONG SlotStop(CamSlot *s)
+/* 停止信号（不等待）：置 quit + 取消挂起的 GetEvent。
+ * 与"等待收尾"拆开是为了多摄像头一起停时能【并行】等待 —— 原来逐个 SlotStop
+ * 串行等（每台最多 2500ms 推帧线程 + 2000ms 事件线程），3 台就要 10 秒级，
+ * 表现为"点关闭后进程很久才退出"。 */
+static void SlotStopSignal(CamSlot *s)
+{
+    InterlockedExchange(&s->quit, 1);
+    if (s->hEvt != NULL && s->hEvt != INVALID_HANDLE_VALUE)
+        CancelIoEx(s->hEvt, NULL);
+}
+
+/* 收尾（等待线程退出 + 关句柄 + REMOVE IOCTL + 释放槽位）。
+ * 调用前必须已发过 SlotStopSignal（或由下面的 SlotStop 代为发送）。 */
+static LONG SlotStopFinish(CamSlot *s)
 {
     LONG rmFail = 0;
-    InterlockedExchange(&s->quit, 1);
     if (s->hPush != NULL) {
         WaitForSingleObject(s->hPush, 2500);
         CloseHandle(s->hPush);
@@ -832,6 +844,13 @@ static LONG SlotStop(CamSlot *s)
     s->used = 0;
     if (s->Pay != NULL) { HeapFree(GetProcessHeap(), 0, s->Pay); s->Pay = NULL; s->PayCap = 0; }
     return rmFail;
+}
+
+/* 单槽位停止 = 发信号 + 立即收尾（单摄像头移除时用） */
+static LONG SlotStop(CamSlot *s)
+{
+    SlotStopSignal(s);
+    return SlotStopFinish(s);
 }
 
 /* ============================ 导出接口 ============================ */
@@ -935,11 +954,11 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
      * offset 26 开始，bcdUVC 在 [29][30]，小端）。用来证明"配置 1.0 就真的
      * 是 1.0"，而不是只在参数里传了一手。 */
     VCamLogLine("[VCamCam] 描述符自检: dual=%d fmt=%lu/%lu len=%lu "
-                "bcdUVC=0x%02X%02X（请求 %lu）",
+                "bcdUVC=0x%02X%02X（请求 0x%04X）",
                 dualFmt, (unsigned long)cfgFmt, (unsigned long)cfgFmt2,
                 (unsigned long)ac.ConfigDescLen,
                 (unsigned)ac.ConfigDesc[30], (unsigned)ac.ConfigDesc[29],
-                (unsigned long)(uvcVer ? uvcVer : 0x0150UL));
+                (unsigned)(uvcVer ? uvcVer : 0x0150UL));
     /* 设备无关传输参数：驱动不理解"格式/分辨率"，只需要一次传输的最大字节数
      * 和传输周期。按本设备的格式换算好给它（YUY2 每像素 2 字节，NV12 / H.265
      * 每像素 1.5 字节，MJPEG / H.264 按 W*H 取上界）。
@@ -1037,10 +1056,20 @@ LONG VCamCameraRemove(ULONG port)
     SlotLock();
     LONG anyFail = 0;
     if (port == 0) {
+        /* 【两阶段】先给所有在用槽位发停止信号，再逐个收尾等待。
+         * 原来"边发信号边等待"是串行的：每台最多等 推帧线程 2500ms + 事件线程
+         * 2000ms，几台叠加就是十来秒 —— 表现为"点关闭后进程很久才退出"。
+         * 并行发信号后总等待 ≈ max(单台)，与台数无关。 */
+        ULONG ports[16];
+        ULONG n = 0;
         for (ULONG i = 1; i <= 16; i++) {
             if (g_Slots[i].used) {
-                if (SlotStop(&g_Slots[i]) != 0) anyFail = 1;
+                SlotStopSignal(&g_Slots[i]);
+                ports[n++] = i;
             }
+        }
+        for (ULONG k = 0; k < n; k++) {
+            if (SlotStopFinish(&g_Slots[ports[k]]) != 0) anyFail = 1;
         }
     } else if (g_Slots[port].used) {
         if (SlotStop(&g_Slots[port]) != 0) anyFail = 1;

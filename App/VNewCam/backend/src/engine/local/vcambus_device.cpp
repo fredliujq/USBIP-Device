@@ -247,10 +247,14 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
 
     /* 挂载参数快照：排查"同样配置，CameraApp 能出图、VNewCam 报 Code 10"这类
      * 差异时，把两边这行日志各抓一份对比即可（字段应完全一致）。 */
+    /* 注意：desc.UvcVersion 存的是十进制 100/110/150，这里换算成描述符里真正
+     * 的 bcdUVC（0x0100 / 0x0110 / 0x0150）再打印，避免 "150 打成 0x0096"。 */
+    const int bcdUvc = (d.UvcVersion == 100) ? 0x0100
+                     : (d.UvcVersion == 110) ? 0x0110
+                                             : 0x0150;
     VCamLogLine("[VCamBus] 挂载参数: port=%d fmt=%d uvc=%s->bcdUVC=0x%04X "
                 "autoBar=%d isoMode=%d usb3=%d 文件数=%d name=\"%ls\"",
-                d.Port, d.Format, cfg.uvcVersion.c_str(),
-                d.UvcVersion ? d.UvcVersion : 0x0150,
+                d.Port, d.Format, cfg.uvcVersion.c_str(), (unsigned)bcdUvc,
                 d.AutoBar, d.IsoMode, d.Usb3,
                 (int)cfg.videoPaths.size(), d.Name ? d.Name : L"");
 
