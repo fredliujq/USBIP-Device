@@ -1,7 +1,9 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <!--
-    VNewCamBackend —— 标准 VS2022（v143）C++ 工程，不使用 CMake。
+    VNewCamBackend —— 标准 C++ 工程，不使用 CMake。
+    PlatformToolset = v142：Win7 机上是 VS2019（只有 v142），Win10/11 上用 VS2019 或 VS2022
+    都能构建（VS2022 需勾选 v142 工具集组件）。整机（含 Win7）统用这一套配置。
 
     外部依赖（可移植性说明）：
       1) FFmpeg SDK（含 include/、lib/、bin/*.dll）：
@@ -43,13 +45,13 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v142</PlatformToolset>
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v142</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
@@ -63,13 +65,15 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros">
-    <!-- FFmpeg SDK 根目录。Debug 与 Release 暂都用 gyan.dev 7.1.1（共享 release CRT /MD）。
-         【临时】vcpkg ffmpeg[x264,gpl] 重建成功后，把 Debug 段 include/lib/post-build
-         指回 vcpkg debug 构建：D:\Data\vcpkg\packages\ffmpeg_x64-windows
-         （include 在包根，lib/bin 在 debug\ 子目录），恢复全 debug CRT 生态。 -->
-    <FFmpegRoot>D:\Project\ffmpeg-7.1.1-full_build-shared</FFmpegRoot>
+    <!-- FFmpeg SDK 根目录：树内相对路径（不依赖任何绝对路径）。
+         【版本锁定 7.0】7.1 的 avcodec-61.dll 会加载期导入 Win8+ 才有的
+         api-ms-win-core-synch-l1-2-0（WaitOnAddress/WakeByAddress*）——在 Win7 上
+         “无法定位程序输入点”，且导入来自构建所链的库、不是 ffmpeg 源码。
+         7.0 的 avcodec 导入表干净（soname 与 7.1 相同，接口一致），Win7/10/11 通吃。
+         升级 ffmpeg 前请务必用 dumpbin /imports 复核 avcodec 的导入表。 -->
+    <FFmpegRoot>..\..\..\USBDeviceLib\third_party\ffmpeg</FFmpegRoot>
     <!-- VCamBus SDK 唯一权威副本（Include/ + Lib/） -->
-    <VCamSdkRoot>D:\Project\QVDeviceWorkSpace\QVDevice\USBDeviceLib\SDK</VCamSdkRoot>
+    <VCamSdkRoot>..\..\..\USBDeviceLib\SDK</VCamSdkRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <LinkIncremental>true</LinkIncremental>
@@ -89,14 +93,14 @@
       <Optimization>Disabled</Optimization>
       <!-- VCamBus SDK：现消费 CameraDll 形态（camera-D.dll，由 CameraDll.vcxproj
            以 /WHOLEARCHIVE:camera_static-D.lib 打包静态库而成）。
-           【临时】FFmpeg 先用 gyan（$(FFmpegRoot)，与 Release 同源）；等 vcpkg
-           ffmpeg[x264] 装好再切回 vcpkg debug（见 UserMacros 注释）。
-           保留 /MDd + _DEBUG。 -->
+           FFmpeg 用 $(FFmpegRoot)（7.0，Debug/Release 同源）。
+           【Debug 一律静态 CRT /MTd】——不再依赖 ucrtbased.dll：Win7 上 ucrtbased 会从
+           Win8+ 的 api-ms-win-core-synch-l1-2-0 取 Sleep，加载即失败。 -->
       <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;_DEBUG;VCAM_USBIP_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(ProjectDir)vendor;$(ProjectDir)src;$(ProjectDir);$(ProjectDir)src\engine\local;$(ProjectDir)src\engine\net;$(ProjectDir)src\engine\shared;$(FFmpegRoot)\include;..\..\..\USBDeviceLib\SDK\Include;..\..\..\USBDeviceLib\Usbip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc11</LanguageStandard_C>
-      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -121,7 +125,7 @@
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll ..\..\..\RunFiles\Debug\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Debug\
-xcopy /Y /D "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
+xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -160,7 +164,7 @@ xcopy /Y /D "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll ..\..\..\RunFiles\Release\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Release\
-xcopy /Y /D "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
+xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>

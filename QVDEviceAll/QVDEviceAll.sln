@@ -48,7 +48,13 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VNewCamBackend", "..\App\VN
 		{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44} = {7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}
 	EndProjectSection
 EndProject
+# VNewCam（C# UI）依赖 VNewCamBackend：UI 的 CopyBackendExe（AfterTargets=Build）会从
+# ..\build\backend\$(Configuration)\ 拷 VNewCamBackend.exe。不声明依赖时，"重新生成解决方案"
+# （VS 默认并行）会出现后端正在重写 exe、UI 同时去拷 → MSB3030 找不到文件。
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VNewCam", "..\App\VNewCam\ui\VNewCam.csproj", "{630FF57E-50D9-4028-EBC0-A1F4263568DB}"
+	ProjectSection(ProjectDependencies) = postProject
+		{E2E71BC9-4412-351A-B92D-2FC9B02EA2EC} = {E2E71BC9-4412-351A-B92D-2FC9B02EA2EC}
+	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "vcamlog", "..\USBDeviceLib\vcamlog\vcamlog.vcxproj", "{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}"
 EndProject
