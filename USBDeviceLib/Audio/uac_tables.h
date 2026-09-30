@@ -219,7 +219,13 @@ static inline ULONG UacBuildConfig(UCHAR *buf, ULONG rate, ULONG ch, ULONG bits)
     PB(0x0B); PB(0x24); PB(0x02);   /* FORMAT_TYPE */
     PB(0x01);                       /* bFormatType = FORMAT_TYPE_I */
     PB((UCHAR)ch);                  /* bNrChannels */
-    PB((UCHAR)frameBytes);          /* bSubFrameSize（字节） */
+    PB((UCHAR)(bits / 8UL));        /* bSubFrameSize = 单个采样的字节数（16bit→2）。
+                                     * 【不能写成 frameBytes=ch*(bits/8)】那是"一帧"（含全部
+                                     * 声道）的字节数：单声道时两者碰巧相等（1×2=2）所以一直
+                                     * 没暴露；双声道时写成 4，usbaudio 按它算需求带宽
+                                     * 4B×2ch×48k=384B/ms，而端点 wMaxPacketSize 是按正确
+                                     * 公式给的 192B/ms → 带宽矛盾 → 格式被拒 → 端点
+                                     * GetMixFormat 失败，应用里"设备存在但没声"。 */
     PB((UCHAR)bits);                /* bBitResolution */
     PB(0x01);                       /* bSamFreqType = 1（单一离散采样率） */
     PB(rate & 0xFF); PB((rate >> 8) & 0xFF); PB((rate >> 16) & 0xFF);  /* tSamFreq */
