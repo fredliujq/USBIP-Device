@@ -62,12 +62,14 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
+    <!-- Windows 子系统（与 CameraApp 一致）：默认开图形界面；带命令行参数时
+         在 wWinMain 里 AttachConsole 拿父控制台输出（见 MicApp.cpp）。 -->
     <Link>
-      <SubSystem>Console</SubSystem>
+      <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- vcam_log：把库内日志收到本进程打印；winmm：库内 1ms 节拍 -->
-      <AdditionalDependencies>audio-D.lib;vcam_log-D.lib;winmm.lib;kernel32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>audio-D.lib;vcam_log-D.lib;winmm.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <!-- VCamBus 挂载需要管理员权限（与 CameraApp 一致） -->
     <Link>
@@ -93,12 +95,12 @@ xcopy /Y "$(OutDir)MicApp.exe" "..\..\RunFiles\$(Configuration)\"
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
-      <SubSystem>Console</SubSystem>
+      <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>audio-R.lib;vcam_log-R.lib;winmm.lib;kernel32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>audio-R.lib;vcam_log-R.lib;winmm.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
     </Link>
     <PostBuildEvent>
