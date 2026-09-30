@@ -245,6 +245,15 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
         d.IsoMode = 0;
     }
 
+    /* 挂载参数快照：排查"同样配置，CameraApp 能出图、VNewCam 报 Code 10"这类
+     * 差异时，把两边这行日志各抓一份对比即可（字段应完全一致）。 */
+    VCamLogLine("[VCamBus] 挂载参数: port=%d fmt=%d uvc=%s->bcdUVC=0x%04X "
+                "autoBar=%d isoMode=%d usb3=%d 文件数=%d name=\"%ls\"",
+                d.Port, d.Format, cfg.uvcVersion.c_str(),
+                d.UvcVersion ? d.UvcVersion : 0x0150,
+                d.AutoBar, d.IsoMode, d.Usb3,
+                (int)cfg.videoPaths.size(), d.Name ? d.Name : L"");
+
     ULONG realPort = 0;
     LONG r = VCamCameraAdd(&d, &realPort);
     if (r != 0) {

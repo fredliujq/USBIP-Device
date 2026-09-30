@@ -156,7 +156,8 @@ static int CliMain(int argc, wchar_t **argv)
                      fArg ? fArg : 30);
         d.Name = nameBuf;
     }
-    d.AutoBar = 1;
+    /* 与 GUI 同一口径：给了 -file 就交给源引擎；没给才用库内彩条 */
+    d.AutoBar = (fileArg != NULL) ? 0 : 1;
 
     {
         char fmtA[64], uvcA[16];
@@ -328,7 +329,15 @@ static void OnAdd(HWND hwnd)
     GetDlgItemTextW(hwnd, IDC_W_EDIT, tmp, 64);   d.Width  = _wtoi(tmp);
     GetDlgItemTextW(hwnd, IDC_H_EDIT, tmp, 64);   d.Height = _wtoi(tmp);
     GetDlgItemTextW(hwnd, IDC_FPS_EDIT, tmp, 64); d.Fps    = _wtoi(tmp);
-    d.AutoBar = (IsDlgButtonChecked(hwnd, IDC_AUTOBAR_CHK) == BST_CHECKED);
+    /* 是否推彩条只看【有没有选视频文件】，不再单独给开关：
+     *   选了文件   → AutoBar=0，画面由源引擎（解码/编码该文件）提供；
+     *   没选文件   → AutoBar=1，库内线程推彩条（应用开播后才推）。
+     * 两者同时开没有意义（而且历史上会互相打架），所以直接互斥。 */
+    {
+        wchar_t vp0[MAX_PATH] = { 0 };
+        GetDlgItemTextW(hwnd, IDC_SEL_FILE_EDIT, vp0, MAX_PATH);
+        d.AutoBar = vp0[0] ? 0 : 1;
+    }
     {
         /* 组合框下标 -> desc->Format（见 kFmtItems / kFmtCode） */
         int fmtSel = (int)SendMessageW(GetDlgItem(hwnd, IDC_FMT_CMB), CB_GETCURSEL, 0, 0);
@@ -420,8 +429,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
               BS_AUTORADIOBUTTON | WS_GROUP, 120, 31, 74, 20, IDC_USB2_RADIO);
         MkCtl(hwnd, L"BUTTON", L"USB3.0",
               BS_AUTORADIOBUTTON, 200, 31, 74, 20, IDC_USB3_RADIO);
-        MkCtl(hwnd, L"BUTTON", L"自动推彩条",
-              BS_AUTOCHECKBOX, 285, 31, 110, 20, IDC_AUTOBAR_CHK);
         MkCtl(hwnd, L"STATIC", L"宽:", 0, 24, 64, 26, 18, 0);
         MkCtl(hwnd, L"EDIT", L"1920", WS_BORDER, 62, 61, 60, 21, IDC_W_EDIT);
         MkCtl(hwnd, L"STATIC", L"高:", 0, 140, 64, 26, 18, 0);
@@ -468,7 +475,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                        WS_VSCROLL, 10, 252, 484, 180, IDC_LOG_EDIT);
 
         CheckRadioButton(hwnd, IDC_USB2_RADIO, IDC_USB3_RADIO, IDC_USB2_RADIO);
-        CheckDlgButton(hwnd, IDC_AUTOBAR_CHK, BST_CHECKED);
         EnumChildWindows(hwnd, ApplyFontToChildren, (LPARAM)hf);
 
         LogLine(L"VCamBus 摄像头控制台（需驱动已安装，管理员运行）");

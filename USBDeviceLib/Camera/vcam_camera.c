@@ -607,6 +607,44 @@ static ULONG EncodeColorBars(int fmt, ULONG W, ULONG H, ULONG Fps,
     return len;
 }
 
+/* 生成（或重新生成）AutoBar 的静态访问单元。
+ *   compLen  : idx1（s->Fmt）的访问单元长度；YUY2 时无意义（= frameBytes）
+ *   h264Buf  : 双格式 idx2 的备用访问单元缓冲（可为 NULL = 没有）
+ *   h264Len  : 备用腿的访问单元长度（0 = 没有/不该推）
+ * 返回 0 成功，非 0 失败（调用方退出推帧线程）。
+ *
+ * 【为什么在"开流那一刻"才编码】主机每次接入都要能立刻解出画面 —— H.264 每
+ * 次编码都是 IDR（带内联 SPS/PPS），所以恢复播放时重新编一份，等价于"这次
+ * 播放从关键帧开始"。关流期间不推帧，也就不需要维持这份数据。 */
+static int BuildAutoBarFrames(int fmt, int dualFmt, int fmt2,
+                              ULONG W, ULONG H, ULONG Fps,
+                              UCHAR *frameBuf, ULONG frameBytes, ULONG *compLen,
+                              UCHAR *h264Buf, ULONG *h264Len)
+{
+    *h264Len = 0;
+    if (fmt != VCAM_FMT_YUY2) {
+        /* YUY2 彩条 → FFmpeg(libavcodec) 编一份静态访问单元，之后每帧推同一张。
+         * H.264 强制 IDR（带内联 SPS/PPS），主机端任何时候起播都能立刻解码。 */
+        *compLen = EncodeColorBars(fmt, W, H, Fps, frameBuf, frameBytes);
+        if (*compLen == 0)
+            return 1;
+        /* 双格式：只在 idx2=H.264 时编一份备用（主机 COMMIT 选 idx2 就推它）。
+         * MJPEG+H.265 那种 idx2 不准备备用份：H.265 编码器是 C++ 类，本文件（C）
+         * 用不了；主机选 idx2 时该腿无帧，也好过喂错编码。 */
+        if (dualFmt && fmt2 == VCAM_FMT_H264) {
+            if (h264Buf == NULL)
+                return 1;
+            *h264Len = EncodeColorBars(VCAM_FMT_H264, W, H, Fps, h264Buf, frameBytes);
+            if (*h264Len == 0)
+                return 1;
+        }
+    } else {
+        FillSmpteColorBarsYUY2(frameBuf, W, H);
+        *compLen = frameBytes;
+    }
+    return 0;
+}
+
 /* ---- 彩条推帧线程（AutoBar 模式）----
  * YUY2：帧内容每 30 帧重填一次并在第 0 行写 64B 滚动 Y 值，避免静帧被判黑屏
  * MJPEG / H.264：Add 时把彩条编码成单个访问单元（H.264 强制 IDR 含 SPS/PPS，
@@ -648,45 +686,52 @@ static DWORD WINAPI PushFramesThread(LPVOID param)
     UCHAR *h264Buf = NULL;
     ULONG  h264Len = 0;
 
-    if (compressed) {
-        /* YUY2 彩条 → FFmpeg(libavcodec) 编码一次，之后每帧推同一张（静态流）。
-         * H.264 强制 IDR（带内联 SPS/PPS），主机端任何时候起播都能立刻解码；
-         * 且每帧都是关键帧，丢包后下一帧即可恢复，不会累积花屏。 */
-        compLen = EncodeColorBars(fmt, W, H, Fps, frameBuf, (ULONG)frameBytes);
-        if (compLen == 0) {
-            HeapFree(GetProcessHeap(), 0, frameBuf);
+    /* 备用腿缓冲先分配（内容在开流时才编；见 BuildAutoBarFrames） */
+    if (compressed && s->DualFmt && s->Fmt2 == VCAM_FMT_H264) {
+        h264Buf = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, frameBytes);
+        if (h264Buf == NULL) {
             HeapFree(GetProcessHeap(), 0, pay);
+            HeapFree(GetProcessHeap(), 0, frameBuf);
             return 1;
         }
-        /* 双格式：只在 idx2=H.264 时编码一份备用（主机 COMMIT 选 idx2 就推它）。
-         * 原来写死按 H.264 编 —— MJPEG+H.265 双格式的 idx2 会被喂成 H.264 码流，
-         * 主机按 H.265 解不出来 → 黑屏。H.265 编码器是 C++ 类，本文件（C）用不了，
-         * 所以那种情况不准备备用份：主机选 idx2 时该腿无帧，也比喂错编码好排查。
-         * AutoBar 只影响库内彩条；VNewCam 走 AutoBar=0 的源引擎，不受影响。 */
-        if (s->DualFmt && s->Fmt2 == VCAM_FMT_H264) {
-            h264Buf = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, frameBytes);
-            if (h264Buf == NULL) {
-                HeapFree(GetProcessHeap(), 0, frameBuf);
-                HeapFree(GetProcessHeap(), 0, pay);
-                return 1;
-            }
-            h264Len = EncodeColorBars(VCAM_FMT_H264, W, H, Fps,
-                                      h264Buf, (ULONG)frameBytes);
-            if (h264Len == 0) {
-                HeapFree(GetProcessHeap(), 0, h264Buf);
-                HeapFree(GetProcessHeap(), 0, frameBuf);
-                HeapFree(GetProcessHeap(), 0, pay);
-                return 1;
-            }
-        }
-    } else {
-        FillSmpteColorBarsYUY2(frameBuf, W, H);
     }
 
-    InterlockedExchange(&s->streaming, 1);
-    QueryPerformanceCounter(&next);
     ULONG frameNo = 0;
+    int   open    = 0;                     /* 当前是否处于"应用已开播"状态 */
+    QueryPerformanceCounter(&next);
+    InterlockedExchange(&s->streaming, 0); /* 未开流不算"在推帧" */
     while (InterlockedCompareExchange(&s->quit, 0, 0) == 0) {
+        /* 【等应用播放才推帧】主机把视频接口拉到 alt>=1（SET_INTERFACE）才算
+         * 开播，状态由 EvtThread 写进 curState：
+         *   播放 → OPENED → 推帧；
+         *   暂停 / 停止 → 主机把 alt 切回 0 → CLOSED → 不推帧（也停掉节拍，
+         *     恢复播放时重新对齐，不会补帧洪峰）；
+         *   未打开（挂载后还没应用连） → 同样不推。
+         * 这样挂载阶段一个 ISO IOCTL 都不发：设备加载不受干扰；没开播时也不
+         * 会白烧 CPU 去编 4K 彩条。（DirectShow 的"暂停"和"停止"在 UVC 上都
+         * 是 alt=0，库里只有 CLOSED/OPENED 两个状态，无法再细分。） */
+        if ((LONG)InterlockedCompareExchange(&s->curState, 0, 0)
+                != (LONG)VCAM_CAM_STATE_OPENED) {
+            if (open) {
+                open = 0;
+                InterlockedExchange(&s->streaming, 0);
+            }
+            Sleep(20);
+            continue;
+        }
+        if (!open) {
+            /* 开播 / 恢复播放：重新生成静态访问单元（H.264 即 IDR，接入即可解），
+             * 并把节拍对齐到当前时刻、帧序号归零 */
+            if (BuildAutoBarFrames(fmt, s->DualFmt, s->Fmt2, W, H, Fps,
+                                   frameBuf, (ULONG)frameBytes, &compLen,
+                                   h264Buf, &h264Len) != 0) {
+                break;                     /* 编码失败：退出线程（同旧行为） */
+            }
+            frameNo = 0;
+            QueryPerformanceCounter(&next);
+            open = 1;
+            InterlockedExchange(&s->streaming, 1);
+        }
         /* 1.0.18.109 双格式：每 8 帧（约 250ms）回读主机当前选定的格式。
          * 不能只在打开流时查一次 —— 主机可能在不重新 SELECT_INTERFACE 的
          * 情况下重新 COMMIT 换格式（相机应用里切分辨率/格式就是这么做的）。 */
@@ -886,6 +931,15 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
             ? BuildCfgDualHS(ac.ConfigDesc, w, h, f, cfgFmt, cfgFmt2, uvcVer)
             : BuildCfgHS(ac.ConfigDesc, w, h, f, cfgFmt, uvcVer);
     }
+    /* 描述符自检：把【实际写进描述符的】bcdUVC 回读打印（VC Header 从
+     * offset 26 开始，bcdUVC 在 [29][30]，小端）。用来证明"配置 1.0 就真的
+     * 是 1.0"，而不是只在参数里传了一手。 */
+    VCamLogLine("[VCamCam] 描述符自检: dual=%d fmt=%lu/%lu len=%lu "
+                "bcdUVC=0x%02X%02X（请求 %lu）",
+                dualFmt, (unsigned long)cfgFmt, (unsigned long)cfgFmt2,
+                (unsigned long)ac.ConfigDescLen,
+                (unsigned)ac.ConfigDesc[30], (unsigned)ac.ConfigDesc[29],
+                (unsigned long)(uvcVer ? uvcVer : 0x0150UL));
     /* 设备无关传输参数：驱动不理解"格式/分辨率"，只需要一次传输的最大字节数
      * 和传输周期。按本设备的格式换算好给它（YUY2 每像素 2 字节，NV12 / H.265
      * 每像素 1.5 字节，MJPEG / H.264 按 W*H 取上界）。
