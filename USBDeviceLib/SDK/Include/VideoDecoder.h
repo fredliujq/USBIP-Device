@@ -34,9 +34,17 @@ public:
     void enableAudio(int rate, int channels);
     // 文件是否含音频流（open() 之后有效）。
     bool hasAudio() const;
-    // 取音频 PCM（S16 交错）。返回写入字节数；不足补静音，0 = 无音频。
-    // 音频数据是在视频读取循环里顺带产出的（音频包与视频包交织）。
+    // 取音频 PCM（S16 交错）。返回【真实内容字节数】（欠载返回不足，不补静音；
+    // 调用方据此暂停播放头）。音频数据是在视频读取循环里顺带产出的。
     size_t readAudio(uint8_t* dst, size_t bytes);
+    // 音频诊断快照（无音频返回 false）：buffered = 环内未消费字节；
+    // starved = 自上次快照以来欠载次数；eof = 音频喂料已到 EOF；
+    // startOffsetUs = 音视频流起始 PTS 偏移（µs）。
+    bool audioDiag(size_t* buffered, size_t* starved, bool* eof, long long* startOffsetUs);
+    // 补音频缓冲（水位低于 400ms 才实际读包）。【由视频线程每产一帧调一次】：
+    // 喂料要拿解码锁，转码下视频每帧持锁几十毫秒——若由音频推流线程喂料，
+    // 它的 1ms 节拍会被顶掉，ISO 窗口错位导致声音持续落后。
+    void audioFeedIfLow();
 
     void close();
     bool isOpen() const { return m_pimpl != nullptr; }

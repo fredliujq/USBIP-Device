@@ -161,7 +161,22 @@ size_t MediaPipeline::readAudio(uint8_t* dst, size_t bytes)
 {
     if (!m_dec || !dst || bytes == 0)
         return 0;
-    return m_dec->readAudio(dst, bytes);
+    const size_t n = m_dec->readAudio(dst, bytes);
+    // 音频链路诊断（约每秒一条）：缓冲水位 / 欠载次数 / 喂料 EOF / 起始偏移。
+    // 用于定位"声音落后 / 顿挫"——数据说话，不猜。
+    if (++m_audioDiagCalls >= 1000) {
+        m_audioDiagCalls = 0;
+        size_t buffered = 0, starved = 0;
+        bool eof = false;
+        long long off = 0;
+        if (m_dec->audioDiag(&buffered, &starved, &eof, &off)) {
+            const size_t bps = (size_t)m_cfg.audioRate * (size_t)m_cfg.audioChannels * 2u;
+            logLine("[VDecAudio] 缓冲 %lldms 欠载 %zu 次 feedEof %d 起始偏移 %lldms",
+                    bps ? (long long)buffered * 1000 / (long long)bps : -1,
+                    starved, eof ? 1 : 0, off / 1000);
+        }
+    }
+    return n;
 }
 
 bool MediaPipeline::hasAudio() const
@@ -173,6 +188,7 @@ size_t MediaPipeline::readNext(uint8_t* out, size_t cap, bool* key)
 {
     if (!m_sync || !m_dec)
         return 0;
+    m_dec->audioFeedIfLow();   // 视频线程顺手补音频缓冲（见 VideoDecoder 注释）
     bool k = false;
     size_t n = m_dec->readCompressedFrame(out, cap, &k);
     if (n == 0 && m_dec->takeEof()) {
@@ -462,6 +478,8 @@ void MediaPipeline::run()
         size_t         sendLen = 0;
 
         if (m_dec) {
+            // 视频线程顺手补音频缓冲（每帧一次，低于水位才实际读包）
+            m_dec->audioFeedIfLow();
             // NV12 走独立通道：解码 + sws 直接输出半平面 4:2:0（W*H*3/2）
             const size_t n = m_nv12 ? m_dec->readFrameNV12(m_frame.data(), m_frame.size())
                                     : m_dec->readFrame(m_frame.data(), m_frame.size());

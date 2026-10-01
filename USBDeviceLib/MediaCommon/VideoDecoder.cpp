@@ -16,6 +16,7 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -62,7 +63,7 @@ struct VideoDecoder::Impl {
     bool pktIsAvcc = false;
 
     // ---- 音频（可选）：与视频共用同一个 fmt / av_read_frame 循环 ----
-    // 音频包在视频读取循环里就地解码并重采样成 S16 交错，累积在 audioPcm 里，
+    // 音频包在视频读取循环里就地解码并重采样成 S16 交错，累积在环形缓冲里，
     // 由 readAudio() 取走。这就是"一次打开、一个解码"：音视频同源。
     int   audioStreamIdx = -1;
     int   audioOutRate = 48000;
@@ -70,15 +71,61 @@ struct VideoDecoder::Impl {
     AVCodecContext* audioCtx   = nullptr;
     SwrContext*     audioSwr   = nullptr;
     AVFrame*        audioFrame = nullptr;
-    std::vector<uint8_t> audioPcm;
-    size_t audioPos = 0;
+
+    // ---- 音频 PCM 环形缓冲（单消费者 = 音频推流线程；生产者 = 持 im.lock 的
+    //      解码路径）----
+    // 为什么必须无锁消费：转码负载下视频线程每帧持 im.lock 几十毫秒，音频
+    // 线程若每 1ms 取数都等这把锁，会被卡出大段静音（一顿一顿）、播放头推进
+    // 慢于墙钟（声音持续落后几秒）。改为：生产者持锁写入并发布写位置；
+    // 消费者【不拿锁】按快照读取 —— 常规路径完全不与视频线程接触。
+    std::vector<uint8_t> audioRing;          // 定长环形缓冲（open 时按 2 秒分配）
+    size_t audioCap = 0;                     // 环容量（字节）
+    size_t ringHead = 0;                     // 写位置（仅生产者，持 im.lock 访问）
+    std::atomic<size_t> headPub{0};          // 写位置发布（release）
+    std::atomic<size_t> tailPub{0};          // 读位置发布（消费者 release）
+    std::vector<uint8_t> audioTmp;           // swr 输出中转（锁内）
+    size_t audioDropped = 0;                 // 环满丢弃的字节（诊断）
+
+    size_t ringUsedBytes(size_t head, size_t tail) const
+    {
+        return (head >= tail) ? head - tail : head + audioCap - tail;
+    }
+    // 生产者（持 im.lock）：写入 PCM；环满丢样本（2 秒缓冲下不应发生）。
+    void ringWrite(const uint8_t* data, size_t n)
+    {
+        if (audioCap == 0 || n == 0)
+            return;
+        const size_t tail = tailPub.load(std::memory_order_acquire);
+        const size_t used = ringUsedBytes(ringHead, tail);
+        if (audioCap - used < n) {
+            audioDropped += n;
+            return;
+        }
+        size_t h = ringHead;
+        for (size_t i = 0; i < n; ++i) {
+            audioRing[h] = data[i];
+            if (++h == audioCap) h = 0;
+        }
+        ringHead = h;
+        headPub.store(h, std::memory_order_release);
+    }
+    // 消费者：前移读位置（无锁）。
+    void ringConsume(size_t n)
+    {
+        size_t t = tailPub.load(std::memory_order_relaxed);
+        t = (t + n) % audioCap;
+        tailPub.store(t, std::memory_order_release);
+    }
+
     /* 音视频流起始 PTS 对齐（见 readAudio 的 startAligned 块）：以视频流为基准，
      * 音频流 start_time 相对它的偏移（µs）。MV 等文件两条流常差几百毫秒，按
      * 包顺序播放会带出固定的 A/V 偏移 —— 音频早起先丢弃，晚起先补静音。 */
     long long audioStartOffsetUs = 0;
     bool      startAligned       = false;
+    size_t    diagStarved = 0;           // 自上次诊断快照以来的欠载次数
 
-    // 把一个音频包解成 PCM（S16 交错）追加到 audioPcm。失败忽略。
+    // 把一个音频包解成 PCM（S16 交错）写入环形缓冲。失败忽略。
+    // 【必须在持有 im.lock 的调用方里跑】（fmt/codecCtx 共享）。
     void decodeAudio(AVPacket* p)
     {
         if (audioCtx == nullptr || audioSwr == nullptr || audioFrame == nullptr)
@@ -91,15 +138,12 @@ struct VideoDecoder::Impl {
                 break;
             int outSamples = swr_get_out_samples(audioSwr, audioFrame->nb_samples);
             if (outSamples > 0) {
-                const size_t base = audioPcm.size();
-                audioPcm.resize(base + (size_t)outSamples * (size_t)audioOutCh * 2u);
-                uint8_t* outPtr[1] = { audioPcm.data() + base };
+                audioTmp.resize((size_t)outSamples * (size_t)audioOutCh * 2u);
+                uint8_t* outPtr[1] = { audioTmp.data() };
                 int n = swr_convert(audioSwr, (uint8_t**)outPtr, outSamples,
                                     (const uint8_t**)audioFrame->data, audioFrame->nb_samples);
                 if (n > 0)
-                    audioPcm.resize(base + (size_t)n * (size_t)audioOutCh * 2u);
-                else
-                    audioPcm.resize(base);
+                    ringWrite(audioTmp.data(), (size_t)n * (size_t)audioOutCh * 2u);
             }
             av_frame_unref(audioFrame);
         }
@@ -114,21 +158,32 @@ struct VideoDecoder::Impl {
     std::mutex lock;
 
     // 一直读到音频缓冲够 need 字节（或 EOF / 上限）。遇到视频包入队不丢。
+    // 【必须在持有 im.lock 的调用方里跑】。
     void feedAudio(size_t need)
     {
         if (audioStreamIdx < 0 || fmt == nullptr || feedEof)
             return;
         int guard = 0;
-        while (audioPcm.size() - audioPos < need && guard++ < 4096) {
+        int audioPackets = 0;
+        while (ringUsedBytes(ringHead, tailPub.load(std::memory_order_acquire)) < need
+               && guard++ < 4096) {
             int r = av_read_frame(fmt, pkt);
             if (r < 0) { feedEof = true; break; }        // EOF 交给视频路径处理（切文件/回绕）
             if (pkt->stream_index == audioStreamIdx) {
                 decodeAudio(pkt);
+                ++audioPackets;
             } else if (pkt->stream_index == streamIdx) {
                 vq.push_back(av_packet_clone(pkt));       // 视频包入队，不丢
             }
             av_packet_unref(pkt);
         }
+        // 音频流耗尽检测：读了 4096 个包仍没有一个音频包、缓冲也没填够 ——
+        // 本文件的音轨已经到头（音轨比视频短很常见）。置 feedEof 停止空转：
+        // 否则每 1ms 都把后续视频包读进 vq（内存持续暴涨），缓冲永远填不满。
+        // 回绕后音频由视频读取循环就地解码补回（见 readFrameTo / readCompressedFrame）。
+        if (guard > 0 && audioPackets == 0
+            && ringUsedBytes(ringHead, tailPub.load(std::memory_order_acquire)) < need)
+            feedEof = true;
     }
 
     void freeAll() {
@@ -157,8 +212,10 @@ struct VideoDecoder::Impl {
         if (audioCtx)   { avcodec_free_context(&audioCtx); audioCtx = nullptr; }
         if (audioFrame) { av_frame_free(&audioFrame); audioFrame = nullptr; }
         audioStreamIdx = -1;
-        audioPcm.clear();
-        audioPos = 0;
+        ringHead = 0;
+        headPub.store(0);
+        tailPub.store(0);
+        audioDropped = 0;
         startAligned = false;
         for (AVPacket* q : vq) av_packet_free(&q);
         vq.clear();
@@ -426,6 +483,15 @@ bool VideoDecoder::open(const std::string& path)
                 if (im.audioSwr) swr_free(&im.audioSwr);
                 if (im.audioCtx) avcodec_free_context(&im.audioCtx);
                 im.audioStreamIdx = -1;      // 音频不可用：退化为纯视频
+            }
+            if (im.audioStreamIdx >= 0) {
+                // 环形缓冲容量 2 秒：常规下消费端 400ms 才补一次料，
+                // 2 秒余量保证生产者永不溢出、消费者永不碰锁。
+                im.audioCap = (size_t)im.audioOutRate * (size_t)im.audioOutCh * 2u * 2u;
+                im.audioRing.assign(im.audioCap, 0);
+                im.ringHead = 0;
+                im.headPub.store(0);
+                im.tailPub.store(0);
             }
         }
     }
@@ -801,10 +867,9 @@ size_t VideoDecoder::readAudio(uint8_t* dst, size_t bytes)
     if (m_pimpl == nullptr || dst == nullptr || bytes == 0)
         return 0;
     Impl& im = *m_pimpl;
-    if (im.audioStreamIdx < 0)
+    if (im.audioStreamIdx < 0 || im.audioCap == 0)
         return 0;                            // 没有音频
 
-    std::lock_guard<std::mutex> lk(im.lock); // 与视频线程串行化
     const size_t bps = (size_t)im.audioOutRate * (size_t)im.audioOutCh * 2u;
 
     // ---- 音视频流起始 PTS 对齐（一次）：见 Impl::audioStartOffsetUs 注释 ----
@@ -822,34 +887,72 @@ size_t VideoDecoder::readAudio(uint8_t* dst, size_t bytes)
             // 音频流起始早于视频流：把多出的部分从缓冲前端丢掉（丢 1 秒封顶）
             const size_t drop = (size_t)std::min<long long>(
                 -(long long)im.audioStartOffsetUs * (long long)bps / 1000000LL, (long long)bps);
-            im.feedAudio(drop + bytes + bps * 2 / 5);
-            const size_t avail0 = im.audioPcm.size() - im.audioPos;
-            im.audioPos += (avail0 < drop ? avail0 : drop);
+            {
+                std::lock_guard<std::mutex> lk(im.lock);
+                im.feedAudio(drop + bytes + bps * 2 / 5);
+                const size_t head = im.headPub.load(std::memory_order_acquire);
+                const size_t avail = im.ringUsedBytes(
+                    head, im.tailPub.load(std::memory_order_relaxed));
+                im.ringConsume(avail < drop ? avail : drop);
+            }
         }
     }
 
-    // 缓冲水位 400ms：转码负载下视频线程持锁可能超过一帧周期，缓冲太浅会被
-    // 1ms 的消费节奏卡出 underrun（听感就是断续）。欠载时【不再补静音冒充内容】
-    // —— 返回真实字节数，上层把播放头停在真实位置、画面停格等待（音频为主）。
-    if (bps > 0) {
-        const size_t target = bytes > bps * 2 / 5 ? bytes : bps * 2 / 5;
-        im.feedAudio(target);
-    }
+    // 无锁消费：读位置到写位置快照之间是本消费者独占的（生产者只在快照之后
+    // 追加）。缓冲不足才拿 im.lock 补料 —— 400ms 水位下很少发生，转码负载
+    // 下音频线程的常规路径完全不等视频线程的锁。
+    size_t head = im.headPub.load(std::memory_order_acquire);
+    size_t tail = im.tailPub.load(std::memory_order_relaxed);
+    size_t avail = im.ringUsedBytes(head, tail);
+    // 【消费端永不拿锁、永不喂料】——补料全部由视频线程每帧做一次
+    // （audioFeedIfLow）。音频推流线程的 1ms 节拍不容被打断。
 
-    const size_t avail = im.audioPcm.size() - im.audioPos;
     const size_t n = avail < bytes ? avail : bytes;
-    if (n > 0) {
-        std::memcpy(dst, im.audioPcm.data() + im.audioPos, n);
-        im.audioPos += n;
+    size_t t = tail;
+    size_t left = n;
+    size_t off = 0;
+    while (left > 0) {
+        const size_t chunk = (t + left <= im.audioCap) ? left : im.audioCap - t;
+        std::memcpy(dst + off, im.audioRing.data() + t, chunk);
+        off += chunk;
+        t += chunk;
+        if (t == im.audioCap) t = 0;
+        left -= chunk;
     }
-    // 【不补静音】——返回真实字节数，n < bytes 表示欠载
-
-    // 回收已消费前缀，避免缓冲无限增长
-    if (im.audioPos > (1u << 20)) {
-        im.audioPcm.erase(im.audioPcm.begin(), im.audioPcm.begin() + (long)im.audioPos);
-        im.audioPos = 0;
-    }
+    if (n > 0)
+        im.ringConsume(n);
+    if (n < bytes)
+        ++im.diagStarved;                 // 欠载（供诊断）
     return n;
+}
+
+bool VideoDecoder::audioDiag(size_t* buffered, size_t* starved, bool* eof,
+                             long long* startOffsetUs){
+    if (!m_pimpl || m_pimpl->audioStreamIdx < 0)
+        return false;
+    Impl& im = *m_pimpl;
+    const size_t head = im.headPub.load(std::memory_order_acquire);
+    const size_t tail = im.tailPub.load(std::memory_order_relaxed);
+    if (buffered)      *buffered = im.ringUsedBytes(head, tail);
+    if (starved)       *starved = im.diagStarved;
+    if (eof)           *eof = im.feedEof;
+    if (startOffsetUs) *startOffsetUs = im.audioStartOffsetUs;
+    im.diagStarved = 0;
+    return true;
+}
+
+// 视频线程每产一帧调用一次：缓冲低于 400ms 水位才实际读包解码（feedAudio
+// 内部水位判断，够就直接返回，开销一次原子读）。见 VideoDecoder.h 注释。
+void VideoDecoder::audioFeedIfLow()
+{
+    if (!m_pimpl || m_pimpl->audioStreamIdx < 0 || m_pimpl->audioCap == 0)
+        return;
+    Impl& im = *m_pimpl;
+    const size_t bps = (size_t)im.audioOutRate * (size_t)im.audioOutCh * 2u;
+    if (bps == 0)
+        return;
+    std::lock_guard<std::mutex> lk(im.lock);
+    im.feedAudio(bps * 2 / 5);
 }
 
 // ---------------------------------------------------------------------------

@@ -562,14 +562,17 @@
                                      避免拖一次发几十条命令。 -->
                                 <TextBlock Text="音量" Foreground="{StaticResource TextSecondary}"
                                            Margin="0,0,6,0"/>
-                                <Slider Minimum="0" Maximum="100" Value="{Binding AudioVolume, Mode=TwoWay}"
+                                <Slider x:Name="MicVolSlider" Minimum="0" Maximum="100"
+                                        Value="{Binding AudioVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                         ValueChanged="OnMicVolumeSliderChanged"
                                         Thumb.DragStarted="OnMicVolumeDragStarted"
                                         Thumb.DragCompleted="OnMicVolumeDragCompleted"
                                         PreviewMouseLeftButtonDown="OnMicVolumeMouseDown"
                                         IsSnapToTickEnabled="True" TickFrequency="1"
                                         Width="140" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                <TextBlock Text="{Binding AudioVolume, StringFormat={}{0}%}"
+                                <!-- 数字直接绑滑块 Value（ElementName），显示永远跟手；
+                                     滑块初值仍来自 AudioVolume（TwoWay 绑定）。 -->
+                                <TextBlock Text="{Binding Value, ElementName=MicVolSlider, StringFormat={}{0}%}"
                                            Foreground="{StaticResource TextSecondary}" Width="38"
                                            Margin="0,0,12,0"/>
                                 <TextBlock Text="{Binding StatusText}"

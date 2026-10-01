@@ -142,4 +142,5 @@ private:
     uint64_t m_patternIdx = 0;
     long m_decFail = 0;
     long m_encFail = 0;
+    size_t m_audioDiagCalls = 0;   // 音频诊断节流计数（约 1000 次 ≈ 1 秒）
 };

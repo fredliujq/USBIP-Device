@@ -452,6 +452,7 @@ struct Source {
      * 开始，天然同步；否则接入窗口里音频先播了几百毫秒，之后永远差一截，
      * 视频只能丢帧追赶（丢帧又会切断 H.264 参考链导致花屏）。 */
     std::atomic<bool>           audioHold{false};
+    ULONGLONG                   playStartMs = 0;   // 播放头归零时的墙钟（时钟对账用）
 
     // 状态
     bool                        firstFrame = true;
@@ -1241,6 +1242,12 @@ void SourceThread(Source* ps)
                             "取帧失败 %lu，推帧失败 %lu",
                             s.port, s.pullMode ? "PULL" : "PUSH", secs,
                             pd / secs, f / secs, h / secs, ms / secs, pf / secs);
+                // 时钟对账：播放头（音频消费推进）vs 墙钟。两者差值就是音画
+                // 漂移的直接度量 —— 播放头慢多少，声音就落后多少。
+                if (s.playStartMs != 0 && nowMs > s.playStartMs)
+                    VCamLogLine("[VCamSrc] port=%u 时钟对账: 播放头 %.3f 秒 / 墙钟 %.3f 秒",
+                                s.port, s.playUs.load() / 1000000.0,
+                                (nowMs - s.playStartMs) / 1000.0);
                 s.pullStatMs = nowMs;
             }
         }
@@ -1321,6 +1328,7 @@ void SourceThread(Source* ps)
             // 播放头归零（与视频源一起从头开始）；音频位置也随之对齐。
             s.playUs.store(0);
             prodIdx = 0;               // 内容时间轴同步归零（见产帧节拍块）
+            s.playStartMs = GetTickCount64();
             s.playTickMs = GetTickCount64();
 
             s.firstFrame = true;     // 首帧必须 IDR
@@ -1420,6 +1428,7 @@ void SourceThread(Source* ps)
                 OpenAudio(s);
                 s.playUs.store(0);         // 换了源：播放头归零，音频随之对齐
                 prodIdx = 0;               // 内容时间轴同步归零（见产帧节拍块）
+                s.playStartMs = GetTickCount64();
                 s.playTickMs = GetTickCount64();
                 s.openFmt = wantFmt;
                 s.firstFrame = true;              // 换了源：首帧必须 IDR
@@ -1697,18 +1706,25 @@ extern "C" LONG VCamCameraAudioRead(ULONG port, unsigned char* dst, int bytes)
     // 开流接入窗口（等首帧 / IDR hold）：送【静音】且播放头不动 —— 内容从 0
     // 与视频同一起点开始（见 Source::audioHold 注释）。lastAudioReadMs 照常
     // 更新：麦克风确实在流，audioClock 判断不能中断。
-    s->lastAudioReadMs.store((unsigned long long)GetTickCount64());
+    const ULONGLONG nowMs = GetTickCount64();
+    const ULONGLONG prevMs = s->lastAudioReadMs.exchange((unsigned long long)nowMs);
     if (s->audioHold.load()) {
         memset(dst, 0, (size_t)bytes);
         return bytes;
     }
 
-    // 【以音频为准 + 只认真实内容】：播放头只按【真实取到的字节】推进。欠载时
-    // frame_source_read_audio 返回不足（不补静音），播放头停在真实位置 —— 视频
-    // 停格等待，绝不 drift。旧实现"欠载补静音但时钟照走"会让音频内容相对播放头
-    // 永久落后（转码负载下实测漂移十几秒）。
+    // 【以音频为准 + 只认真实内容】：有内容时播放头按真实取到的字节推进。欠载
+    // 返回不足时不补静音冒充内容。
+    // 【断供回落墙钟】音频流先于视频流结束（音轨短于画面，MV/切片很常见）时
+    // frame_source_read_audio 会持续返回 0 —— 播放头若就此停住，视频跟着永久
+    // 冻结（实测：卡死在音轨结束的位置，两次复现同一位置）。此时播放头改按
+    // 墙钟推进：画面继续走，视频回绕后音频内容从新一批恢复，时钟自然接回。
     const size_t got = frame_source_read_audio(fs, dst, bytes);
-    s->playUs.fetch_add((long long)got * 1000000LL / (long long)bps);
+    if (got > 0) {
+        s->playUs.fetch_add((long long)got * 1000000LL / (long long)bps);
+    } else if (prevMs != 0 && nowMs > prevMs) {
+        s->playUs.fetch_add((long long)(nowMs - prevMs) * 1000);
+    }
 
     return (LONG)got;
 }
