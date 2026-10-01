@@ -161,22 +161,7 @@ size_t MediaPipeline::readAudio(uint8_t* dst, size_t bytes)
 {
     if (!m_dec || !dst || bytes == 0)
         return 0;
-    const size_t n = m_dec->readAudio(dst, bytes);
-    // 音频链路诊断（约每秒一条）：缓冲水位 / 欠载次数 / 喂料 EOF / 起始偏移。
-    // 用于定位"声音落后 / 顿挫"——数据说话，不猜。
-    if (++m_audioDiagCalls >= 1000) {
-        m_audioDiagCalls = 0;
-        size_t buffered = 0, starved = 0;
-        bool eof = false;
-        long long off = 0;
-        if (m_dec->audioDiag(&buffered, &starved, &eof, &off)) {
-            const size_t bps = (size_t)m_cfg.audioRate * (size_t)m_cfg.audioChannels * 2u;
-            logLine("[VDecAudio] 缓冲 %lldms 欠载 %zu 次 feedEof %d 起始偏移 %lldms",
-                    bps ? (long long)buffered * 1000 / (long long)bps : -1,
-                    starved, eof ? 1 : 0, off / 1000);
-        }
-    }
-    return n;
+    return m_dec->readAudio(dst, bytes);
 }
 
 bool MediaPipeline::hasAudio() const

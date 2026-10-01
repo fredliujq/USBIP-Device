@@ -282,6 +282,8 @@ static DWORD WINAPI MicPushThread(LPVOID param)
             s->pushBytes = 0;
             s->pushWasStreaming = 1;
         }
+        /* 每拍推一包（窗口对账式补推已回退：突发多包会被驱动的 PUSH 槽位
+         * 覆盖/丢弃，内容跳变 → 声音不正常）。 */
         ++s->pushTicks;
         {
             const ULONGLONG bps    = (ULONGLONG)s->rate * s->ch * (s->bits / 8UL);
@@ -331,9 +333,12 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
         if (r == (LONG)0xC0000120L) break;           /* CANCELLED：正在退出 */
         if (r != 0) { Sleep(10); continue; }
 
-        /* 非控制类事件也记一笔：排查"主机为什么不开流"时，
-         * 需要知道主机到底发过哪些 URB（数据下发/等时索取）。 */
-        if (evt.Kind != VCAM_APP_EVT_CTRL) {
+        /* 只记【非常规】事件：排查"主机为什么不开流"时，需要知道主机发过哪些
+         * URB。但 ISO_FETCH（PULL）/ DATA_OUT / CTRL 都是每毫秒级的常规流量，
+         * 全量打印会把日志刷爆（实测每秒上千条，日志无法使用）。 */
+        if (evt.Kind != VCAM_APP_EVT_CTRL &&
+            evt.Kind != VCAM_APP_EVT_ISO_FETCH &&
+            evt.Kind != VCAM_APP_EVT_DATA_OUT) {
             VCamLogLine("[VCamMic] port=%lu EVT kind=%lu seq=%lu dataLen=%u",
                         s->port, evt.Kind, evt.Seq, evt.DataLen);
         }
