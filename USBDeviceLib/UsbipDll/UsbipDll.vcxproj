@@ -78,7 +78,7 @@
                                  静态库，避免编解码代码在本 DLL 里出现第二份。
            swscale 等         —— FFmpeg（FrameSource 用 swscale）
            ws2_32             —— NetSocket 用 -->
-      <AdditionalDependencies>kernel32.lib;user32.lib;ws2_32.lib;swscale.lib;avcodec.lib;avutil.lib;avformat.lib;media_common-D.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;ws2_32.lib;swscale.lib;avcodec.lib;avutil.lib;swresample.lib;avformat.lib;media_common-D.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- /WHOLEARCHIVE 只作用于 usbip 静态库：把全部成员拉进 DLL，否则
            链接器按需拉对象，带 dllexport 的 UsbipCameraDevice 可能不进导出表，
            调用方链接 usbip-D.lib 会 LNK2019。 -->
@@ -108,7 +108,7 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib</Command>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;..\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;ws2_32.lib;swscale.lib;avcodec.lib;avutil.lib;avformat.lib;media_common-R.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;ws2_32.lib;swscale.lib;avcodec.lib;avutil.lib;swresample.lib;avformat.lib;media_common-R.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalOptions>/WHOLEARCHIVE:usbip_static-R.lib %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <PostBuildEvent>

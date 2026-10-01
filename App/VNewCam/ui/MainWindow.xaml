@@ -124,7 +124,13 @@
         <!-- DataGrid 行：隔行底色 / 鼠标悬停变色 / 选中明显加深 -->
         <Style TargetType="DataGridRow">
             <Setter Property="Background" Value="White"/>
+            <!-- 行详情默认收起；只有启用了虚拟麦克风（AudioEnabled）的行才展开，
+                 在下方错位显示一条"麦克风"子行（见 DataGrid.RowDetailsTemplate）。 -->
+            <Setter Property="DetailsVisibility" Value="Collapsed"/>
             <Style.Triggers>
+                <DataTrigger Binding="{Binding AudioEnabled}" Value="True">
+                    <Setter Property="DetailsVisibility" Value="Visible"/>
+                </DataTrigger>
                 <Trigger Property="ItemsControl.AlternationIndex" Value="1">
                     <Setter Property="Background" Value="#F9FAFB"/>
                 </Trigger>
@@ -532,6 +538,46 @@
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
                 </DataGrid.Columns>
+                <!-- 行详情 = 麦克风子行：一行摄像头（UVC）+ 错位一条（UAC）。
+                     仅 AudioEnabled 为真时展开（见 DataGridRow 样式的 DataTrigger），
+                     没有音频的摄像头不显示这条。 -->
+                <DataGrid.RowDetailsTemplate>
+                    <DataTemplate>
+                        <Border Background="#F9FAFB" BorderBrush="#E5E7EB" BorderThickness="0,1,0,0"
+                                Padding="26,7">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="↳" Foreground="{StaticResource TextSecondary}"
+                                           Margin="0,0,6,0"/>
+                                <TextBlock Text="麦克风" Foreground="{StaticResource TextPrimary}"
+                                           FontWeight="SemiBold" Margin="0,0,8,0"/>
+                                <Border Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1"
+                                        CornerRadius="3" Padding="5,1" Margin="0,0,10,0">
+                                    <TextBlock Text="UAC" Foreground="{StaticResource Accent}"
+                                               FontSize="11" FontWeight="SemiBold"/>
+                                </Border>
+                                <TextBlock Text="{Binding AudioSpecText}"
+                                           Foreground="{StaticResource TextSecondary}" Margin="0,0,12,0"/>
+                                <!-- 音量滑块：拖动调节（0..100）。拖动过程中只更新本地显示，
+                                     停手 400ms 后由 OnMicVolumeSliderChanged 防抖下发 setMicVolume，
+                                     避免拖一次发几十条命令。 -->
+                                <TextBlock Text="音量" Foreground="{StaticResource TextSecondary}"
+                                           Margin="0,0,6,0"/>
+                                <Slider Minimum="0" Maximum="100" Value="{Binding AudioVolume, Mode=TwoWay}"
+                                        ValueChanged="OnMicVolumeSliderChanged"
+                                        Thumb.DragStarted="OnMicVolumeDragStarted"
+                                        Thumb.DragCompleted="OnMicVolumeDragCompleted"
+                                        PreviewMouseLeftButtonDown="OnMicVolumeMouseDown"
+                                        IsSnapToTickEnabled="True" TickFrequency="1"
+                                        Width="140" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBlock Text="{Binding AudioVolume, StringFormat={}{0}%}"
+                                           Foreground="{StaticResource TextSecondary}" Width="38"
+                                           Margin="0,0,12,0"/>
+                                <TextBlock Text="{Binding StatusText}"
+                                           Foreground="{StaticResource TextSecondary}"/>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </DataGrid.RowDetailsTemplate>
             </DataGrid>
         </Grid>
     </DockPanel>

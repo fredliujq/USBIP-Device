@@ -64,6 +64,36 @@ namespace VNewCam
         /// <summary>编辑模式的原始播放列表（null = 添加模式）。</summary>
         private List<string>? _editPaths;
 
+        /// <summary>编辑模式待探测的视频文件（"" = 添加模式）。视频文件框在编辑态是
+        /// 禁用的、不会再走 OnBrowseVideo，所以"文件是否含音轨"要靠它单独探一次 ——
+        /// 否则这条配置当初没启用音频时，编辑态永远看不到"是否添加声音"。</summary>
+        private string _editProbePath = "";
+
+        // ---- 设备 GUID ----
+        // 每台【设备】一个 GUID（不是每个配置一个）：视频设备（UVC/CC10）一个，
+        // 启用麦克风时音频设备（UAC/CC20）再单独一个 —— 两者【不共用】。
+        // 添加配置时就生成、随 addCamera 一起下发并持久化；以后改分辨率/格式/端口
+        // 都不变（重插也被驱动认作同一台设备）。见 docs/GUID-上层接入指南.md。
+        private string _videoGuid = "";
+        private string _audioGuid = "";
+
+        /// <summary>视频设备（UVC/CC10）的固定 GUID。</summary>
+        public string VideoGuid => _videoGuid;
+
+        /// <summary>音频设备（UAC/CC20）的固定 GUID；未启用麦克风时为空串。
+        /// 首次启用时生成一次并固定，之后改配置不变。</summary>
+        public string AudioGuid
+        {
+            get
+            {
+                if (!AudioEnabled)
+                    return "";
+                if (string.IsNullOrEmpty(_audioGuid))
+                    _audioGuid = Guid.NewGuid().ToString();
+                return _audioGuid;
+            }
+        }
+
         /// <summary>视频文件（单值；仅添加模式可编辑）。</summary>
         public string VideoPath => VideoBox.Text.Trim();
         /// <summary>帧格式（与 FormatBox 项顺序一致）：
@@ -125,6 +155,69 @@ namespace VNewCam
         public int MjpegQuality => FormatBox.SelectedIndex == 2 ? QualityOpt : -1;
         public int H264Crf      => FormatBox.SelectedIndex == 3 ? QualityOpt : -1;
         public int H264BrKbps   => -1;
+
+        // ---- 虚拟麦克风（UAC，可选）----
+        // 仅当所选视频文件【含音轨】时，麦克风卡与"是否添加声音"勾选框才出现；
+        // 勾选后才展开采样率 / 声道配置（见 ApplyAudioAvailability / OnAudioToggled）。
+        /// <summary>是否把文件音轨送虚拟麦克风：未勾选 / 文件无音轨 = false。</summary>
+        public bool AudioEnabled =>
+            AudioCard.Visibility == Visibility.Visible &&
+            AudioEnableCheck.Visibility == Visibility.Visible &&
+            AudioEnableCheck.IsChecked == true;
+        /// <summary>采样率（Hz）：取可编辑下拉的文本（选文件后已自动填入文件真实值）。
+        /// 手输非法值按 48000 兜底，范围 8000..192000。</summary>
+        public int AudioRate
+        {
+            get
+            {
+                var t = AudioRateBox.Text?.Trim() ?? "";
+                if (!int.TryParse(t, out int r))
+                    return 48000;
+                if (r < 8000) r = 8000;
+                if (r > 192000) r = 192000;
+                return r;
+            }
+        }
+        /// <summary>声道数：1 = 单声道，2 = 立体声。</summary>
+        public int AudioChannels => AudioChBox.SelectedIndex == 1 ? 2 : 1;
+
+        /// <summary>勾选/取消"是否添加声音"：勾选才展开麦克风配置（采样率 / 声道）。</summary>
+        private void OnAudioToggled(object sender, RoutedEventArgs e)
+        {
+            // 解析 XAML 期间 AudioConfigPanel 可能尚未构造（勾选框定义在它前面），判空兜底
+            if (AudioConfigPanel is null)
+                return;
+            AudioConfigPanel.Visibility = AudioEnableCheck.IsChecked == true
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        /// <summary>按所选文件是否含音轨显示 / 隐藏麦克风卡。无音轨则整张卡收起、
+        /// 勾选清空 —— 行为与纯视频完全一致。</summary>
+        private void ApplyAudioAvailability(bool hasAudio)
+        {
+            AudioCard.Visibility = hasAudio ? Visibility.Visible : Visibility.Collapsed;
+            AudioEnableCheck.Visibility = hasAudio ? Visibility.Visible : Visibility.Collapsed;
+            if (!hasAudio)
+            {
+                AudioEnableCheck.IsChecked = false;
+                AudioConfigPanel.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        /// <summary>编辑模式：视频文件框被禁用、不会再触发探测，所以"文件是否含音轨"要
+        /// 在这里单独探一次 —— 否则这条配置当初没勾"添加声音"时，编辑态就永远看不到
+        /// 那个勾选框，也就改不了麦克风配置。只探测，不改动任何视频相关设置。</summary>
+        private async System.Threading.Tasks.Task RevealAudioForEditAsync()
+        {
+            if (_editPaths is null || _editProbePath.Length == 0)
+                return;                                  // 添加模式 / 彩条：无需处理
+            if (AudioEnableCheck.IsChecked == true)
+                return;                                  // 已启用音频：构造里已展开
+
+            var info = await _vm.ProbeVideoAsync(_editProbePath);
+            if (info is { HasAudio: true })
+                ApplyAudioAvailability(true);            // 露出勾选框（默认不勾，用户自行决定）
+        }
 
         /// <summary>解析可留空的整数输入框：留空返回 -1，超范围返回边界值。</summary>
         private static int ParseOptInt(string text, int lo, int hi)
@@ -192,6 +285,7 @@ namespace VNewCam
             // 视频文件在这里只展示、不允许修改（改文件请双击主列表行）。
             // 回填首项做展示，同时把整张播放列表原样留着回传，避免保存时被截断。
             _editPaths = new List<string>(cam.VideoPaths);
+            _editProbePath = cam.VideoPath;   // 编辑态据此判断"是否添加声音"该不该出现
             VideoBox.Text = cam.VideoPath;
             VideoBox.IsEnabled = false;          // 整个文件框禁止（不只是浏览按钮）
             BrowseBtn.IsEnabled = false;
@@ -225,6 +319,22 @@ namespace VNewCam
                 "h264" or "h264+mjpeg" or "h264+nv12" => cam.H264Crf,
                 _                                => -1,
             });
+            // 设备 GUID：编辑模式【沿用该摄像头已有的】，改配置不变。
+            // 旧配置（升级前没有 GUID）为空的，这里补生成一次，随保存落库固定下来。
+            _videoGuid = string.IsNullOrEmpty(cam.VideoGuid) ? Guid.NewGuid().ToString() : cam.VideoGuid;
+            _audioGuid = cam.AudioGuid;
+            // 麦克风（UAC）：编辑模式下视频文件框是禁用的，无法重新探测音轨，
+            // 直接按已保存的配置回填 —— 有过音频就显示勾选框与配置面板。
+            if (cam.AudioEnabled)
+            {
+                AudioCard.Visibility = Visibility.Visible;
+                AudioEnableCheck.Visibility = Visibility.Visible;
+                AudioEnableCheck.IsChecked = true;
+                AudioConfigPanel.Visibility = Visibility.Visible;
+                // 采样率下拉已改可编辑：直接回填保存值（任意率都放得下）
+                AudioRateBox.Text = cam.AudioRate.ToString();
+                AudioChBox.SelectedIndex = cam.AudioChannels >= 2 ? 1 : 0;
+            }
             // 回填期间禁止降级：先按 cam.Format 设好 SelectedIndex，再由 SelectDriver
             // 补上 driver 项 —— 后者会触发 OnDriverChanged，若当成"用户切了驱动"，
             // H.264 / 双格式就会被静默改成 MJPEG 并在保存时落库。
@@ -273,6 +383,9 @@ namespace VNewCam
         {
             InitializeComponent();
             _vm = vm;
+            // 添加配置时就把视频设备 GUID 生成好（音频设备 GUID 见 AudioGuid 属性，
+            // 仅在启用麦克风时才生成）—— 一次固定，之后改配置/重插都不变。
+            _videoGuid = Guid.NewGuid().ToString();
             // 挂载驱动下拉：只列【已安装、且能做本地摄像头】的驱动（见 LocalDriverIds）。
             // 没有"自动"选项：放个 "auto" 进去只会让保存下来的 driver 是个占位值。
             //DriverBox.Items.Add(new ComboBoxItem { Content = "自动选择（优先 vcambus）", Tag = "auto" });
@@ -309,7 +422,11 @@ namespace VNewCam
 
             // 全局画质要等窗口显示后再读（读配置走 IPC，是异步的）；读到后就预填"画质"框，
             // 让用户看到一个可直接用的数值，而不是空框。
-            Loaded += async (_, _) => await LoadGlobalQualityAsync();
+            Loaded += async (_, _) =>
+            {
+                await LoadGlobalQualityAsync();
+                await RevealAudioForEditAsync();
+            };
         }
 
         /// <summary>读取全局编解码参数，预填"画质"框；后台不可用时保持界面默认值。</summary>
@@ -528,6 +645,18 @@ namespace VNewCam
             };
             // 这是探测完视频后的程序设值，不是用户切驱动，不能触发降级
             UpdateFormatAvailability(userDriven: false);
+            // 文件是否含音轨：有才出现"是否添加声音"，没有则整张麦克风卡隐藏。
+            ApplyAudioAvailability(v.HasAudio);
+            // 音频参数自动填进配置：用文件的真实采样率/声道 —— 麦克风声明率与文件
+            // 一致时源引擎不用重采样，音视频时间轴天然对齐（不同步的主因就是这里
+            // 的率不一致）。填的是文件真实值，用户仍可手动改。
+            if (v.HasAudio)
+            {
+                if (v.AudioRate > 0)
+                    AudioRateBox.Text = v.AudioRate.ToString();
+                if (v.AudioChannels > 0)
+                    AudioChBox.SelectedIndex = v.AudioChannels >= 2 ? 1 : 0;
+            }
         }
 
         /// <summary>参数不合法时统一提示（挂在对话框上，保证不被主窗口盖住）。</summary>

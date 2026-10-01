@@ -37,6 +37,21 @@ struct CameraCfg {
     std::string usbVersion;
     std::string driver;      // 本地挂载用驱动："auto" / "vcambus" / "usbip-win2"（空 = auto）
     CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
+
+    // ---- 虚拟麦克风（UAC，可选）----
+    // 视频文件【含音轨】且用户勾选"是否添加声音"时才为 true；挂载时额外挂一台
+    // CC20 音频设备（音源 = 视频文件的音轨）。
+    bool        audioEnabled = false;
+    int         audioRate = 48000;   // 采样率 Hz（48000 / 24000 / 8000）
+    int         audioChannels = 1;   // 声道数（1 单声道 / 2 立体声）
+    int         audioVolume = 100;   // 音量 0..100（100 = 原始；列表里可拖动调节）
+
+    // ---- 设备 GUID（每台设备一个；驱动拿它当实例 ID）----
+    // 添加配置时由上层生成并长期固定，改配置不变；空串 = 未提供（驱动退回随机的
+    // 旧实例 ID）。视频设备（CC10）一个，音频设备（CC20）再单独一个，两者不共用。
+    // 详情见 docs/GUID-上层接入指南.md。
+    std::string videoGuid;   // 视频设备 GUID
+    std::string audioGuid;   // 音频设备 GUID（未启用音频时为空）
 };
 
 // 编解码参数（"设置 -> 编解码参数"页读写）。

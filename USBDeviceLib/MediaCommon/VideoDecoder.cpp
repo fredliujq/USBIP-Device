@@ -10,10 +10,15 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/error.h>
+#include <libavutil/samplefmt.h>
+#include <libavutil/channel_layout.h>
 #include <libswscale/swscale.h>
+#include <libswresample/swresample.h>
 }
 
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <vector>
 
 struct VideoDecoder::Impl {
@@ -56,6 +61,76 @@ struct VideoDecoder::Impl {
     // avcC 形式的 extradata（mp4/mov 等）为 true；裸 .h264 / TS 等为 false。见 open()。
     bool pktIsAvcc = false;
 
+    // ---- 音频（可选）：与视频共用同一个 fmt / av_read_frame 循环 ----
+    // 音频包在视频读取循环里就地解码并重采样成 S16 交错，累积在 audioPcm 里，
+    // 由 readAudio() 取走。这就是"一次打开、一个解码"：音视频同源。
+    int   audioStreamIdx = -1;
+    int   audioOutRate = 48000;
+    int   audioOutCh   = 2;
+    AVCodecContext* audioCtx   = nullptr;
+    SwrContext*     audioSwr   = nullptr;
+    AVFrame*        audioFrame = nullptr;
+    std::vector<uint8_t> audioPcm;
+    size_t audioPos = 0;
+    /* 音视频流起始 PTS 对齐（见 readAudio 的 startAligned 块）：以视频流为基准，
+     * 音频流 start_time 相对它的偏移（µs）。MV 等文件两条流常差几百毫秒，按
+     * 包顺序播放会带出固定的 A/V 偏移 —— 音频早起先丢弃，晚起先补静音。 */
+    long long audioStartOffsetUs = 0;
+    bool      startAligned       = false;
+
+    // 把一个音频包解成 PCM（S16 交错）追加到 audioPcm。失败忽略。
+    void decodeAudio(AVPacket* p)
+    {
+        if (audioCtx == nullptr || audioSwr == nullptr || audioFrame == nullptr)
+            return;
+        if (avcodec_send_packet(audioCtx, p) < 0)
+            return;
+        while (true) {
+            int r = avcodec_receive_frame(audioCtx, audioFrame);
+            if (r < 0)
+                break;
+            int outSamples = swr_get_out_samples(audioSwr, audioFrame->nb_samples);
+            if (outSamples > 0) {
+                const size_t base = audioPcm.size();
+                audioPcm.resize(base + (size_t)outSamples * (size_t)audioOutCh * 2u);
+                uint8_t* outPtr[1] = { audioPcm.data() + base };
+                int n = swr_convert(audioSwr, (uint8_t**)outPtr, outSamples,
+                                    (const uint8_t**)audioFrame->data, audioFrame->nb_samples);
+                if (n > 0)
+                    audioPcm.resize(base + (size_t)n * (size_t)audioOutCh * 2u);
+                else
+                    audioPcm.resize(base);
+            }
+            av_frame_unref(audioFrame);
+        }
+    }
+
+    // ---- 读前缓冲：音频要独立于视频节奏持续供给（否则一帧解码超 33ms 就 underrun
+    //      出杂音）。为音频取包时遇到的【视频包】先入队，视频读取优先消费这里。
+    //      视频/音频都延迟同样的缓冲深度，因此仍来自同一读取位置、保持同步。
+    std::deque<AVPacket*> vq;        // 暂存的视频包
+    bool feedEof = false;            // 读前缓冲到过 EOF（不再喂）
+    // 音频线程（麦克风取数）与视频线程（源引擎产帧）并发访问同一解码器，必须串行化
+    std::mutex lock;
+
+    // 一直读到音频缓冲够 need 字节（或 EOF / 上限）。遇到视频包入队不丢。
+    void feedAudio(size_t need)
+    {
+        if (audioStreamIdx < 0 || fmt == nullptr || feedEof)
+            return;
+        int guard = 0;
+        while (audioPcm.size() - audioPos < need && guard++ < 4096) {
+            int r = av_read_frame(fmt, pkt);
+            if (r < 0) { feedEof = true; break; }        // EOF 交给视频路径处理（切文件/回绕）
+            if (pkt->stream_index == audioStreamIdx) {
+                decodeAudio(pkt);
+            } else if (pkt->stream_index == streamIdx) {
+                vq.push_back(av_packet_clone(pkt));       // 视频包入队，不丢
+            }
+            av_packet_unref(pkt);
+        }
+    }
+
     void freeAll() {
         if (sws)       { sws_freeContext(sws);       sws = nullptr; }
         if (frame)     { av_frame_free(&frame);      frame = nullptr; }
@@ -77,6 +152,17 @@ struct VideoDecoder::Impl {
             av_freep(&nv12Ptrs[0]);
             for (int i = 0; i < 4; i++) { nv12Ptrs[i] = nullptr; nv12Lines[i] = 0; }
         }
+        // 音频
+        if (audioSwr)   { swr_free(&audioSwr); audioSwr = nullptr; }
+        if (audioCtx)   { avcodec_free_context(&audioCtx); audioCtx = nullptr; }
+        if (audioFrame) { av_frame_free(&audioFrame); audioFrame = nullptr; }
+        audioStreamIdx = -1;
+        audioPcm.clear();
+        audioPos = 0;
+        startAligned = false;
+        for (AVPacket* q : vq) av_packet_free(&q);
+        vq.clear();
+        feedEof = false;
     }
 };
 
@@ -313,6 +399,53 @@ bool VideoDecoder::open(const std::string& path)
         return false;
     }
 
+    // ---- 音频（可选）：同一个 fmt，在视频读取循环里顺带解音频 ----
+    // 失败只表示"没有音频"，不影响视频（audioStreamIdx 保持 -1）。
+    if (m_audioRate > 0) {
+        im.audioOutRate = m_audioRate > 0 ? m_audioRate : 48000;
+        im.audioOutCh   = m_audioCh > 0 ? m_audioCh : 2;
+        const AVCodec* acodec = nullptr;
+        im.audioStreamIdx = av_find_best_stream(im.fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &acodec, 0);
+        if (im.audioStreamIdx >= 0 && acodec != nullptr) {
+            im.audioCtx   = avcodec_alloc_context3(acodec);
+            im.audioFrame = av_frame_alloc();
+            bool ok = im.audioCtx != nullptr && im.audioFrame != nullptr &&
+                      avcodec_parameters_to_context(
+                          im.audioCtx, im.fmt->streams[im.audioStreamIdx]->codecpar) >= 0 &&
+                      avcodec_open2(im.audioCtx, acodec, nullptr) >= 0;
+            if (ok) {
+                AVChannelLayout outLayout;
+                av_channel_layout_default(&outLayout, im.audioOutCh);
+                ok = swr_alloc_set_opts2(&im.audioSwr, &outLayout, AV_SAMPLE_FMT_S16,
+                                         im.audioOutRate,
+                                         &im.audioCtx->ch_layout, im.audioCtx->sample_fmt,
+                                         im.audioCtx->sample_rate, 0, nullptr) >= 0 &&
+                     swr_init(im.audioSwr) >= 0;
+            }
+            if (!ok) {
+                if (im.audioSwr) swr_free(&im.audioSwr);
+                if (im.audioCtx) avcodec_free_context(&im.audioCtx);
+                im.audioStreamIdx = -1;      // 音频不可用：退化为纯视频
+            }
+        }
+    }
+
+    // 音视频流起始 PTS 偏移（µs，音频相对视频）。两条流 start_time 常差几百毫秒
+    // （封装 / edit list / 音频 priming），不按 PTS 对齐的话这个差就是固定的
+    // A/V 偏移（实测：带字幕的 MV 声音落后几百毫秒）。取不到 start_time 按 0。
+    {
+        const AVStream* vs = (im.streamIdx >= 0) ? im.fmt->streams[im.streamIdx] : nullptr;
+        const AVStream* as = (im.audioStreamIdx >= 0) ? im.fmt->streams[im.audioStreamIdx] : nullptr;
+        int64_t vst = (vs && vs->start_time != AV_NOPTS_VALUE) ? vs->start_time
+                    : (im.fmt->start_time != AV_NOPTS_VALUE ? im.fmt->start_time : 0);
+        int64_t ast = (as && as->start_time != AV_NOPTS_VALUE) ? as->start_time
+                    : (im.fmt->start_time != AV_NOPTS_VALUE ? im.fmt->start_time : 0);
+        long long vUs = vs ? av_rescale_q(vst, vs->time_base, AVRational{1, 1000000}) : 0;
+        long long aUs = as ? av_rescale_q(ast, as->time_base, AVRational{1, 1000000}) : 0;
+        im.audioStartOffsetUs = aUs - vUs;
+        im.startAligned = false;             // 首次 readAudio 时生效
+    }
+
     return true;
 }
 
@@ -476,6 +609,7 @@ size_t VideoDecoder::readFrameTo(uint8_t* out, size_t cap, bool nv12)
     if (!m_pimpl || !m_pimpl->codecCtx || !m_pimpl->frame || !m_pimpl->pkt)
         return 0;
     Impl& im = *m_pimpl;
+    std::lock_guard<std::mutex> lk(im.lock);   // 视频/音频线程串行化
     const size_t need = nv12 ? ((size_t)im.width * im.height * 3 / 2)
                              : ((size_t)im.width * im.height * 2);
     if (!out || cap < need)
@@ -526,7 +660,16 @@ size_t VideoDecoder::readFrameTo(uint8_t* out, size_t cap, bool nv12)
             return 0;
         }
 
-        // 2) Decoder wants more input: read the next packet.
+        // 2) Decoder wants more input: 先消费"音频取包时缓冲的视频包"，再读文件。
+        if (!im.vq.empty()) {
+            AVPacket* q = im.vq.front();
+            im.vq.pop_front();
+            av_packet_move_ref(im.pkt, q);
+            av_packet_free(&q);
+            avcodec_send_packet(im.codecCtx, im.pkt);
+            av_packet_unref(im.pkt);
+            continue;                        // 回去 receive_frame
+        }
         int r = av_read_frame(im.fmt, im.pkt);
         if (r < 0) {
             if (r == AVERROR_EOF) {
@@ -545,6 +688,8 @@ size_t VideoDecoder::readFrameTo(uint8_t* out, size_t cap, bool nv12)
         } else if (im.pkt->stream_index == im.streamIdx) {
             int send = avcodec_send_packet(im.codecCtx, im.pkt);
             (void)send; // EAGAIN can't happen here since we just drained
+        } else if (im.audioStreamIdx >= 0 && im.pkt->stream_index == im.audioStreamIdx) {
+            im.decodeAudio(im.pkt);     // 同一个读取循环里顺带解音频（音视频同源）
         }
         av_packet_unref(im.pkt);
         // Loop back: try receive again (now either a buffered frame or EAGAIN
@@ -567,24 +712,35 @@ size_t VideoDecoder::readCompressedFrame(uint8_t* out, size_t cap, bool* outIsKe
     if (!m_pimpl || !m_pimpl->fmt || !m_pimpl->pkt)
         return 0;
     Impl& im = *m_pimpl;
+    std::lock_guard<std::mutex> lk(im.lock);   // 视频/音频线程串行化
 
     while (true) {
         im.annexB.clear();
-        int r = av_read_frame(im.fmt, im.pkt);
-        if (r < 0) {
-            if (r == AVERROR_EOF && !im.fileLoop) {
-                // 播放列表模式：本文件播完，不回绕，交给上层切下一个文件
-                im.eof = true;
-                return 0;
+        if (!im.vq.empty()) {
+            // 先消费"音频取包时缓冲的视频包"（与视频同源，只是延迟同样的缓冲深度）
+            AVPacket* q = im.vq.front();
+            im.vq.pop_front();
+            av_packet_move_ref(im.pkt, q);
+            av_packet_free(&q);
+        } else {
+            int r = av_read_frame(im.fmt, im.pkt);
+            if (r < 0) {
+                if (r == AVERROR_EOF && !im.fileLoop) {
+                    // 播放列表模式：本文件播完，不回绕，交给上层切下一个文件
+                    im.eof = true;
+                    return 0;
+                }
+                // EOF: rewind to the start and keep looping.
+                av_seek_frame(im.fmt, im.streamIdx, 0, AVSEEK_FLAG_BACKWARD);
+                avcodec_flush_buffers(im.codecCtx);
+                r = av_read_frame(im.fmt, im.pkt);
+                if (r < 0)
+                    return 0;
             }
-            // EOF: rewind to the start and keep looping.
-            av_seek_frame(im.fmt, im.streamIdx, 0, AVSEEK_FLAG_BACKWARD);
-            avcodec_flush_buffers(im.codecCtx);
-            r = av_read_frame(im.fmt, im.pkt);
-            if (r < 0)
-                return 0;
         }
         if (im.pkt->stream_index != im.streamIdx) {
+            if (im.audioStreamIdx >= 0 && im.pkt->stream_index == im.audioStreamIdx)
+                im.decodeAudio(im.pkt);          // 同一个读取循环里顺带解音频
             av_packet_unref(im.pkt);
             continue;
         }
@@ -628,6 +784,74 @@ size_t VideoDecoder::readCompressedFrame(uint8_t* out, size_t cap, bool* outIsKe
     }
 }
 
+// ---- 音频（可选）----
+void VideoDecoder::enableAudio(int rate, int channels)
+{
+    m_audioRate = rate > 0 ? rate : 48000;   // >0 才启用
+    m_audioCh   = channels > 0 ? channels : 2;
+}
+
+bool VideoDecoder::hasAudio() const
+{
+    return m_pimpl != nullptr && m_pimpl->audioStreamIdx >= 0;
+}
+
+size_t VideoDecoder::readAudio(uint8_t* dst, size_t bytes)
+{
+    if (m_pimpl == nullptr || dst == nullptr || bytes == 0)
+        return 0;
+    Impl& im = *m_pimpl;
+    if (im.audioStreamIdx < 0)
+        return 0;                            // 没有音频
+
+    std::lock_guard<std::mutex> lk(im.lock); // 与视频线程串行化
+    const size_t bps = (size_t)im.audioOutRate * (size_t)im.audioOutCh * 2u;
+
+    // ---- 音视频流起始 PTS 对齐（一次）：见 Impl::audioStartOffsetUs 注释 ----
+    if (!im.startAligned && bps > 0) {
+        im.startAligned = true;
+        if (im.audioStartOffsetUs > 0) {
+            // 音频流起始晚于视频流：先给等长的静音（本次调用内），缓冲不动 ——
+            // 音频内容从它的 start_time 才开始，与视频对齐。
+            const size_t pad = (size_t)std::min<long long>(
+                im.audioStartOffsetUs * (long long)bps / 1000000LL, (long long)bytes);
+            std::memset(dst, 0, pad);
+            return pad;
+        }
+        if (im.audioStartOffsetUs < 0) {
+            // 音频流起始早于视频流：把多出的部分从缓冲前端丢掉（丢 1 秒封顶）
+            const size_t drop = (size_t)std::min<long long>(
+                -(long long)im.audioStartOffsetUs * (long long)bps / 1000000LL, (long long)bps);
+            im.feedAudio(drop + bytes + bps * 2 / 5);
+            const size_t avail0 = im.audioPcm.size() - im.audioPos;
+            im.audioPos += (avail0 < drop ? avail0 : drop);
+        }
+    }
+
+    // 缓冲水位 400ms：转码负载下视频线程持锁可能超过一帧周期，缓冲太浅会被
+    // 1ms 的消费节奏卡出 underrun（听感就是断续）。欠载时【不再补静音冒充内容】
+    // —— 返回真实字节数，上层把播放头停在真实位置、画面停格等待（音频为主）。
+    if (bps > 0) {
+        const size_t target = bytes > bps * 2 / 5 ? bytes : bps * 2 / 5;
+        im.feedAudio(target);
+    }
+
+    const size_t avail = im.audioPcm.size() - im.audioPos;
+    const size_t n = avail < bytes ? avail : bytes;
+    if (n > 0) {
+        std::memcpy(dst, im.audioPcm.data() + im.audioPos, n);
+        im.audioPos += n;
+    }
+    // 【不补静音】——返回真实字节数，n < bytes 表示欠载
+
+    // 回收已消费前缀，避免缓冲无限增长
+    if (im.audioPos > (1u << 20)) {
+        im.audioPcm.erase(im.audioPcm.begin(), im.audioPcm.begin() + (long)im.audioPos);
+        im.audioPos = 0;
+    }
+    return n;
+}
+
 // ---------------------------------------------------------------------------
 // 视频文件探测（C 接口，见 frame_source.h 的说明）
 //
@@ -638,6 +862,37 @@ size_t VideoDecoder::readCompressedFrame(uint8_t* out, size_t cap, bool* outIsKe
 // 因为都落在同一个进程堆才没暴露）。
 // 现在把解码器的构造/析构留在库内，调用方只拿 POD 结果，彻底消除跨模块对象。
 // ---------------------------------------------------------------------------
+namespace {
+// 探测文件的音频流（供"添加摄像头"：是否有音轨 + 真实采样率/声道）。
+// 独立于视频解码：只打开容器扫一遍流类型，不解码。探测是一次性操作（选文件时），
+// 多开一次容器的开销可忽略。取【第一个】音频流的参数。没有音频流时 has=false、
+// rate/channels 填 0。打不开文件同样返回 false（参数原样为 0）。
+bool ProbeAudioStream(const char* utf8Path, bool* has, int* rate, int* channels)
+{
+    if (has)      *has = false;
+    if (rate)     *rate = 0;
+    if (channels) *channels = 0;
+    AVFormatContext* fmt = nullptr;
+    if (avformat_open_input(&fmt, utf8Path, nullptr, nullptr) != 0)
+        return false;
+    if (avformat_find_stream_info(fmt, nullptr) >= 0) {
+        for (unsigned i = 0; i < fmt->nb_streams; ++i) {
+            const AVStream* st = fmt->streams[i];
+            if (st == nullptr || st->codecpar == nullptr ||
+                st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+                continue;
+            if (has)      *has = true;
+            if (rate)     *rate = st->codecpar->sample_rate;
+            // FFmpeg 7：AVChannelLayout，不再有 codecpar->channels
+            if (channels) *channels = st->codecpar->ch_layout.nb_channels;
+            break;
+        }
+    }
+    avformat_close_input(&fmt);
+    return true;
+}
+} // namespace
+
 extern "C" VCAM_API int frame_source_probe_video(const char* utf8Path, VCAM_VIDEO_INFO* out)
 {
     if (utf8Path == nullptr || out == nullptr)
@@ -662,5 +917,11 @@ extern "C" VCAM_API int frame_source_probe_video(const char* utf8Path, VCAM_VIDE
     const std::string name = dec.codecName();
     std::strncpy(out->codec, name.c_str(), sizeof(out->codec) - 1);
     out->codec[sizeof(out->codec) - 1] = '\0';
+    bool fHasAudio = false;
+    int  fAudioRate = 0, fAudioCh = 0;
+    ProbeAudioStream(utf8Path, &fHasAudio, &fAudioRate, &fAudioCh);
+    out->hasAudio      = fHasAudio ? 1 : 0;
+    out->audioRate     = fAudioRate;
+    out->audioChannels = fAudioCh;
     return 1;
 }

@@ -19,6 +19,9 @@ inline const char* kCmdUpdateCamera             = "updateCamera";
 // 只改某个摄像头的视频文件播放列表（换文件 / 调顺序）。与 updateCamera 分开是因为
 // 它【允许在摄像头已挂载时调用】：推流库支持运行期热替换列表，不用卸载重挂。
 inline const char* kCmdSetCameraPlaylist        = "setCameraPlaylist";
+// 手动调节某摄像头虚拟麦克风的音量（0..100）。与 setCameraPlaylist 同语义：
+// 摄像头【已挂载时也允许】—— 库内增益立即生效，不用卸载重挂；同时持久化。
+inline const char* kCmdSetMicVolume             = "setMicVolume";
 inline const char* kCmdRemoveCamera             = "removeCamera";
 inline const char* kCmdAttachCamera             = "attachCamera";
 inline const char* kCmdDetachCamera             = "detachCamera";

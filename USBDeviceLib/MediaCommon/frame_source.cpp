@@ -105,6 +105,45 @@ void frame_source_colorinfo(const frame_source_t* src,
 
 // 日志出口转发给统一管线：Camera 侧在 VCamCameraOpenSource 里注入 vcam_log，
 // 帧源/解码/编码的失败照旧进宿主日志并推给 UI。
+frame_source_t* frame_source_open_playlist_audio(const char* const* paths, int count,
+                                                 int w, int h, int fps,
+                                                 const char* format, int mjpegQuality,
+                                                 int audioRate, int audioChannels)
+{
+    if (paths == nullptr || count <= 0)
+        return nullptr;
+    MediaPipeline::Config cfg;
+    cfg.width        = w;
+    cfg.height       = h;
+    cfg.fps          = fps;
+    cfg.format       = format ? format : "yuy2";
+    cfg.mjpegQuality = mjpegQuality;
+    cfg.videoPaths.reserve((size_t)count);
+    for (int i = 0; i < count; ++i) {
+        if (paths[i] != nullptr && paths[i][0] != '\0')
+            cfg.videoPaths.emplace_back(paths[i]);
+    }
+    if (cfg.videoPaths.empty())
+        return nullptr;
+    cfg.videoPath     = cfg.videoPaths.front();
+    cfg.audioRate     = audioRate > 0 ? audioRate : 0;      // <=0 = 不启用音频
+    cfg.audioChannels = audioChannels > 0 ? audioChannels : 2;
+
+    MediaPipeline* p = new MediaPipeline(cfg);
+    if (!p->open()) {
+        delete p;
+        return nullptr;
+    }
+    return reinterpret_cast<frame_source_t*>(p);
+}
+
+size_t frame_source_read_audio(frame_source_t* src, uint8_t* dst, int bytes)
+{
+    if (!src || !dst || bytes <= 0)
+        return 0;
+    return reinterpret_cast<MediaPipeline*>(src)->readAudio(dst, (size_t)bytes);
+}
+
 void frame_source_set_log_sink(void (*cb)(const char*, void*), void* ctx)
 {
     media_pipeline_set_default_log_sink(cb, ctx);

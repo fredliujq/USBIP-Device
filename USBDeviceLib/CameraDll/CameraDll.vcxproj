@@ -75,7 +75,7 @@
       <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- avformat：库内 VideoDecoder / frame_source 需要解封装（此前库里只有
            编解码器，不用 avformat，所以没列） -->
-      <AdditionalDependencies>kernel32.lib;user32.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- /WHOLEARCHIVE：把静态库全部成员拉进 DLL。
            否则链接器只按需拉对象，静态库里 __declspec(dllexport) 的 C++ 类型
            （H264Encoder / MjpegEncoder / VideoDecoder）若不被引用的对象携带，
@@ -110,7 +110,7 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
       <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- avformat：库内 VideoDecoder / frame_source 需要解封装（此前库里只有
            编解码器，不用 avformat，所以没列） -->
-      <AdditionalDependencies>kernel32.lib;user32.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- 与 Debug 保持一致：没有 /WHOLEARCHIVE 时链接器只按需拉对象，静态库里
            __declspec(dllexport) 的 C++ 类型（H264Encoder / MjpegEncoder /
            VideoDecoder）若不随被引用的对象进入链接，其 /EXPORT 就不进导出表，

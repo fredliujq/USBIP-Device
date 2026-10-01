@@ -101,6 +101,16 @@ typedef struct _VCAM_SOURCE_DESC {
      *              经 VCamSourceFetchFrame 取走（挂载参数也要用同一个值，
      *              见 VCAM_CAMERA_DESC.IsoMode —— 两者必须一致）。 */
     int IsoMode;
+
+    /* ---- 音频（可选，2026-10-01，追加在末尾不改动已有偏移）----
+     * AudioEnabled != 0 时，源引擎在打开视频文件的同时也打开【同一文件】的音频流，
+     * 重采样成 AudioRate / AudioChannels（S16 交错），供虚拟麦克风经
+     * VCamCameraAudioRead 拉取 —— 音视频共用同一播放头，保证同步。
+     *   · 音源文件取【播放列表首个文件】；
+     *   · 视频未在播放时音频位置不动（麦克风取到静音）。 */
+    int AudioEnabled;
+    int AudioRate;       /* 0 = 48000 */
+    int AudioChannels;   /* 0 = 2（1 单声道 / 2 立体声） */
 } VCAM_SOURCE_DESC, *PVCAM_SOURCE_DESC;
 
 /* 装载画面源并启动库内推流线程。
@@ -124,6 +134,12 @@ VCAM_API LONG VCamCameraSourcePlaying(ULONG port);
  * 注意：只换文件，不换分辨率/格式等描述符参数 —— 那些是挂载时写进 UVC
  * 描述符的，改了必须重新挂载。 */
 VCAM_API LONG VCamCameraSetSourcePlaylist(ULONG port, const wchar_t* const* paths, int count);
+
+/* 取音频 PCM（S16 交错），供"同一文件的虚拟麦克风"使用（见 VCAM_SOURCE_DESC.AudioEnabled）。
+ * 由麦克风推流线程按 1ms 节拍调用，每次取 bytes 字节（= AudioRate*AudioChannels*2/1000）。
+ * 内容与视频播放头对齐：与播放头偏差过大时内部会 seek 校正（覆盖"麦克风比摄像头晚开"
+ * 等情形）。返回写入字节数；0 = 无音频（未启用 / 文件无音轨 / 端口不存在）。 */
+VCAM_API LONG VCamCameraAudioRead(ULONG port, unsigned char* dst, int bytes);
 
 /* PULL 模式取帧回调（VCAM_CAMERA_DESC.FetchCallback 直接填它即可，宿主不必
  * 自己实现）：驱动索取数据时，库把源引擎里"最新一帧"（未切包的原始编码数据）

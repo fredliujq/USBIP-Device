@@ -81,6 +81,13 @@ static CameraCfg ParseCameraCfg(const json& p)
     c.uvcVersion= p.value("uvcVersion", std::string());
     c.usbVersion= p.value("usbVersion", std::string());
     c.driver    = p.value("driver", std::string(kDrvAuto));
+    // 虚拟麦克风（UAC）+ 设备 GUID（添加配置时由 UI 生成并下发；缺省 = 未启用 / 未提供）
+    c.audioEnabled  = p.value("audioEnabled", false);
+    c.audioRate     = p.value("audioRate", 48000);
+    c.audioChannels = p.value("audioChannels", 1);
+    c.audioVolume   = p.value("audioVolume", 100);
+    c.videoGuid     = p.value("videoGuid", std::string());
+    c.audioGuid     = p.value("audioGuid", std::string());
     // 本摄像头独立的编码参数：-1 = 跟随全局。范围在这里就收一次，
     // 免得越界值一路落到库里被静默截断。
     if (p.contains("codec") && p["codec"].is_object()) {
@@ -192,6 +199,23 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
         }
         BroadcastCameras(ipc, cams);
         return {{"updated", true}, {"count", (int)paths.size()}};
+    });
+
+    // 手动调节虚拟麦克风音量（0..100）。已挂载时立即生效（库内增益），并持久化。
+    // UI 列表"麦克风"子行的拖动滑块走这条命令（滑动时有防抖，只在停手后发）。
+    ipc.SetHandler(kCmdSetMicVolume, [&](const json& p, std::string& err) -> json {
+        const int id = p.value("id", -1);
+        const int volume = p.value("volume", 100);
+        if (id < 0) { err = "缺少 id 参数"; return {}; }
+        {
+            std::lock_guard<std::mutex> lk(ConfigMutex());
+            if (!cams.SetMicVolume(id, volume)) {
+                err = "摄像头不存在";
+                return {};
+            }
+            SaveAll(cfg, cams);
+        }
+        return {{"volume", volume}};
     });
 
     ipc.SetHandler(kCmdRemoveCamera, [&](const json& p, std::string& err) -> json {
@@ -394,6 +418,11 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
         else if (codec == "rawvideo" ||
                  codec == "yuyv422")      out["format"] = "yuy2";
         else                              out["format"] = codec;
+        // 文件是否含音频流 + 真实音频参数：UI 据此决定是否出现"是否添加声音"勾选框，
+        // 并把采样率/声道自动填进配置（与文件一致可避免运行期重采样导致的不同步）
+        out["hasAudio"]      = (info.hasAudio != 0);
+        out["audioRate"]     = info.audioRate;
+        out["audioChannels"] = info.audioChannels;
         return out;
     });
 }

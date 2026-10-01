@@ -389,6 +389,51 @@
             </StackPanel>
         </Border>
 
+        <!-- 麦克风（UAC，可选）：默认整张隐藏。仅当所选视频文件【含音轨】时才出现
+             "是否添加声音"勾选框；勾选后才展开采样率 / 声道配置（见 OnAudioToggled）。
+             文件无音轨则整张卡不显示，行为与纯视频完全一致。 -->
+        <Border x:Name="AudioCard" Background="White" CornerRadius="8" Padding="14" Margin="0,12,0,0"
+                BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Visibility="Collapsed">
+            <StackPanel>
+                <CheckBox x:Name="AudioEnableCheck" Content="是否添加声音（把文件音轨送虚拟麦克风）"
+                          Foreground="{StaticResource TextPrimary}" Visibility="Collapsed"
+                          Checked="OnAudioToggled" Unchecked="OnAudioToggled"/>
+                <StackPanel x:Name="AudioConfigPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                    <TextBlock Text="音源：与上方视频文件相同" Style="{StaticResource FieldLabel}"/>
+                    <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="采样率（Hz，选文件后自动填入真实值，可改）"
+                                       Style="{StaticResource FieldLabel}"/>
+                            <!-- 可编辑：选文件后由探测结果自动填入文件的真实采样率
+                                 （见 OnBrowseVideo），与文件一致可避免运行期重采样
+                                 （音视频不同步的主因之一）；也允许手改成其它常用值 -->
+                            <ComboBox x:Name="AudioRateBox" IsEditable="True" Text="48000">
+                                <ComboBoxItem Content="48000"/>
+                                <ComboBoxItem Content="44100"/>
+                                <ComboBoxItem Content="32000"/>
+                                <ComboBoxItem Content="24000"/>
+                                <ComboBoxItem Content="22050"/>
+                                <ComboBoxItem Content="16000"/>
+                                <ComboBoxItem Content="8000"/>
+                            </ComboBox>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="声道" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="AudioChBox" SelectedIndex="0">
+                                <ComboBoxItem Content="单声道"/>
+                                <ComboBoxItem Content="立体声"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
             <Button x:Name="OkButton" Content="添加摄像头" Width="120" Style="{StaticResource PrimaryButton}"
                     Click="OnOk" IsDefault="True"/>

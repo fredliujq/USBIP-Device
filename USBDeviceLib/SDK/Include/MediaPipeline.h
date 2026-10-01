@@ -44,6 +44,11 @@ public:
         // 两者都空 = 没有视频源（输出测试图案）。
         std::vector<std::string> videoPaths;
         int         mjpegQuality = 95;
+        // ---- 音频（可选，2026-10-01）----
+        // >0 时，VideoDecoder 会在【同一个容器/同一个读取循环】里顺带解出音频流，
+        // 经 readAudio() 供虚拟麦克风取用 —— 音视频同源，天然同步。
+        int         audioRate     = 0;   // 0 = 不启用音频
+        int         audioChannels = 0;   // 1 单声道 / 2 立体声
         MediaPipelineLogSink logSink    = nullptr;
         void*                logSinkCtx = nullptr;
     };
@@ -62,6 +67,11 @@ public:
     size_t get(uint8_t* out, int cap);
     size_t readNext(uint8_t* out, size_t cap, bool* key);
     void colorinfo(int* range, int* space, int* primaries, int* trc) const;
+
+    // ---- 音频（与视频同一个解码循环产出）----
+    // 取音频 PCM（S16 交错）。返回写入字节数；0 = 未启用音频 / 文件无音轨。
+    size_t readAudio(uint8_t* dst, size_t bytes);
+    bool   hasAudio() const;
 
     // ---- 推送式 ----
     bool start(std::function<void(const uint8_t*, size_t)> onFrame);

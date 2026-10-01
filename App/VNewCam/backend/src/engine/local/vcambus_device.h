@@ -50,6 +50,10 @@ public:
     // 转给库内 VCamCameraSetSourcePlaylist，从下一个文件边界生效，不打断画面。
     void setVideoPlaylist(const std::vector<std::string>& paths) override;
 
+    // 运行期调麦克风音量（0..100）。已挂载麦克风时立即生效（库内对 PCM 施加
+    // 增益）；未挂载麦克风返回 false。
+    bool setMicVolume(int percent) override;
+
     // 指定端口挂载（供 CameraManager 的 vcambus 端口分配器使用）：
     //   vcamPort: 1..16 = 显式使用该空闲口；0 = 驱动自动分配（start 的默认路径）。
     //   返回 VCamCameraAdd 错误码：0 = 成功并已挂载；
@@ -63,9 +67,14 @@ public:
     const std::string& lastError() const { return m_lastError; }
 
 private:
+    // 卸载虚拟麦克风（VCamMicRemove + 归还端口）。同步。无麦克风时无操作。
+    void RemoveMicSync();
+
     ULONG m_port = 0;              // VCamBus 端口（VCamCameraAdd 分配）
+    ULONG m_micPort = 0;           // 虚拟麦克风端口（VCamMicAdd 分配；0 = 未挂载）
     std::atomic<bool> m_running{false};
     std::wstring m_nameW;          // UTF-16 摄像头名（VCAM_CAMERA_DESC.Name）
+    std::wstring m_micNameW;       // UTF-16 麦克风名（VCAM_MIC_DESC.Name）
     int  m_width  = 640;
     int  m_height = 480;
     int  m_fps    = 30;

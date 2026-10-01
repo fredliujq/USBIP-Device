@@ -23,6 +23,74 @@ namespace VNewCam
     {
         private readonly MainViewModel _vm;
 
+        // ---- 麦克风音量滑块（RowDetails）----
+        // 只把【用户交互】引起的值变化下发给后端：拖 Thumb（DragStarted→DragCompleted）
+        // 或点轨道跳转（MouseDown→ValueChanged）。程序性设值（列表项创建时的初始绑定、
+        // 模板实例化）一律忽略 —— 否则"轮询回填→ValueChanged→回发同值"会造成日志
+        // 里刷不完的 100%（曾经的真实 bug）。下发走 400ms 防抖，拖动期间 ValueChanged
+        // 连续触发只会不断重置计时器；发送值取【排队瞬间的快照】，不读后来的值。
+        private DispatcherTimer? _micVolTimer;
+        private CameraItemVm? _micVolPending;
+        private int _micVolPendingValue;
+        private int _micVolLastSentId = -1;
+        private int _micVolLastSentValue = int.MinValue;
+        private bool _micVolUserActive;
+
+        private void OnMicVolumeDragStarted(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e)
+        {
+            _micVolUserActive = true;
+            if (sender is Slider s && s.DataContext is CameraItemVm cam)
+                QueueMicVolumeSend(cam, s.Value);
+        }
+
+        private void OnMicVolumeDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+        {
+            if (sender is Slider s && s.DataContext is CameraItemVm cam)
+                QueueMicVolumeSend(cam, s.Value);
+            _micVolUserActive = false;      // 拖完关闭，之后的程序性变化不再回发
+        }
+
+        private void OnMicVolumeMouseDown(object sender, MouseButtonEventArgs e)
+            => _micVolUserActive = true;    // 点轨道跳转：按下后到抬起前的 ValueChanged 算用户输入
+
+        private void OnMicVolumeSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            // 非用户交互（初始绑定 / 程序设值）不回发；模板实例化期 DataContext 未挂也跳过
+            if (!_micVolUserActive || sender is not Slider s || s.DataContext is not CameraItemVm cam)
+                return;
+            QueueMicVolumeSend(cam, s.Value);
+        }
+
+        private void QueueMicVolumeSend(CameraItemVm cam, double value)
+        {
+            _micVolPending = cam;
+            _micVolPendingValue = Math.Max(0, Math.Min(100, (int)Math.Round(value)));
+            if (_micVolTimer == null)
+            {
+                _micVolTimer = new DispatcherTimer(DispatcherPriority.Background)
+                {
+                    Interval = TimeSpan.FromMilliseconds(400)
+                };
+                _micVolTimer.Tick += async (s2, e2) =>
+                {
+                    _micVolTimer.Stop();
+                    var c = _micVolPending;
+                    int v = _micVolPendingValue;
+                    _micVolPending = null;
+                    if (c == null)
+                        return;
+                    // 同一摄像头、同一值：不上发（去重，日志里不再出现重复的 100%）
+                    if (c.Id == _micVolLastSentId && v == _micVolLastSentValue)
+                        return;
+                    _micVolLastSentId = c.Id;
+                    _micVolLastSentValue = v;
+                    await _vm.SetMicVolumeAsync(c.Id, v);
+                };
+            }
+            _micVolTimer.Stop();
+            _micVolTimer.Start();
+        }
+
         public MainWindow()
         {
             InitializeComponent();
@@ -93,7 +161,10 @@ namespace VNewCam
                                               dlg.ResHeight, dlg.Fps, dlg.VideoPaths,
                                               dlg.Format, dlg.UsbVersion, dlg.UvcVersion,
                                               dlg.Driver,
-                                              dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps);
+                                              dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps,
+                                              dlg.AudioEnabled, dlg.AudioRate, dlg.AudioChannels,
+                                              100,   // audioVolume：新建默认原始音量（列表滑块可调）
+                                              dlg.VideoGuid, dlg.AudioGuid);
             if (id < 0)
                 // 显式 owner：模态框必须在主窗口之上，否则主窗口被禁用却看不到框
                 MessageBox.Show(this, "添加摄像头失败（后台不可用）", "VNewCam",
@@ -122,7 +193,9 @@ namespace VNewCam
             var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, dlg.CameraType, dlg.CameraName, dlg.ResWidth,
                                                         dlg.ResHeight, dlg.Fps, dlg.VideoPaths, dlg.Format,
                                                         dlg.UsbVersion, dlg.UvcVersion, dlg.Driver,
-                                                        dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps);
+                                                        dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps,
+                                                        dlg.AudioEnabled, dlg.AudioRate, dlg.AudioChannels,
+                                                        cam.AudioVolume, dlg.VideoGuid, dlg.AudioGuid);
             if (!ok)
             {
                 // 注意：这个框是模态的，弹出期间主窗口整片禁用（操作列按钮全灰）。

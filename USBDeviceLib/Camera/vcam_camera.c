@@ -987,6 +987,11 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
         FillStringEntry(&ac.Strings[2], 2, 0x0409, name);
     }
 
+    /* 设备 GUID：上层固定传入（HasDeviceGuid=1 且非全零）时驱动据此固定实例 ID，
+     * 重插 / 改配置都认作同一台设备；未提供则保持全零，驱动退回随机的旧行为。 */
+    if (desc->HasDeviceGuid)
+        ac.DeviceGuid = desc->DeviceGuid;
+
     ULONG realPort = 0;
     LONG r = VcamAttach(hBus, &ac, &realPort);
     if (r != 0 || realPort == 0) {

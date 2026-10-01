@@ -68,6 +68,19 @@ VCAM_API size_t frame_source_read_next(frame_source_t* src, uint8_t* buf, int ca
 
 // 注册帧源日志出口（UTF-8，不带尾部换行）；cb 为 NULL 表示取消注册。
 // 未注册时日志仅 Debug 构建送调试输出。由宿主注入，使帧源不依赖任何具体日志实现。
+// ---- 音频（可选，2026-10-01）----
+// 与 frame_source_open_playlist 相同，但额外启用音频：同一个容器、同一个
+// av_read_frame 循环里顺带解出音频（S16 交错，重采样到 audioRate/audioChannels）。
+// 视频与音频因此【同源】，天然同步 —— 这是"一个解码，视频给摄像头、音频给麦克风"。
+// audioRate <= 0 = 不启用音频。
+VCAM_API frame_source_t* frame_source_open_playlist_audio(const char* const* paths, int count,
+                                                          int w, int h, int fps,
+                                                          const char* format, int mjpegQuality,
+                                                          int audioRate, int audioChannels);
+
+// 取音频 PCM（S16 交错）。返回写入字节数；0 = 未启用音频 / 文件无音轨 / 无源。
+VCAM_API size_t frame_source_read_audio(frame_source_t* src, uint8_t* dst, int bytes);
+
 VCAM_API void frame_source_set_log_sink(void (*cb)(const char* msgUtf8, void* ctx), void* ctx);
 
 // 关闭并释放帧源（停止解码线程、关闭解码器与文件）。src 为 NULL 时无操作。
@@ -93,6 +106,10 @@ typedef struct VCAM_VIDEO_INFO {
     int    height;
     double fps;          // 0 = 未知
     char   codec[64];    // 小写编解码器名："h264"/"hevc"/"mjpeg"/"rawvideo"/"yuyv422"…
+    int    hasAudio;     // 1 = 文件含音频流（上层据此决定是否挂虚拟麦克风）；0 = 无
+    int    audioRate;     // 音频流真实采样率 Hz（无音频流 = 0）。上层自动填进配置，
+                          // 与麦克风声明率一致可避免运行期重采样（音视频不同步的主因之一）
+    int    audioChannels; // 音频流真实声道数（无音频流 = 0）
 } VCAM_VIDEO_INFO;
 
 // 打开并探测视频文件：成功返回 1（out 已填好）；返回 0 时 out 已被清零，

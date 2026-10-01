@@ -156,6 +156,19 @@ size_t MediaPipeline::get(uint8_t* out, int cap)
     return 0;
 }
 
+// 音频：与视频同一个解码循环产出（见 MediaPipeline.h）
+size_t MediaPipeline::readAudio(uint8_t* dst, size_t bytes)
+{
+    if (!m_dec || !dst || bytes == 0)
+        return 0;
+    return m_dec->readAudio(dst, bytes);
+}
+
+bool MediaPipeline::hasAudio() const
+{
+    return m_dec != nullptr && m_dec->hasAudio();
+}
+
 size_t MediaPipeline::readNext(uint8_t* out, size_t cap, bool* key)
 {
     if (!m_sync || !m_dec)
@@ -292,6 +305,9 @@ void MediaPipeline::setPlaylist(std::vector<std::string> paths)
 bool MediaPipeline::openFileSource(const std::string& path)
 {
     auto d = std::make_unique<VideoDecoder>();
+    // 音频（可选）：同一个解码循环顺带解音频 —— 必须在 open() 之前设置
+    if (m_cfg.audioRate > 0)
+        d->enableAudio(m_cfg.audioRate, m_cfg.audioChannels);
     if (!d->open(path)) {
         logLine("无法打开视频文件: %s", path.c_str());
         return false;

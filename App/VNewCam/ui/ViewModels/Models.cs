@@ -156,6 +156,65 @@ namespace VNewCam.ViewModels
             set => Set(ref _h264BrKbps, value);
         }
 
+        // ---- 虚拟麦克风（UAC，可选）----
+        // 只有所选视频文件【含音轨】、且用户勾选"是否添加声音"时才挂载。
+        // 列表据此在摄像头行下方错位显示一条"麦克风"子行（见 MainWindow 的 RowDetails）。
+        private bool _audioEnabled;
+        public bool AudioEnabled
+        {
+            get => _audioEnabled;
+            // 行详情（麦克风子行）的显隐直接绑定 AudioEnabled，值变化自身即会刷新，
+            // 这里无需再额外通知 AudioSpecText（它只依赖采样率 / 声道）。
+            set => Set(ref _audioEnabled, value);
+        }
+
+        private int _audioRate = 48000;
+        public int AudioRate
+        {
+            get => _audioRate;
+            set { if (Set(ref _audioRate, value)) OnPropertyChanged(nameof(AudioSpecText)); }
+        }
+
+        private int _audioChannels = 1;
+        public int AudioChannels
+        {
+            get => _audioChannels;
+            set { if (Set(ref _audioChannels, value)) OnPropertyChanged(nameof(AudioSpecText)); }
+        }
+
+        /// <summary>麦克风规格显示："48000Hz 单声道" / "24000Hz 立体声"。</summary>
+        public string AudioSpecText => $"{AudioRate}Hz {(AudioChannels >= 2 ? "立体声" : "单声道")}";
+
+        // ---- 麦克风音量（0..100，100 = 原始）----
+        // 列表"麦克风"子行里的滑块双向绑定它；拖动停止后由 MainWindow 防抖下发
+        // setMicVolume（已挂载立即生效，未挂载只在下次挂载生效）。后端每次
+        // listCameras 会回传保存值，回填时注意别把用户正在拖的值冲掉（见 MainWindow）。
+        private int _audioVolume = 100;
+        public int AudioVolume
+        {
+            get => _audioVolume;
+            set => Set(ref _audioVolume, value);
+        }
+        // 注：音量只在列表项创建时由后端初值填充，之后归 UI 所有（见 MainViewModel
+        // ApplyCameras 的注释）—— 轮询不回填，避免"回填→ValueChanged→回发"死循环。
+
+        // ---- 设备 GUID（每台设备一个，添加配置时生成、之后不变）----
+        /// <summary>视频设备（UVC/CC10）固定 GUID；空 = 旧配置 / 后端未回传。</summary>
+        private string _videoGuid = "";
+        public string VideoGuid
+        {
+            get => _videoGuid;
+            set => Set(ref _videoGuid, value);
+        }
+
+        /// <summary>音频设备（UAC/CC20）固定 GUID；未启用麦克风时为空串。</summary>
+        private string _audioGuid = "";
+        public string AudioGuid
+        {
+            get => _audioGuid;
+            set => Set(ref _audioGuid, value);
+        }
+
         public string Spec => $"{Width}x{Height}@{Fps}";
         public string FormatText => Format.ToLowerInvariant() switch
         {

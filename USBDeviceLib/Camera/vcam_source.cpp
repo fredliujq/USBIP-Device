@@ -21,6 +21,19 @@
 #include "H265Encoder.h"
 #include "MjpegEncoder.h"
 
+// 音频管（可选）：解码【同一视频文件】的音轨，供虚拟麦克风取用，
+// 与视频共用同一播放头 —— 这是音视频同步的唯一保证。
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libswresample/swresample.h>
+#include <libavutil/samplefmt.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/avutil.h>
+#include <libavutil/mathematics.h>
+#include <libavutil/error.h>
+}
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -168,6 +181,227 @@ std::string WideToUtf8(const wchar_t* w)
     return s;
 }
 
+// ---- 音频管：解码同一视频文件的音轨（供虚拟麦克风取用）----
+// 与视频共用同一个播放头（Source::playUs）：视频线程按墙钟推进播放头，
+// 麦克风取数时把音频位置对齐到播放头 —— 音视频内容始终同步。
+struct SourceAudio {
+    AVFormatContext* fmt = nullptr;
+    AVCodecContext*  dec = nullptr;
+    SwrContext*      swr = nullptr;
+    int              streamIdx = -1;
+    int              outRate = 48000;
+    int              outCh   = 2;
+    std::vector<unsigned char> pcm;   // 已解码待取的 PCM（S16 交错）
+    size_t           pos = 0;
+    long long        posUs = 0;       // 已产出的音频媒体时间（微秒）
+    // 播放列表：音频必须与视频【同一份列表、同样顺序】，并在各文件到尾时一并切
+    // 到下一个 —— 否则视频播到第 2 个文件、音频还在循环第 1 个（旧 bug）。
+    std::vector<std::string> paths;
+    int              idx = 0;         // 当前正在播的文件下标
+    bool             aligned = false; // 是否已做过一次"对齐到播放头"
+    bool             dead = false;    // 列表全部打不开（不再尝试解码）
+};
+
+void AudioSeekToStart(SourceAudio* a)
+{
+    if (a->fmt == nullptr) return;
+    if (avformat_seek_file(a->fmt, -1, INT64_MIN, 0, INT64_MAX, 0) < 0) {
+        if (av_seek_frame(a->fmt, -1, 0, AVSEEK_FLAG_BYTE) < 0) return;
+    }
+    if (a->dec != nullptr) avcodec_flush_buffers(a->dec);
+}
+
+// 把音频位置 seek 到媒体时间 us（微秒）。us<=0 直接回到文件开头。
+void AudioSeekToUs(SourceAudio* a, long long us)
+{
+    if (a->fmt == nullptr || a->streamIdx < 0) return;
+    if (us <= 0) {
+        AudioSeekToStart(a);
+    } else {
+        AVStream* st = a->fmt->streams[a->streamIdx];
+        const int64_t ts = av_rescale_q(us, AV_TIME_BASE_Q, st->time_base);
+        if (av_seek_frame(a->fmt, a->streamIdx, ts, AVSEEK_FLAG_BACKWARD) < 0)
+            AudioSeekToStart(a);
+    }
+    if (a->dec != nullptr) avcodec_flush_buffers(a->dec);
+    a->pcm.clear();
+    a->pos = 0;
+}
+
+// 只关掉当前文件的解码链（保留 paths / 输出格式 / 索引）
+void SourceAudioCloseCurrent(SourceAudio* a)
+{
+    if (a->swr) { swr_free(&a->swr); a->swr = nullptr; }
+    if (a->dec) { avcodec_free_context(&a->dec); a->dec = nullptr; }
+    if (a->fmt) { avformat_close_input(&a->fmt); a->fmt = nullptr; }
+    a->streamIdx = -1;
+    a->pcm.clear();
+    a->pos = 0;
+}
+
+// 打开 paths[idx] 的解码链（重采样到 outRate/outCh）。成功返回 true。
+bool SourceAudioOpenIndex(SourceAudio* a, int idx)
+{
+    SourceAudioCloseCurrent(a);
+    if (idx < 0 || idx >= (int)a->paths.size())
+        return false;
+    a->idx = idx;
+    const std::string& path = a->paths[idx];
+
+    if (avformat_open_input(&a->fmt, path.c_str(), nullptr, nullptr) != 0)
+        return false;
+    if (avformat_find_stream_info(a->fmt, nullptr) < 0) {
+        SourceAudioCloseCurrent(a);
+        return false;
+    }
+    const AVCodec* codec = nullptr;
+    a->streamIdx = av_find_best_stream(a->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+    if (a->streamIdx < 0 || codec == nullptr) {   // 该文件没有音轨
+        SourceAudioCloseCurrent(a);
+        return false;
+    }
+    a->dec = avcodec_alloc_context3(codec);
+    if (a->dec == nullptr ||
+        avcodec_parameters_to_context(a->dec, a->fmt->streams[a->streamIdx]->codecpar) < 0 ||
+        avcodec_open2(a->dec, codec, nullptr) < 0) {
+        SourceAudioCloseCurrent(a);
+        return false;
+    }
+    AVChannelLayout outLayout;
+    av_channel_layout_default(&outLayout, a->outCh);
+    if (swr_alloc_set_opts2(&a->swr, &outLayout, AV_SAMPLE_FMT_S16, a->outRate,
+                            &a->dec->ch_layout, a->dec->sample_fmt, a->dec->sample_rate,
+                            0, nullptr) < 0 || swr_init(a->swr) < 0) {
+        SourceAudioCloseCurrent(a);
+        return false;
+    }
+    return true;
+}
+
+// 切到播放列表里的下一个文件（与视频同序，循环）。全部打不开则标记 dead。
+void SourceAudioNextFile(SourceAudio* a)
+{
+    const int n = (int)a->paths.size();
+    if (n <= 0) { a->dead = true; return; }
+    for (int k = 1; k <= n; ++k) {
+        if (SourceAudioOpenIndex(a, (a->idx + k) % n))
+            return;
+    }
+    a->dead = true;
+}
+
+SourceAudio* SourceAudioOpen(const std::vector<std::string>& paths, int rate, int ch)
+{
+    if (paths.empty()) return nullptr;
+    SourceAudio* a = new SourceAudio();
+    a->outRate = rate > 0 ? rate : 48000;
+    a->outCh   = ch > 0 ? ch : 2;
+    a->paths   = paths;
+
+    // 从第 1 个文件起；若它没有音轨就顺次试后面的（与视频列表同序）。
+    for (int i = 0; i < (int)a->paths.size(); ++i) {
+        if (SourceAudioOpenIndex(a, i))
+            return a;
+    }
+    delete a;
+    return nullptr;
+}
+
+void SourceAudioClose(SourceAudio* a)
+{
+    if (a == nullptr) return;
+    if (a->swr) swr_free(&a->swr);
+    if (a->dec) avcodec_free_context(&a->dec);
+    if (a->fmt) avformat_close_input(&a->fmt);
+    delete a;
+}
+
+// 解码一帧并追加到 pcm；到文件尾自动循环。返回是否拿到数据。
+int SourceAudioDecodeMore(SourceAudio* a)
+{
+    if (a->dead || a->fmt == nullptr)
+        return 0;
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame*  fr  = av_frame_alloc();
+    int got = 0, tries = 0;
+    if (pkt == nullptr || fr == nullptr) {
+        if (pkt) av_packet_free(&pkt);
+        if (fr)  av_frame_free(&fr);
+        return 0;
+    }
+    while (!got && tries++ < 64) {
+        int r = av_read_frame(a->fmt, pkt);
+        if (r < 0) {                       // 本文件到尾 → 切到列表下一个（与视频同序）
+            av_packet_unref(pkt);
+            SourceAudioNextFile(a);
+            if (a->dead) break;
+            continue;
+        }
+        if (pkt->stream_index != a->streamIdx) { av_packet_unref(pkt); continue; }
+        r = avcodec_send_packet(a->dec, pkt);
+        av_packet_unref(pkt);
+        if (r < 0) continue;
+        r = avcodec_receive_frame(a->dec, fr);
+        if (r == 0) {
+            int outSamples = swr_get_out_samples(a->swr, fr->nb_samples);
+            if (outSamples > 0) {
+                size_t need = (size_t)outSamples * (size_t)a->outCh * 2u;
+                std::vector<unsigned char> tmp(need);
+                unsigned char* outPtr[1] = { tmp.data() };
+                int n = swr_convert(a->swr, (uint8_t**)outPtr, outSamples,
+                                    (const uint8_t**)fr->data, fr->nb_samples);
+                if (n > 0)
+                    a->pcm.insert(a->pcm.end(), tmp.begin(),
+                                  tmp.begin() + (size_t)n * (size_t)a->outCh * 2u);
+            }
+            got = 1;
+        } else if (r != AVERROR(EAGAIN)) {
+            SourceAudioNextFile(a);        // 解码到尾/出错：切下一个文件
+            if (a->dead) break;
+        }
+    }
+    av_packet_free(&pkt);
+    av_frame_free(&fr);
+    return got;
+}
+
+void SourceAudioRead(SourceAudio* a, unsigned char* dst, int bytes)
+{
+    int guard = 0;
+    while ((int)(a->pcm.size() - a->pos) < bytes && guard++ < 32) {
+        if (!SourceAudioDecodeMore(a)) break;
+    }
+    size_t avail = a->pcm.size() - a->pos;
+    int n = (avail < (size_t)bytes) ? (int)avail : bytes;
+    if (n > 0) {
+        memcpy(dst, a->pcm.data() + a->pos, (size_t)n);
+        a->pos += (size_t)n;
+    }
+    if (n < bytes) memset(dst + n, 0, (size_t)(bytes - n));   // 不足补静音
+    if (a->pos > (1u << 20)) {                                // 回收已消费前缀
+        a->pcm.erase(a->pcm.begin(), a->pcm.begin() + (long)a->pos);
+        a->pos = 0;
+    }
+}
+
+// 把音频内容位置【解码并丢弃】到 targetUs（微秒）。不 seek —— seek 在播放列表 /
+// 循环边界容易落到文件外而弹回开头（旧 bug）。posUs 随之更新。
+void SkipAudioTo(SourceAudio* a, long long targetUs)
+{
+    const int bps = a->outRate * a->outCh * 2;
+    if (bps <= 0) return;
+    unsigned char junk[4096];
+    int guard = 0;
+    while (a->posUs < targetUs && !a->dead && guard++ < 200000) {
+        const long long remain = targetUs - a->posUs;
+        int want = (int)(remain * bps / 1000000LL);
+        if (want <= 0) break;
+        if (want > (int)sizeof(junk)) want = (int)sizeof(junk);
+        SourceAudioRead(a, junk, want);
+        a->posUs += (long long)want * 1000000LL / bps;
+    }
+}
+
 // ---- 引擎实例 ----
 struct Source {
     ULONG                       port = 0;
@@ -213,6 +447,11 @@ struct Source {
     std::vector<uint8_t>        paramSets;// SPS/PPS（首帧 IDR 提取后复用）
     std::vector<uint8_t>        paramSets265; // HEVC 的 VPS/SPS/PPS（首帧提取后复用）
     std::vector<uint8_t>        firstIdr; // 开流首个 IDR（用于 hold 期间重复推）
+    /* 开流接入窗口（等首帧 / IDR hold 重复推首帧期间）= true：
+     * 麦克风在此期间送【静音】、播放头不动 —— 音频内容从 0 与视频同一起点
+     * 开始，天然同步；否则接入窗口里音频先播了几百毫秒，之后永远差一截，
+     * 视频只能丢帧追赶（丢帧又会切断 H.264 参考链导致花屏）。 */
+    std::atomic<bool>           audioHold{false};
 
     // 状态
     bool                        firstFrame = true;
@@ -255,6 +494,18 @@ struct Source {
      * 空档算进分母、把均值稀释成"帧率不准"（见 SourceThread 里的统计块）。 */
     unsigned long               pullStatPlayMs = 0;
     unsigned long               pullStatLastMs = 0;
+
+    // ---- 音频（可选）+ 统一播放头（音视频同步）----
+    //   audio    : 非空 = 已打开音频管（与视频同一文件）；
+    //   audioMx  : 保护 audio 指针与取数（推流线程开/关，麦克风线程取数）；
+    //   playUs   : 媒体播放头（微秒）。视频线程按墙钟推进；麦克风取数时把音频
+    //              位置对齐到它 —— 两边看同一个头，因此内容始终同步。
+    SourceAudio*                audio = nullptr;
+    std::mutex                  audioMx;
+    std::atomic<long long>      playUs{0};
+    ULONGLONG                   playTickMs = 0;   // 播放头上一次的墙钟基准
+    // 最近一次音频取数时刻（ms）。音频在流时播放头由音频推进，墙钟不再推。
+    std::atomic<unsigned long long> lastAudioReadMs{0};
 };
 
 Source* g_src[17] = { nullptr };   // port 1..16
@@ -512,6 +763,43 @@ void CloseSources(Source& s)
 bool HasVideo(const Source& s)
 {
     return s.pathCount.load() > 0;
+}
+
+std::vector<std::string> SnapshotPaths(Source& s);   // 前向声明（定义见本文件后面）
+
+// ---- 音频管开/关（与视频源同生共死，取播放列表首个文件）----
+// 【注意】OpenAudio 内部会取 s.mx（SnapshotPaths），调用处不得持 s.mx。
+void OpenAudio(Source& s)
+{
+    // 【已废弃】音频已改为与视频【同一个解码】产出（frame_source_read_audio），
+    // 不再单独打开第二份文件 —— 两条读取链正是之前音视频不同步的根源。
+    // 本函数保留空实现以免改动调用点；后续可整体删除。
+    (void)s;
+    return;
+    if (!s.d.AudioEnabled)
+        return;
+    std::vector<std::string> paths = SnapshotPaths(s);
+    if (paths.empty())
+        return;
+    const int rate = s.d.AudioRate > 0 ? s.d.AudioRate : 48000;
+    const int ch   = s.d.AudioChannels > 0 ? s.d.AudioChannels : 2;
+    SourceAudio* nu = SourceAudioOpen(paths, rate, ch);   // 传整张列表，音频跟随视频同序切换
+    {
+        std::lock_guard<std::mutex> lk(s.audioMx);
+        if (s.audio) { SourceAudioClose(s.audio); s.audio = nullptr; }
+        s.audio = nu;
+    }
+    if (nu)
+        VCamLogLine("[VCamSrc] port=%u 音频已打开：%dHz/%dch（源 %s）",
+                    s.port, rate, ch, paths.front().c_str());
+    else
+        VCamLogLine("[VCamSrc] port=%u 音频未打开（文件无音轨 / 打不开）", s.port);
+}
+
+void CloseAudio(Source& s)
+{
+    std::lock_guard<std::mutex> lk(s.audioMx);
+    if (s.audio) { SourceAudioClose(s.audio); s.audio = nullptr; }
 }
 
 // 取一份当前播放列表的拷贝（UTF-8）。调用方负责之后按它开帧源。
@@ -800,9 +1088,11 @@ bool OpenSources(Source& s, int fps, int wantFmt)
             // H.265 直通：源为 HEVC、分辨率一致才成立（库内不做 HEVC 转码，
             // 非 HEVC 源就没有帧；彩条源才走 h265Enc 现场编码）
             if (wantFmt == VCAM_FMT_H265) {
-                s.srcH265 = frame_source_open_playlist(paths, pathCnt, s.d.Width,
+                s.srcH265 = frame_source_open_playlist_audio(paths, pathCnt, s.d.Width,
                                                        s.d.Height, fps, "h265",
-                                                       s.d.MjpegQuality);
+                                                       s.d.MjpegQuality,
+                                                       s.d.AudioEnabled ? s.d.AudioRate : 0,
+                                                       s.d.AudioEnabled ? s.d.AudioChannels : 0);
                 if (s.srcH265) {
                     VCamLogLine("[VCamSrc] port=%u H.265 源直通（免转码，无损）"
                                 "：不经过编码器，CRF/码率/GOP 均不生效", s.port);
@@ -813,9 +1103,11 @@ bool OpenSources(Source& s, int fps, int wantFmt)
             }
             // H.264 直通：源为 H.264、分辨率一致才成立（否则走转码回退，见下）
             if (wantFmt == VCAM_FMT_H264) {
-                s.srcH264 = frame_source_open_playlist(paths, pathCnt, s.d.Width,
+                s.srcH264 = frame_source_open_playlist_audio(paths, pathCnt, s.d.Width,
                                                        s.d.Height, fps, "h264",
-                                                       s.d.MjpegQuality);
+                                                       s.d.MjpegQuality,
+                                                       s.d.AudioEnabled ? s.d.AudioRate : 0,
+                                                       s.d.AudioEnabled ? s.d.AudioChannels : 0);
                 if (s.srcH264) {
                     VCamLogLine("[VCamSrc] port=%u H.264 源直通（免转码，无损）"
                                 "：此时不经过编码器，CRF / 平均码率 / GOP 等编码参数"
@@ -839,9 +1131,11 @@ bool OpenSources(Source& s, int fps, int wantFmt)
                 const char* srcFmt = (wantFmt == VCAM_FMT_MJPEG) ? "mjpeg"
                                    : (wantFmt == VCAM_FMT_NV12)  ? "nv12"
                                                                  : "yuy2";
-                s.srcRaw = frame_source_open_playlist(paths, pathCnt, s.d.Width,
+                s.srcRaw = frame_source_open_playlist_audio(paths, pathCnt, s.d.Width,
                                                       s.d.Height, fps, srcFmt,
-                                                      s.d.MjpegQuality);
+                                                      s.d.MjpegQuality,
+                                                      s.d.AudioEnabled ? s.d.AudioRate : 0,
+                                                      s.d.AudioEnabled ? s.d.AudioChannels : 0);
                 // 记下这条源真实产出的格式：TakeFrame 各分支据此判断能否使用
                 // （把 NV12 字节当 YUY2 送进编码器会编出废帧）。
                 s.rawFmt = (wantFmt == VCAM_FMT_MJPEG) ? VCAM_FMT_MJPEG
@@ -899,6 +1193,15 @@ void SourceThread(Source* ps)
     const auto period = std::chrono::microseconds(
         (long long)(1000000 / fps) * pushPct / 100);
     auto next = std::chrono::steady_clock::now();
+    // 帧周期微秒数（与 period 一致）：供"音频为主时钟"时的播放头节拍用（见循环内）。
+    const long long periodUs = (long long)(1000000 / fps) * pushPct / 100;
+    // 已产出的内容帧数（内容时间 = prodIdx * periodUs）。音频为主时钟时视频
+    // 必须追播放头时间轴而不是墙钟，否则音频链路的每次卡顿都会变成永久性的
+    // "声音迟后"（详见循环内产帧节拍块）。
+    long long prodIdx = 0;
+    // 追赶期间丢弃过帧（见产帧节拍块）：恢复推送必须从关键帧开始 —— 被丢弃的
+    // 帧是后续 P 帧的参考帧，直接推 P 帧主机解不出（花屏）。
+    bool audioSkip = false;
 
     const DWORD idrHoldMs = (s.d.IdrHoldMs < 0) ? (DWORD)kDefaultIdrHoldMs
                                                 : (DWORD)s.d.IdrHoldMs;
@@ -973,11 +1276,28 @@ void SourceThread(Source* ps)
                     std::lock_guard<std::mutex> lk(s.mx);
                     CloseSources(s);
                 }
+                CloseAudio(s);                 // 停播：一并关音频管
                 VCamLogLine("[VCamSrc] port=%u 外部应用停止播放，已停止推流", s.port);
             }
+            s.playTickMs = 0;                  // 关流期间播放头不推进
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             next = std::chrono::steady_clock::now();
             continue;
+        }
+
+        // ---- 统一播放头 ----
+        // 【以音频为准】：麦克风在流（300ms 内有取数）时，播放头由音频消费推进
+        // （见 VCamCameraAudioRead），这里不推；否则墙钟兜底（纯视频照常播）。
+        // audioClock 供下面的"产帧节拍"块使用。
+        bool audioClock = false;
+        {
+            const ULONGLONG nowMs = GetTickCount64();
+            audioClock =
+                s.lastAudioReadMs.load() != 0 &&
+                nowMs - s.lastAudioReadMs.load() < 300;
+            if (!audioClock && s.playTickMs != 0 && nowMs > s.playTickMs)
+                s.playUs.fetch_add((long long)(nowMs - s.playTickMs) * 1000);
+            s.playTickMs = nowMs;
         }
 
         // ---- 主机当前选定的格式（双格式按 COMMIT；单格式固定）----
@@ -989,10 +1309,19 @@ void SourceThread(Source* ps)
         if (!s.playing.load()) {
             // 开帧源 + 编码器（与"运行期播放列表从空变成有文件"走同一套）。
             // 只开【主机当前选定】的那一条 —— 双格式不再两条腿都开。
+            // 接入窗口开始：等首帧 + IDR hold 期间音频送静音（见 audioHold 注释）。
+            s.audioHold = true;
             if (hasVideo)
                 OpenSources(s, fps, wantFmt);
             s.openFmt = wantFmt;
             s.hasVideoOpen = hasVideo;
+            if (hasVideo)
+                OpenAudio(s);            // 音视频同源：同步打开音频管
+
+            // 播放头归零（与视频源一起从头开始）；音频位置也随之对齐。
+            s.playUs.store(0);
+            prodIdx = 0;               // 内容时间轴同步归零（见产帧节拍块）
+            s.playTickMs = GetTickCount64();
 
             s.firstFrame = true;     // 首帧必须 IDR
             s.dropUntilKey = 0;
@@ -1071,6 +1400,8 @@ void SourceThread(Source* ps)
                     else             next = nowT;
                 }
             }
+            // 接入窗口结束：音频开始送真实内容（内容 0 = 视频当前帧，同一起点）
+            s.audioHold = false;
         }
 
         // ---- 播放列表运行期变化：从"彩条"变成"有文件"（或反过来）----
@@ -1082,9 +1413,14 @@ void SourceThread(Source* ps)
                 std::lock_guard<std::mutex> lk(s.mx);
                 CloseSources(s);           // 与热替换播放列表互斥
             }
+            CloseAudio(s);                 // 源变了：音频管一并重开
             s.hasVideoOpen = hasVideo;
             if (hasVideo) {
                 OpenSources(s, fps, wantFmt);
+                OpenAudio(s);
+                s.playUs.store(0);         // 换了源：播放头归零，音频随之对齐
+                prodIdx = 0;               // 内容时间轴同步归零（见产帧节拍块）
+                s.playTickMs = GetTickCount64();
                 s.openFmt = wantFmt;
                 s.firstFrame = true;              // 换了源：首帧必须 IDR
                 s.dropUntilKey = 0;
@@ -1139,9 +1475,44 @@ void SourceThread(Source* ps)
                         s.port, StreamFmtName(wantFmt));
         }
 
+        // ---- 产帧节拍：音频为主时钟时跟着播放头走 ----
+        // 播放头 playUs 只由音频消费推进（1ms 节拍），且【没有追赶机制】——音频
+        // 链路任何一次卡顿（与视频解码抢锁、文件 IO 抖动）都会让它落后墙钟。
+        // 视频若继续按墙钟的 next 节拍自顾自产帧，内容就会跑到播放头前面，且每
+        // 卡一次落后一点、永不回退 —— 听感即"声音越来越迟后"（实测 bug）。
+        // 规则：内容时间 prodIdx*period 追 playUs；追平就等音频推进，落后就立即
+        // 补产（追赶受播放头约束，不会超过音频实际推进量，不会跳内容）。
+        if (audioClock && hasVideo) {
+            const long long headUs    = s.playUs.load();
+            const long long contentUs = prodIdx * periodUs;
+            if (contentUs >= headUs) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;              // 视频已追平播放头：等音频推进
+            }
+            if (headUs - contentUs > (long long)periodUs) {
+                // 落后超过一个帧周期（开流 IDR hold 窗口结束 / 偶发长卡顿后）：
+                // 【丢弃内容】尽快追平，绝不突发连推 —— 一个帧周期内塞进多帧
+                // 会超出驱动的等时缓冲节奏，主机收到断帧/半帧 → 花屏（实测 bug）。
+                // 丢弃只解码 + 编码、不推送，内容时间照常前进；追到一帧以内后
+                // 恢复"每个帧周期最多推一帧"的正常节拍。
+                if (TakeFrame(s, wantFmt, fmtChanged)) {
+                    ++prodIdx;         // 内容时间前进一帧，但不推送
+                    audioSkip = true;  // 丢过帧：恢复推送时强制 IDR
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                continue;
+            }
+        }
+
         // 取帧：配了视频文件就只认文件，取不到本轮不推（主机保持黑屏）；
         // 未配文件才用彩条 —— 彩条是显式配置的源，不是任何情况的兜底。
-        bool got = TakeFrame(s, wantFmt, fmtChanged);
+        // 丢弃过帧后必须从关键帧重新推（见 audioSkip 注释）。转码源编码器立即
+        // 出 IDR；直通源等源里下一个 IDR（got=false 走 miss 路径等待，画面冻结
+        // 而不是花屏）。
+        bool got = TakeFrame(s, wantFmt, fmtChanged || audioSkip);
+        if (got)
+            audioSkip = false;
         if (!got && !hasVideo)
             got = TakeColorbar(s, wantFmt);
         if (!got) {
@@ -1159,7 +1530,10 @@ void SourceThread(Source* ps)
         }
 
         PushFrame(s, s.au.data(), s.au.size(), wantFmt);
+        ++prodIdx;                     // 内容时间轴前进一帧（见产帧节拍块）
 
+        if (audioClock && hasVideo)
+            continue;   // 音频为主：节拍由"产帧节拍块"按播放头控制，不走墙钟
         next += period;
         const auto now = std::chrono::steady_clock::now();
         if (now < next) std::this_thread::sleep_until(next);
@@ -1300,6 +1674,43 @@ extern "C" LONG VCamCameraSourcePlaying(ULONG port)
     Source* s = FindSrc(port);
     if (s == nullptr) return -1;
     return s->playing.load() ? 1 : 0;
+}
+
+// 供虚拟麦克风取音频 PCM（与视频共用播放头）。见 vcam_source.h 说明。
+extern "C" LONG VCamCameraAudioRead(ULONG port, unsigned char* dst, int bytes)
+{
+    Source* s = FindSrc(port);
+    if (s == nullptr || dst == nullptr || bytes <= 0)
+        return 0;
+
+    // 音频来自【与视频同一个解码】的当前帧源 —— 一次打开、一个 av_read_frame 循环，
+    // 视频给摄像头、音频给麦克风，内容位置天然一致（不再需要任何对齐/丢样本补丁）。
+    frame_source_t* fs = s->srcRaw ? s->srcRaw
+                        : (s->srcH264 ? s->srcH264 : s->srcH265);
+    if (fs == nullptr)
+        return 0;                       // 没有视频源（彩条 / 未启用音频）
+
+    const int rate = s->d.AudioRate > 0 ? s->d.AudioRate : 48000;
+    const int ch   = s->d.AudioChannels > 0 ? s->d.AudioChannels : 2;
+    const int bps  = rate * ch * 2;     // 每秒字节数
+
+    // 开流接入窗口（等首帧 / IDR hold）：送【静音】且播放头不动 —— 内容从 0
+    // 与视频同一起点开始（见 Source::audioHold 注释）。lastAudioReadMs 照常
+    // 更新：麦克风确实在流，audioClock 判断不能中断。
+    s->lastAudioReadMs.store((unsigned long long)GetTickCount64());
+    if (s->audioHold.load()) {
+        memset(dst, 0, (size_t)bytes);
+        return bytes;
+    }
+
+    // 【以音频为准 + 只认真实内容】：播放头只按【真实取到的字节】推进。欠载时
+    // frame_source_read_audio 返回不足（不补静音），播放头停在真实位置 —— 视频
+    // 停格等待，绝不 drift。旧实现"欠载补静音但时钟照走"会让音频内容相对播放头
+    // 永久落后（转码负载下实测漂移十几秒）。
+    const size_t got = frame_source_read_audio(fs, dst, bytes);
+    s->playUs.fetch_add((long long)got * 1000000LL / (long long)bps);
+
+    return (LONG)got;
 }
 
 extern "C" LONG VCamCameraSetSourcePlaylist(ULONG port, const wchar_t* const* paths, int count)

@@ -108,7 +108,7 @@
     </ClCompile>
     <Link>
       <!-- camera-D.lib = CameraDll 的导入库（源码仍在 Camera\，DLL 只是打包层） -->
-      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-D.lib;usbip-D.lib;vcam_log-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-D.lib;audio-D.lib;usbip-D.lib;vcam_log-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(FFmpegRoot)\lib;..\..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -147,7 +147,7 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-R.lib;usbip-R.lib;vcam_log-R.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-R.lib;audio-R.lib;usbip-R.lib;vcam_log-R.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(FFmpegRoot)\lib;..\..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>

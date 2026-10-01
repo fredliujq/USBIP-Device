@@ -26,6 +26,18 @@ public:
     // Open a video file. Returns false if it can't be opened/decoded.
     bool open(const std::string& path);
 
+    // ---- 音频（可选，2026-10-01）----
+    // 让同一个 VideoDecoder 在【同一个容器、同一个 av_read_frame 循环】里顺带把
+    // 音频流也解出来（S16 交错，重采样到 rate/channels）—— 这就是"一次打开、一个
+    // 解码"：视频给摄像头、音频给麦克风，二者天然同源同步。
+    // 【必须在 open() 之前调用】。rate/channels <= 0 表示用默认（48000 / 2）。
+    void enableAudio(int rate, int channels);
+    // 文件是否含音频流（open() 之后有效）。
+    bool hasAudio() const;
+    // 取音频 PCM（S16 交错）。返回写入字节数；不足补静音，0 = 无音频。
+    // 音频数据是在视频读取循环里顺带产出的（音频包与视频包交织）。
+    size_t readAudio(uint8_t* dst, size_t bytes);
+
     void close();
     bool isOpen() const { return m_pimpl != nullptr; }
 
@@ -92,6 +104,10 @@ public:
 private:
     struct Impl;
     Impl* m_pimpl = nullptr;
+
+    // 音频请求（enableAudio 在 open() 之前设置，open() 时传给 Impl）
+    int m_audioRate = 0;    // 0 = 未启用
+    int m_audioCh   = 0;
 
     // readFrame / readFrameNV12 的共用实现（见 VideoDecoder.cpp）
     size_t readFrameTo(uint8_t* out, size_t cap, bool nv12);

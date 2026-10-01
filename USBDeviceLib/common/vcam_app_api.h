@@ -93,7 +93,25 @@ typedef struct _VCAM_APP_DEVICE_CONFIG {
     UCHAR  DeviceDesc[VCAM_APP_DEVDESC_LEN];
     UCHAR  ConfigDesc[VCAM_APP_CFG_MAX];
     VCAM_APP_STRING_ENTRY Strings[VCAM_APP_STRING_MAX];
+    /* ---- 设备 GUID（协议 ≥ 2026-10-01，驱动 b97aa71 之后）----
+     * 上层为每台【逻辑设备】固定一个 GUID（生成一次、长期不变），驱动拿它当设备
+     * 实例 ID：重插 / 换端口 / 换 hub / 改配置都被 Windows 认作同一台设备，
+     * 实例键复用、设置保留、不再产生幽灵节点。
+     *   - 全零 GUID = "未提供"，驱动退回"时间戳随机实例 ID"的旧行为；
+     *   - 【必须是结构体的最后一个成员】—— 驱动按 FIELD_OFFSET 判定旧/新协议
+     *     （看 InLen 是否覆盖到本字段），位置错了会静默退回旧行为；
+     *   - 加入后结构体大小 4184 -> 4200（VcamAttach 的 InLen 随 sizeof 自动变）。
+     * 详情见 docs/GUID-上层接入指南.md。 */
+    GUID   DeviceGuid;
 } VCAM_APP_DEVICE_CONFIG, *PVCAM_APP_DEVICE_CONFIG;
+
+/* 布局自检：DeviceGuid 必须在末尾且结构体大小恰为 4200。大小/偏移一旦漂移，
+ * 驱动会按错位解析并可能返回 STATUS_INVALID_PARAMETER。 */
+#if defined(__cplusplus)
+static_assert(sizeof(VCAM_APP_DEVICE_CONFIG) == 4200, "VCAM_APP_DEVICE_CONFIG layout drift");
+#elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert(sizeof(VCAM_APP_DEVICE_CONFIG) == 4200, "VCAM_APP_DEVICE_CONFIG layout drift");
+#endif
 
 /* ATTACH 输出（写在输入缓冲区头） */
 typedef struct _VCAM_APP_ATTACH_RESULT {

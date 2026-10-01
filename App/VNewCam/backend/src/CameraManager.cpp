@@ -89,6 +89,13 @@ CamConfig ToLocalConfig(const Cam& c, const CodecCfg& codec,
     cfg.isoMode    = isoMode;                   // 等时传输模式（全局项，见上）
     ApplyCodecToCamConfig(cfg, codec);          // 全局参数
     ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖这三项
+    // 虚拟麦克风（UAC）+ 设备 GUID（只有本地 vcambus 路径会挂 CC20 / 用 GUID）
+    cfg.audioEnabled  = c.audioEnabled;
+    cfg.audioRate     = c.audioRate;
+    cfg.audioChannels = c.audioChannels;
+    cfg.audioVolume   = c.audioVolume;
+    cfg.videoGuid     = c.videoGuid;
+    cfg.audioGuid     = c.audioGuid;
     return cfg;
 }
 
@@ -231,6 +238,12 @@ void CameraManager::LoadFromConfig(const std::vector<CameraCfg>& cfgs)
         cam.usbVersion = c.usbVersion;
         cam.driver     = c.driver.empty() ? "auto" : c.driver;
         cam.codec      = c.codec;
+        cam.audioEnabled  = c.audioEnabled;
+        cam.audioRate     = c.audioRate > 0 ? c.audioRate : 48000;
+        cam.audioChannels = c.audioChannels > 0 ? c.audioChannels : 1;
+        cam.audioVolume   = (c.audioVolume >= 0 && c.audioVolume <= 100) ? c.audioVolume : 100;
+        cam.videoGuid     = c.videoGuid;
+        cam.audioGuid     = c.audioGuid;
         cam.status = "idle";
         if (cam.id >= m_nextId)
             m_nextId = cam.id + 1;
@@ -259,6 +272,12 @@ void CameraManager::FillConfig(std::vector<CameraCfg>& out) const
         cfg.usbVersion = c.usbVersion;
         cfg.driver     = c.driver;
         cfg.codec      = c.codec;
+        cfg.audioEnabled  = c.audioEnabled;
+        cfg.audioRate     = c.audioRate;
+        cfg.audioChannels = c.audioChannels;
+        cfg.audioVolume   = c.audioVolume;
+        cfg.videoGuid     = c.videoGuid;
+        cfg.audioGuid     = c.audioGuid;
         out.push_back(std::move(cfg));
     }
 }
@@ -281,6 +300,12 @@ int CameraManager::Add(const CameraCfg& cfg)
     cam.usbVersion = cfg.usbVersion;
     cam.driver     = cfg.driver.empty() ? "auto" : cfg.driver;
     cam.codec      = cfg.codec;
+    cam.audioEnabled  = cfg.audioEnabled;
+    cam.audioRate     = cfg.audioRate > 0 ? cfg.audioRate : 48000;
+    cam.audioChannels = cfg.audioChannels > 0 ? cfg.audioChannels : 1;
+    cam.audioVolume   = (cfg.audioVolume >= 0 && cfg.audioVolume <= 100) ? cfg.audioVolume : 100;
+    cam.videoGuid     = cfg.videoGuid;
+    cam.audioGuid     = cfg.audioGuid;
     cam.status = "idle";
     m_cams.push_back(std::move(cam));
     LogLine("[Cam] added cam id=%d type=%s name=%s %dx%d@%d", cam.id, cam.type.c_str(),
@@ -351,6 +376,18 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
     cam->usbVersion = cfg.usbVersion;
     cam->driver   = cfg.driver.empty() ? "auto" : cfg.driver;
     cam->codec    = cfg.codec;
+    // 虚拟麦克风（UAC）
+    cam->audioEnabled  = cfg.audioEnabled;
+    cam->audioRate     = cfg.audioRate > 0 ? cfg.audioRate : 48000;
+    cam->audioChannels = cfg.audioChannels > 0 ? cfg.audioChannels : 1;
+    // 音量：上层没传（<=0）就保留原值 —— 编辑对话框不调音量，不能把滑块值冲回 100。
+    if (cfg.audioVolume > 0)
+        cam->audioVolume = cfg.audioVolume;
+    // 设备 GUID：【改配置不变】—— 上层没传（空串）就保留原值，后端绝不在这里重生成。
+    if (!cfg.videoGuid.empty())
+        cam->videoGuid = cfg.videoGuid;
+    if (!cfg.audioGuid.empty())
+        cam->audioGuid = cfg.audioGuid;
     cam->status   = "idle";
 
     LogLine("[Cam] updated cam id=%d type=%s name=%s %dx%d@%d", id, cam->type.c_str(),
@@ -381,6 +418,33 @@ bool CameraManager::SetVideoPlaylist(int id, const std::vector<std::string>& pat
         dev->setVideoPlaylist(paths);
 
     LogLine("[Cam] 播放列表已更新 id=%d，共 %zu 个文件", id, paths.size());
+    return true;
+}
+
+bool CameraManager::SetMicVolume(int id, int volume)
+{
+    if (volume < 0)   volume = 0;
+    if (volume > 100) volume = 100;
+
+    std::shared_ptr<ICamTransport> dev;
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        Cam* cam = FindLocked(id);
+        if (!cam)
+            return false;
+
+        cam->audioVolume = volume;
+
+        // 已挂载且启用了麦克风时热调音量：库内增益立即生效，不打断推流。
+        auto it = m_devices.find(id);
+        if (it != m_devices.end())
+            dev = it->second;              // 引用计数保证锁外有效
+    }
+
+    if (dev)
+        dev->setMicVolume(volume);         // 锁外调用（与挂载/卸载抢锁同理）
+
+    LogLine("[Cam] 麦克风音量已更新 id=%d volume=%d%%", id, volume);
     return true;
 }
 
@@ -432,6 +496,13 @@ json CameraManager::ListJson() const
             {"vid", r.cam.vid}, {"pid", r.cam.pid},
             {"uvcVersion", r.cam.uvcVersion}, {"usbVersion", r.cam.usbVersion},
             {"driver", r.cam.driver},
+            // 虚拟麦克风（UAC）+ 设备 GUID（UI 用它显示麦克风子行、编辑时原样回传）
+            {"audioEnabled", r.cam.audioEnabled},
+            {"audioRate", r.cam.audioRate},
+            {"audioChannels", r.cam.audioChannels},
+            {"audioVolume", r.cam.audioVolume},
+            {"videoGuid", r.cam.videoGuid},
+            {"audioGuid", r.cam.audioGuid},
             {"status", st},
             {"clientConnected", clientConnected},
             // 本摄像头独立的编码参数（-1 = 跟随全局）；编辑对话框用它预填

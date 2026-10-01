@@ -40,6 +40,15 @@ struct Cam {
     std::string driver;      // 本地挂载用驱动："auto" / "vcambus"（空 = auto）
     std::string status;      // idle / attached / streaming / error
     CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
+
+    // 虚拟麦克风（UAC，可选）：启用时本地挂载会额外挂一台 CC20 音频设备。
+    bool        audioEnabled  = false;
+    int         audioRate     = 48000;
+    int         audioChannels = 1;
+    int         audioVolume   = 100;   // 0..100（100 = 原始；列表滑块可运行期热调）
+    // 设备 GUID（每台设备一个，驱动当实例 ID；空 = 未提供）。见 Config.h 说明。
+    std::string videoGuid;
+    std::string audioGuid;
 };
 
 class CameraManager {
@@ -64,6 +73,11 @@ public:
     // 也允许】—— 推流库支持运行期热替换列表，从下一个文件边界生效，不用卸载重挂。
     // id 不存在返回 false。
     bool SetVideoPlaylist(int id, const std::vector<std::string>& paths);
+
+    // 改麦克风音量（0..100，越界自动收敛）。与 SetVideoPlaylist 同语义：已挂载
+    // 时也允许 —— 库内增益立即生效，不卸载重挂；未挂载只更新配置（下次挂载生效）。
+    // id 不存在返回 false。
+    bool SetMicVolume(int id, int volume);
 
     nlohmann::json ListJson() const;
     // 注：原先有个 `const Cam* Find(int id)`，它在释放锁之后返回容器元素的地址，

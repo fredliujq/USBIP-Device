@@ -174,6 +174,12 @@ typedef struct _VCAM_CAMERA_DESC {
      * 主机侧不会按帧基格式解析 —— 这类组合需要上层自己规避（例如 Win7 上
      * 只允许 1.1 + 未压缩/MJPEG）。 */
     int                  UvcVersion;
+    /* ---- 设备 GUID（协议 ≥ 2026-10-01）----
+     * 上层为每台摄像头【固定】一个 GUID，驱动拿它当设备实例 ID：重插 / 换端口 /
+     * 改配置都被 Windows 认作同一台设备（实例键复用、不再产生幽灵节点）。
+     *   HasDeviceGuid = 0（或 GUID 全零）= 未提供，驱动退回"随机实例 ID"的旧行为。 */
+    int                  HasDeviceGuid;
+    GUID                 DeviceGuid;
 } VCAM_CAMERA_DESC, *PVCAM_CAMERA_DESC;
 
 /* 增加摄像头（ATTACH + 可选启动彩条推帧线程）。

@@ -56,6 +56,15 @@ typedef struct _MicSlot {
     int              isoMode;
     int              toneHz;
     int              tonePercent;
+    volatile LONG    volume;       /* 0..100，100 = 原始音量（VCamMicSetVolume） */
+    /* PUSH 精确平均速率：44100 等 1ms 字节数不整除（44100*2*2/1000=176.4），
+     * 固定送整数部分（176）会少送 0.23% —— 音频变调、播放头落后墙钟，
+     * 以音频为时钟的视频帧率跟着少 0.2（实测 bug）。改为按"累计节拍 ×
+     * 每秒字节 / 1000"算应送总量，差值即本拍字节数（176/177 交替），平均精确。
+     * streaming 0->1 边沿重置计数：关流期间不送数据，不重置会把欠账一口气补上。 */
+    ULONGLONG        pushTicks;
+    ULONGLONG        pushBytes;
+    int              pushWasStreaming;
     volatile LONG    streaming;
     volatile LONG    quit;
     double           phase;
@@ -66,6 +75,8 @@ typedef struct _MicSlot {
     VCAM_MIC_STATE_CB cb;
     void            *cbCtx;
     MicSource       *src;        /* 文件音源；NULL = 用库内合成音 */
+    VCAM_MIC_PCM_FN  pcmFn;      /* 外部 PCM 提供者（音视频同步用）；NULL = 用库内音源 */
+    void            *pcmCtx;
     UAC_STATE        uac;
 } MicSlot;
 
@@ -116,12 +127,46 @@ static void FillString(VCAM_APP_STRING_ENTRY *e, UCHAR index, const WCHAR *text)
     memcpy(e->Data + 2, text, len - 2);
 }
 
+/* ---- 音量增益：对已生成的 S16 PCM 逐样本缩放（vol=100 原样返回） ---- */
+static void ApplyMicVolume(SHORT *samples, ULONG count, LONG vol)
+{
+    LONG i;
+    if (vol >= 100) return;
+    if (vol <= 0) {
+        memset(samples, 0, (size_t)count * 2);
+        return;
+    }
+    for (i = 0; i < (LONG)count; i++) {
+        LONG v = ((LONG)samples[i] * vol) / 100;
+        if (v > 32767)  v = 32767;
+        if (v < -32768) v = -32768;
+        samples[i] = (SHORT)v;
+    }
+}
+
 /* ---- 生成一包 PCM（16bit，小端，各声道同相） ---- */
 static ULONG MicGenPcm(MicSlot *s, UCHAR *dst, ULONG bytes)
 {
     const ULONG frameBytes = s->ch * (s->bits / 8UL);
     ULONG frames = bytes / frameBytes;
     ULONG i, c;
+    /* 音量只在这一处读：推流线程独占读，VCamMicSetVolume 在锁内写 LONG，
+     * Windows 上 4 字节对齐读写是原子的，取到旧值/新值都无害。 */
+    const LONG vol = s->volume;
+
+    /* 外部 PCM 提供者最优先（音源由摄像头引擎统一解码，与视频同一时间轴）。
+     * 返回 0 = 当前没数据 → 回落文件音源 / 合成音。 */
+    if (s->pcmFn != NULL) {
+        int n = s->pcmFn(s->pcmCtx, dst, (int)bytes);
+        if (n > 0) {
+            /* 欠载：上层只按真实字节数推进播放头（内容停顿、画面停格等待），
+             * 但 ISO 包必须满载 —— 差额补零（静音），下一拍内容自然接上。 */
+            if (n < (int)bytes)
+                memset(dst + n, 0, bytes - (size_t)n);
+            ApplyMicVolume((SHORT *)dst, bytes / 2, vol);
+            return bytes;
+        }
+    }
 
     /* 文件音源优先：内容已按本设备的采样率/声道重采样好。
      * 源不可用（打不开/解码失败）时回落到下面的合成音。 */
@@ -130,11 +175,14 @@ static ULONG MicGenPcm(MicSlot *s, UCHAR *dst, ULONG bytes)
         MicSrcLock();
         if (s->src != NULL) ok = MicSourceRead(s->src, dst, (int)bytes);
         MicSrcUnlock();
-        if (ok) return bytes;
+        if (ok) {
+            ApplyMicVolume((SHORT *)dst, bytes / 2, vol);
+            return bytes;
+        }
     }
     double amp = 0.0;
     if (s->toneHz > 0 && s->tonePercent > 0)
-        amp = ((double)s->tonePercent / 100.0) * 32767.0 * 0.5;
+        amp = ((double)s->tonePercent / 100.0) * ((double)vol / 100.0) * 32767.0 * 0.5;
 
     for (i = 0; i < frames; i++) {
         SHORT v = 0;
@@ -197,8 +245,6 @@ static DWORD WINAPI MicPushThread(LPVOID param)
     HANDLE   hTimer = CreateWaitableTimerW(NULL, FALSE, NULL);
     LARGE_INTEGER due;
     LONG err = 0;
-    DWORD pushed = 0;
-    DWORD t0 = GetTickCount();
 
     /* 诊断：问驱动"单个等时包最大多少字节"——它决定了本设备能跑多高的码率 */
     {
@@ -225,22 +271,42 @@ static DWORD WINAPI MicPushThread(LPVOID param)
 
     while (InterlockedCompareExchange(&s->quit, 0, 0) == 0) {
         if (!InterlockedCompareExchange(&s->streaming, 0, 0)) {
+            s->pushWasStreaming = 0;                 /* 边沿：下次开流重置计数 */
             Sleep(20);                               /* 主机没开流：不推 */
             continue;
         }
         if (pcm == NULL) break;
-        MicGenPcm(s, pcm, s->bytesPerMs);
-        err = MicPushIso(s, pcm, s->bytesPerMs);
-        if (err != 0) {
-            VCamLogLine("[VCamMic] port=%lu PushIso 失败 err=%ld", s->port, (long)err);
-            Sleep(5);
-        } else {
-            pushed++;
-            if ((pushed % 1000) == 0) {              /* 每 1000 包（约 1 秒）一条统计 */
-                DWORD dt = GetTickCount() - t0;
-                VCamLogLine("[VCamMic] port=%lu 已推 %lu 包（%lu B/ms），用时 %lu ms",
-                            s->port, pushed, s->bytesPerMs, dt);
-                t0 = GetTickCount();
+        /* 精确平均速率（见 MicSlot 注释）：本拍字节数 = 应送总量 - 已送总量 */
+        if (!s->pushWasStreaming) {
+            s->pushTicks = 0;
+            s->pushBytes = 0;
+            s->pushWasStreaming = 1;
+        }
+        ++s->pushTicks;
+        {
+            const ULONGLONG bps    = (ULONGLONG)s->rate * s->ch * (s->bits / 8UL);
+            const ULONGLONG target = s->pushTicks * bps / 1000ULL;
+            ULONG send = (ULONG)(target - s->pushBytes);
+            {
+                /* 【必须对齐到样本帧】frameBytes = ch*2。上一步的精确平均会让
+                 * send 在 176/177 间交替 —— 177 是奇数，解码器字节流被消费到
+                 * 样本中间，之后所有样本错位一个字节 = 全程噪音（实测 bug）。
+                 * 向下取整到帧边界，余数留在差额里由后续节拍自然补齐。 */
+                const ULONG frameBytes = s->ch * (s->bits / 8UL);
+                if (frameBytes > 0)
+                    send -= send % frameBytes;
+            }
+            if (send == 0)                send = s->bytesPerMs;      /* 理论不可达，兜底 */
+            if (send > s->bytesPerMs * 2) send = s->bytesPerMs * 2;  /* 欠账上限 */
+            if (send > 4096)              send = 4096;               /* pcm 缓冲上限 */
+            MicGenPcm(s, pcm, send);
+            err = MicPushIso(s, pcm, send);
+            /* 失败也计入已送：这一拍的内容就是丢了，播放头照常推进（与旧行为
+             * 一致），不要下拍猛补 —— 补会破坏 1ms 节奏产生更多空包。 */
+            s->pushBytes += send;
+            if (err != 0) {
+                VCamLogLine("[VCamMic] port=%lu PushIso 失败 err=%ld", s->port, (long)err);
+                Sleep(5);
             }
         }
         if (hTimer != NULL) WaitForSingleObject(hTimer, INFINITE);
@@ -419,6 +485,7 @@ LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
     s->isoMode     = d.IsoMode;
     s->toneHz      = d.ToneHz;
     s->tonePercent = d.TonePercent;
+    s->volume      = 100;
     s->bytesPerMs  = d.SampleRate * d.Channels * (d.Bits / 8UL) / 1000UL;
     if (s->bytesPerMs == 0) s->bytesPerMs = 1;
     s->cb          = d.StateCallback;
@@ -459,6 +526,11 @@ LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
     FillString(&ac.Strings[1], 1, L"VCamProject");
     FillString(&ac.Strings[2], 2, name);
     FillString(&ac.Strings[3], 3, L"0001");
+
+    /* 设备 GUID：整块 memcpy 已把 d 的 GUID 带过来；HasDeviceGuid=1 才提交给驱动。
+     * 每台麦克风固定一个，重插 / 改配置都认作同一台设备。 */
+    if (d.HasDeviceGuid)
+        ac.DeviceGuid = d.DeviceGuid;
 
     /* 注意：VCamLogLine 是 char* 的 printf 风格，宽字符串要用 %ls；
      * 这里用窄字符串（USB2.0/USB3.0 是 ASCII），避免 %s 配 wchar_t 打出一个 "U"。 */
@@ -544,6 +616,17 @@ LONG VCamMicSetTone(ULONG port, int hz, int percent)
     return 0;
 }
 
+LONG VCamMicSetVolume(ULONG port, int percent)
+{
+    MicSlot *s;
+    MicLock();
+    s = MicFind(port);
+    if (s == NULL) { MicUnlock(); return (LONG)0xC000000D; }
+    s->volume = (percent < 0) ? 0 : ((percent > 100) ? 100 : percent);
+    MicUnlock();
+    return 0;
+}
+
 LONG VCamMicSetFile(ULONG port, const wchar_t *path)
 {
     MicSlot   *s;
@@ -569,6 +652,19 @@ LONG VCamMicSetFile(ULONG port, const wchar_t *path)
     }
     MicUnlock();
     return rc;
+}
+
+/* 设置/清除外部 PCM 提供者（音视频同步：音源改由摄像头引擎统一解码）。 */
+LONG VCamMicSetPcmProvider(ULONG port, VCAM_MIC_PCM_FN fn, void *ctx)
+{
+    MicSlot *s;
+    MicLock();
+    s = MicFind(port);
+    if (s == NULL) { MicUnlock(); return (LONG)0xC000000D; }
+    s->pcmFn  = fn;
+    s->pcmCtx = ctx;
+    MicUnlock();
+    return 0;
 }
 
 ULONG VCamMicBytesPerMs(ULONG port)

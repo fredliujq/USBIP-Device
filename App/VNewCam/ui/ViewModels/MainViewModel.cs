@@ -698,6 +698,17 @@ namespace VNewCam.ViewModels
                     existing.Driver     = (string?)o["driver"] ?? existing.Driver;
                     existing.VideoPaths = ParseVideoPaths(o);
                     ApplyCamCodec(existing, o);
+                    // 虚拟麦克风（UAC）：是否启用 + 采样率 / 声道
+                    existing.AudioEnabled  = (bool)(o["audioEnabled"] ?? false);
+                    existing.AudioRate     = (int)(o["audioRate"] ?? 48000);
+                    existing.AudioChannels = (int)(o["audioChannels"] ?? 1);
+                    // 音量【不回填】：音量只在列表项创建时从后端取一次初值，之后归
+                    // UI 所有 —— 若轮询回填，滑块绑定值一变就触发 ValueChanged，
+                    // 又把回填值（用户拖动前的旧值）原样发回去，日志永远 100%。
+                    // 持久化由后端负责，重启后新列表项自然取到保存值。
+                    // 设备 GUID：后端没回传时保留列表项已有的（编辑后不丢）
+                    existing.VideoGuid = (string?)o["videoGuid"] ?? existing.VideoGuid;
+                    existing.AudioGuid = (string?)o["audioGuid"] ?? existing.AudioGuid;
                     existing.Status = (string?)o["status"] ?? "idle";
                     // 网络模式客户端 attach/detach 状态（本地模式默认 true 无影响）
                     existing.ClientConnected = (bool)(o["clientConnected"] ?? true);
@@ -719,6 +730,12 @@ namespace VNewCam.ViewModels
                     UvcVersion = (string?)o["uvcVersion"] ?? "",
                     Driver = (string?)o["driver"] ?? "auto",
                     VideoPaths = ParseVideoPaths(o),
+                    AudioEnabled = (bool)(o["audioEnabled"] ?? false),
+                    AudioRate = (int)(o["audioRate"] ?? 48000),
+                    AudioChannels = (int)(o["audioChannels"] ?? 1),
+                    AudioVolume = (int)(o["audioVolume"] ?? 100),
+                    VideoGuid = (string?)o["videoGuid"] ?? "",
+                    AudioGuid = (string?)o["audioGuid"] ?? "",
                     Status = (string?)o["status"] ?? "idle",
                     ClientConnected = (bool)(o["clientConnected"] ?? true),
                 });
@@ -746,14 +763,14 @@ namespace VNewCam.ViewModels
                 {
                     var s = (string?)v;
                     if (!string.IsNullOrEmpty(s))
-                        list.Add(s);
+                        list.Add(s!);        // IsNullOrEmpty 不做非空收窄，这里已确保非空
                 }
             }
             if (list.Count == 0)
             {
                 var one = (string?)o["videoPath"];
                 if (!string.IsNullOrEmpty(one))
-                    list.Add(one);
+                    list.Add(one!);          // 同上
             }
             return list;
         }
@@ -776,7 +793,10 @@ namespace VNewCam.ViewModels
                                               string usbVersion, string uvcVersion,
                                               string driver = "auto",
                                               int mjpegQuality = -1, int h264Crf = -1,
-                                              int h264BrKbps = -1)
+                                              int h264BrKbps = -1,
+                                              bool audioEnabled = false, int audioRate = 48000,
+                                              int audioChannels = 1, int audioVolume = 100,
+                                              string videoGuid = "", string audioGuid = "")
         {
             // 连接断开时先自动重连（含清理残留后端进程再重启），避免"后台不可用"
             if (!_ipc.IsConnected && !await EnsureBackendAsync())
@@ -794,6 +814,17 @@ namespace VNewCam.ViewModels
                 ["uvcVersion"] = uvcVersion,
                 ["driver"] = driver,
                 ["codec"] = CamCodecJson(mjpegQuality, h264Crf, h264BrKbps),
+                // 虚拟麦克风（UAC，可选）：文件含音轨且用户勾选"是否添加声音"时才为 true。
+                // 后端据此在挂载时额外挂一台 CC20 音频设备。
+                ["audioEnabled"] = audioEnabled,
+                ["audioRate"] = audioRate,
+                ["audioChannels"] = audioChannels,
+                ["audioVolume"] = audioVolume,
+                // 设备 GUID（添加配置时生成、长期固定）：视频设备（CC10）一个；启用
+                // 麦克风时音频设备（CC20）再一个，两者不共用。后端持久化后，ATTACH 时
+                // 把它当实例 ID 下发给驱动 —— 重插/改配置都被认作同一台设备。
+                ["videoGuid"] = videoGuid,
+                ["audioGuid"] = audioGuid,
             };
             var resp = await _ipc.SendAsync("addCamera", prms);
             return resp?["result"]?["id"]?.GetValue<int>() ?? -1;
@@ -812,7 +843,13 @@ namespace VNewCam.ViewModels
                                                                     string driver,
                                                                     int mjpegQuality = -1,
                                                                     int h264Crf = -1,
-                                                                    int h264BrKbps = -1)
+                                                                    int h264BrKbps = -1,
+                                                                    bool audioEnabled = false,
+                                                                    int audioRate = 48000,
+                                                                    int audioChannels = 1,
+                                                                    int audioVolume = 100,
+                                                                    string videoGuid = "",
+                                                                    string audioGuid = "")
         {
             // 连接断开时先自动重连（含清理残留后端进程再重启）
             if (!_ipc.IsConnected && !await EnsureBackendAsync())
@@ -831,6 +868,15 @@ namespace VNewCam.ViewModels
                 ["uvcVersion"] = uvcVersion,
                 ["driver"] = driver,
                 ["codec"] = CamCodecJson(mjpegQuality, h264Crf, h264BrKbps),
+                // 虚拟麦克风（UAC）：是否启用 / 采样率 / 声道 / 音量。
+                ["audioEnabled"] = audioEnabled,
+                ["audioRate"] = audioRate,
+                ["audioChannels"] = audioChannels,
+                ["audioVolume"] = audioVolume,
+                // 设备 GUID：【改配置不变】—— 沿用该摄像头原本的 GUID 原样回传；
+                // 视频 GUID 恒有，音频 GUID 仅在启用麦克风时非空（首启用时生成）。
+                ["videoGuid"] = videoGuid,
+                ["audioGuid"] = audioGuid,
             };
             var resp = await _ipc.SendAsync("updateCamera", prms, 20000);
             if (resp is null)
@@ -841,6 +887,18 @@ namespace VNewCam.ViewModels
                 return (false, (string?)errNode ?? "参数无效");
             await RefreshCamerasAsync();
             return (true, "");
+        }
+
+        /// <summary>手动调节虚拟麦克风音量（0..100）。与 SetCameraPlaylistAsync 同语义：
+        /// 已挂载时也能改 —— 库内增益立即生效，不用卸载重挂；后端同时持久化，
+        /// 重挂后仍是这个值。拖动滑块停手后调用（有防抖，见 MainWindow）。</summary>
+        public async Task<bool> SetMicVolumeAsync(int id, int volume)
+        {
+            if (!_ipc.IsConnected && !await EnsureBackendAsync())
+                return false;
+            var resp = await _ipc.SendAsync("setMicVolume",
+                new JsonObject { ["id"] = id, ["volume"] = volume }, 8000);
+            return resp is not null;
         }
 
         /// <summary>只改某个摄像头的视频文件播放列表（换文件 / 调顺序）。
@@ -870,9 +928,13 @@ namespace VNewCam.ViewModels
             return (true, "");
         }
 
-        /// <summary>探测视频文件（参考 VCamLocalGUI probeVideo）：返回宽、高、帧率、编码格式。
-        /// 无法识别返回 null。</summary>
-        public async Task<(int Width, int Height, double Fps, string Format)?> ProbeVideoAsync(string path)
+        /// <summary>探测视频文件（参考 VCamLocalGUI probeVideo）：返回宽、高、帧率、编码格式，
+        /// 以及音频流信息（HasAudio + 真实采样率/声道）。无法识别返回 null。
+        /// HasAudio 供"添加摄像头"决定是否出现"是否添加声音"勾选框；AudioRate/AudioChannels
+        /// 由对话框自动填进麦克风配置 —— 与文件一致可避免运行期重采样（音视频不同步
+        /// 的主因之一）。后端未提供这些字段时按"无音频"处理（不显示麦克风卡）。</summary>
+        public async Task<(int Width, int Height, double Fps, string Format,
+                            bool HasAudio, int AudioRate, int AudioChannels)?> ProbeVideoAsync(string path)
         {
             // 连接断开时先自动重连，避免弹"无法识别该视频文件"（实际是没连上后端）
             if (!_ipc.IsConnected && !await EnsureBackendAsync())
@@ -889,7 +951,10 @@ namespace VNewCam.ViewModels
             if (r["fps"] is JsonValue fv)
                 fps = fv.GetValue<double>();
             string fmt = (string?)r["format"] ?? "";
-            return (w, h, fps, fmt);
+            bool hasAudio = (bool)(r["hasAudio"] ?? false);
+            int audioRate = (int)(r["audioRate"] ?? 0);
+            int audioCh = (int)(r["audioChannels"] ?? 0);
+            return (w, h, fps, fmt, hasAudio, audioRate, audioCh);
         }
 
         private async Task RemoveCameraAsync(object? p)
@@ -974,7 +1039,7 @@ namespace VNewCam.ViewModels
                         var line = (string?)evt["line"];
                         if (!string.IsNullOrEmpty(line))
                         {
-                            Logs.Add(new LogEntryVm { Line = line });
+                            Logs.Add(new LogEntryVm { Line = line! });   // 上面已确保非空
                             // 上限必须 >= 后端环形缓冲容量（Log.h 的 kMaxLogs = 200）：
                             // 后端补发的历史日志是一次性灌进来的，前端上限比它小的话
                             // 刚连上就会丢掉一截历史。

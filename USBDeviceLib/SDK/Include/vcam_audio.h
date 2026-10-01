@@ -49,6 +49,12 @@ typedef struct _VCAM_MIC_DESC {
     const WCHAR   *Name;         /* 设备名（iProduct）；NULL = 默认名 */
     VCAM_MIC_STATE_CB StateCallback;  /* 开/关流通知，仅日志用，可 NULL */
     void          *CbCtx;
+    /* ---- 设备 GUID（协议 ≥ 2026-10-01；与 vcam_camera.h 同义）----
+     * 每台麦克风【固定】一个 GUID，驱动拿它当实例 ID —— 重插 / 改配置都认作同一台
+     * 设备。HasDeviceGuid = 0（或 GUID 全零）= 未提供，退回随机的旧实例 ID。
+     * 【必须放在结构体最后】（内部整块 memcpy 会一并带上）。 */
+    int            HasDeviceGuid;
+    GUID           DeviceGuid;
 } VCAM_MIC_DESC;
 
 /* 挂载一个虚拟麦克风；outPort 可为 NULL。 */
@@ -64,6 +70,21 @@ VCAM_AUDIO_API LONG  VCamMicSetTone(ULONG port, int hz, int percent);
  *   - path 为 NULL 或空串 = 改回库内合成音（VCamMicSetTone 的那一路）。
  * 可在运行期调用（与摄像头换播放列表同语义）。文件打不开时保持原音源。 */
 VCAM_AUDIO_API LONG  VCamMicSetFile(ULONG port, const wchar_t *path);
+
+/* 改麦克风音量：percent 0..100，100 = 原始音量（默认）。对当前音源（外部 PCM /
+ * 文件 / 库内合成音）统一在库内施加增益，运行期调用立即生效 —— 不用卸载重挂。
+ * UAC FeatureUnit 里的 Volume 控件只存值不作用于数据流（usbaudio.sys 也不给
+ * 等时 IN 流加增益），真正的音量控制走这里。 */
+VCAM_AUDIO_API LONG  VCamMicSetVolume(ULONG port, int percent);
+
+/* ---- 外部 PCM 提供者（2026-10-01）----
+ * 设了它以后，推流线程每 1ms 不再用库内合成音 / 文件音源，而是调用 fn 取一包 PCM
+ * （S16 交错，bytes 字节；返回实际写入字节数）。
+ * 用途：音源由【摄像头源引擎统一解码】、与视频共用同一时间轴，保证音视频同步
+ * （见 VCamCameraAudioRead）。fn == NULL，或 fn 返回 0 → 回落库内音源
+ * （合成音 / VCamMicSetFile）。ctx 原样回传给 fn。 */
+typedef int (CALLBACK *VCAM_MIC_PCM_FN)(void *ctx, unsigned char *dst, int bytes);
+VCAM_AUDIO_API LONG  VCamMicSetPcmProvider(ULONG port, VCAM_MIC_PCM_FN fn, void *ctx);
 /* 当前配置下"每毫秒多少字节"（= 每个等时包的负载），调用方可据此对齐节拍。 */
 VCAM_AUDIO_API ULONG VCamMicBytesPerMs(ULONG port);
 

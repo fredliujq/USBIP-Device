@@ -28,6 +28,7 @@
 #include "../../DriverManager.h"  // vcam::DriverManager（卸载后清理幽灵节点）
 #include "Log.h"             // vcam::LogLine（%ProgramData%\VNewCam\logs）
 #include "vcam_camera.h"     // VCamBus SDK（CameraDll：camera-D.dll / camera-R.dll）
+#include "vcam_audio.h"      // 虚拟麦克风库（AudioDll：audio-D.dll / audio-R.dll）
 #include "vcam_source.h"     // 摄像头源引擎（同上，DLL 形态）
 #include "vcam_log.h"        // 库内日志出口 -> 接到本进程日志
 
@@ -125,6 +126,88 @@ void ReleasePortLocked(int port)
 {
     if (port >= 1 && port <= 16)
         g_portBusy &= ~(1u << (port - 1));
+}
+
+// 从共享分配器再取一个空闲口（同一摄像头的音频设备用），保证 != camPort。
+// 相机口在 start() 里是 startWithPort 返回后才标记占用的，那时本函数已跑完，
+// 所以必须显式排除 camPort，否则可能选到相机自己的口。
+int PickExtraPort(ULONG camPort)
+{
+    std::lock_guard<std::mutex> lk(g_portMx);
+    for (int i = 0; i < 16; ++i) {
+        const int p = NextFreePortLocked();
+        if (p == 0)
+            return 0;
+        if ((ULONG)p != camPort)
+            return p;
+    }
+    return 0;
+}
+
+// ---- 设备 GUID：字符串 -> GUID（驱动拿它当实例 ID）----
+int HexNibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// 解析 "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"（允许花括号）。成功且非全零返回 true。
+//
+// 【字节序】GUID 结构体的 Data1/Data2/Data3 是【数值】字段，字符串里的前三段就是
+// 它们的十六进制数值本身（不是小端字节流）—— 所以这里必须按"数值"解析，绝不能把
+// 前 8 个十六进制数字当成 4 个小端字节去拼（那样 Data1 会被字节反转，例如
+// 6b91c7bb-… 会被搞成 bbc7916b-…，注册表实例名就和配置字符串对不上）。
+// 只有最后的 Data4[8] 是"8 个字节按顺序"。
+bool ParseGuidString(const std::string& s, GUID* out)
+{
+    if (s.empty() || out == nullptr)
+        return false;
+    unsigned char hex[32];
+    int n = 0;
+    for (char ch : s) {
+        if (ch == '-' || ch == '{' || ch == '}')
+            continue;
+        const int v = HexNibble(ch);
+        if (v < 0 || n >= 32)
+            return false;
+        hex[n++] = (unsigned char)v;
+    }
+    if (n != 32)
+        return false;
+
+    auto num = [&](int from, int len) -> unsigned long {
+        unsigned long x = 0;
+        for (int i = 0; i < len; ++i)
+            x = (x << 4) | (unsigned long)hex[from + i];
+        return x;
+    };
+
+    GUID g;
+    g.Data1 = (unsigned long)num(0, 8);      // 前三段按数值解析（不反转）
+    g.Data2 = (unsigned short)num(8, 4);
+    g.Data3 = (unsigned short)num(12, 4);
+    for (int i = 0; i < 8; ++i)              // 后 16 位 = Data4[0..7]，按顺序
+        g.Data4[i] = (unsigned char)((hex[16 + i * 2] << 4) | hex[16 + i * 2 + 1]);
+
+    if (g.Data1 == 0 && g.Data2 == 0 && g.Data3 == 0) {
+        bool allZero = true;
+        for (int i = 0; i < 8; ++i)
+            if (g.Data4[i] != 0) { allZero = false; break; }
+        if (allZero)
+            return false;   // 全零 = 未提供，退回随机实例 ID
+    }
+    *out = g;
+    return true;
+}
+
+// 麦克风 PCM 回调：音源改由【摄像头源引擎统一解码】（同一文件、同一播放头），
+// 麦克风推流线程每 1ms 调用一次。ctx = 该摄像头的 VCamBus 端口。
+int CALLBACK MicPcmFromCamera(void* ctx, unsigned char* dst, int bytes)
+{
+    const ULONG camPort = (ULONG)(ULONG_PTR)ctx;
+    return (int)VCamCameraAudioRead(camPort, dst, bytes);
 }
 
 } // namespace
@@ -258,6 +341,11 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
                 d.AutoBar, d.IsoMode, d.Usb3,
                 (int)cfg.videoPaths.size(), d.Name ? d.Name : L"");
 
+    // 设备 GUID：上层固定传入时驱动据此固定实例 ID（重插 / 改配置都认作同一台设备）。
+    // 空串 / 全零 = 未提供，d.HasDeviceGuid 保持 0，驱动退回随机实例 ID。
+    if (ParseGuidString(cfg.videoGuid, &d.DeviceGuid))
+        d.HasDeviceGuid = 1;
+
     ULONG realPort = 0;
     LONG r = VCamCameraAdd(&d, &realPort);
     if (r != 0) {
@@ -312,6 +400,11 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
     s.DumpH264        = cfg.dumpH264;
     s.ColourRange = s.ColourMatrix = s.ColourPrim = s.ColourTrc = -1; // 从源继承
     s.IsoMode         = (cfg.isoMode == "pull") ? 1 : 0;            // 与 d.IsoMode 一致
+    // 音频（可选）：让源引擎顺带解出【同一文件】的音轨，供虚拟麦克风取用。
+    // 与视频共用同一播放头 —— 这是音视频同步的关键。
+    s.AudioEnabled  = cfg.audioEnabled ? 1 : 0;
+    s.AudioRate     = cfg.audioRate > 0 ? cfg.audioRate : 48000;
+    s.AudioChannels = cfg.audioChannels > 0 ? cfg.audioChannels : 2;
 
     LONG rs = VCamCameraOpenSource(m_port, &s);
     if (rs != 0) {
@@ -327,6 +420,64 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
     }
 
     m_running.store(true);
+
+    // ---- 3) 可选：挂一台虚拟麦克风（UAC / CC20）----
+    // 音源 = 视频文件播放列表首项的【音轨】（VCamMicSetFile 内部用 ffmpeg 取音频流，
+    // mp4/mkv 等容器亦可）。无视频文件（彩条）时不设文件，保持库内合成音 / 静音。
+    // 音频设备失败不影响摄像头本身（只是没有麦克风），只记日志。
+    if (cfg.audioEnabled) {
+        const int mp = PickExtraPort((ULONG)vcamPort);
+        if (mp == 0) {
+            vcam::LogLine("[VCamBus] port=%u 音频设备跳过：无空闲端口", m_port);
+        } else {
+            VCAM_MIC_DESC md;
+            std::memset(&md, 0, sizeof(md));
+            md.Port        = (ULONG)mp;
+            md.Usb3        = (ULONG)d.Usb3;
+            md.SampleRate  = (ULONG)(cfg.audioRate > 0 ? cfg.audioRate : 48000);
+            md.Channels    = (ULONG)(cfg.audioChannels > 0 ? cfg.audioChannels : 1);
+            md.Bits        = 16;
+            md.IsoMode     = (cfg.isoMode == "pull") ? VCAM_MIC_ISO_PULL : VCAM_MIC_ISO_PUSH;
+            md.ToneHz      = 0;      // 0 = 静音（有视频文件时下面用文件音轨覆盖）
+            md.TonePercent = 30;
+            // 设备名：摄像头名 + " 麦克风"（"录音设备"里能认出是同一台设备的音频）
+            m_micNameW = m_nameW + L" 麦克风";
+            md.Name = m_micNameW.c_str();
+            // 设备 GUID：每台设备一个，音频与视频【不共用】
+            if (ParseGuidString(cfg.audioGuid, &md.DeviceGuid))
+                md.HasDeviceGuid = 1;
+
+            ULONG realMic = 0;
+            const LONG rm = VCamMicAdd(&md, &realMic);
+            if (rm == 0) {
+                m_micPort = (realMic != 0) ? realMic : (ULONG)mp;
+                {
+                    std::lock_guard<std::mutex> lk(g_portMx);
+                    MarkBusyLocked((int)m_micPort);
+                }
+                // 音源 = 摄像头源引擎统一解码的音频（同一文件、同一播放头）：
+                // 注册回调，麦克风每 1ms 从它取与视频对齐的 PCM。ctx 传摄像头端口。
+                // 【不再】用 VCamMicSetFile 让麦克风自己解文件 —— 那是两个独立
+                // 解码器 + 两条时间轴，必然音视频不同步。
+                const LONG rp = VCamMicSetPcmProvider(
+                    m_micPort, &MicPcmFromCamera, (void*)(ULONG_PTR)m_port);
+                if (rp != 0)
+                    vcam::LogLine("[VCamBus] port=%u 麦克风 PCM 回调注册失败 rc=0x%08lX",
+                                  m_port, (unsigned long)rp);
+                vcam::LogLine("[VCamBus] port=%u 已挂载虚拟麦克风 %luHz/%luch（mic port=%lu）",
+                              m_port, md.SampleRate, md.Channels, (unsigned long)m_micPort);
+                // 配置里保存的音量（列表滑块可运行期热调，这里保证重挂后还原）
+                {
+                    const int v = cfg.audioVolume;
+                    if (VCamMicSetVolume(m_micPort, v) == 0 && v != 100)
+                        vcam::LogLine("[VCamBus] port=%u 麦克风音量=%d%%", m_port, v);
+                }
+            } else {
+                vcam::LogLine("[VCamBus] port=%u 麦克风挂载失败 rc=0x%08lX", m_port, (unsigned long)rm);
+                m_micPort = 0;
+            }
+        }
+    }
 
     // 参数实际下发值（替代原先"注入环境变量后读回确认"的那条日志）：
     // 显式传参后这里打出来的就是库真正拿到的值，不用再去猜环境变量有没有生效。
@@ -347,6 +498,14 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
         vcam::LogLine("[VCamBus] port=%u 摄像头已挂载 %dx%d@%d fmt=%d %s，等待外部应用播放",
                       m_port, width, height, fps, fmtCode, vpaths.front().c_str());
     return 0;
+}
+
+bool VcamBusDevice::setMicVolume(int percent)
+{
+    const ULONG mp = m_micPort;
+    if (mp == 0)
+        return false;    // 未挂载麦克风：CameraManager 已把值存进配置，重挂后生效
+    return VCamMicSetVolume(mp, percent) == 0;
 }
 
 void VcamBusDevice::setVideoPlaylist(const std::vector<std::string>& paths)
@@ -375,6 +534,7 @@ void VcamBusDevice::setVideoPlaylist(const std::vector<std::string>& paths)
 
 void VcamBusDevice::stop()
 {
+    RemoveMicSync();                     // 先卸麦克风（独立设备）
     if (m_port != 0) {
         VCamCameraCloseSource(m_port);   // 停推流线程 + 关视频文件
         VCamCameraRemove(m_port);        // 停彩条线程 + REMOVE_DEVICE（失败回退 VcamDetach）
@@ -383,6 +543,18 @@ void VcamBusDevice::stop()
     }
     m_port = 0;
     m_running.store(false);
+}
+
+// 卸载虚拟麦克风：VCamMicRemove + 归还端口。同步，无麦克风时无操作。
+void VcamBusDevice::RemoveMicSync()
+{
+    const ULONG mp = m_micPort;
+    m_micPort = 0;
+    if (mp == 0)
+        return;
+    VCamMicRemove(mp);
+    std::lock_guard<std::mutex> lk(g_portMx);
+    ReleasePortLocked((int)mp);
 }
 
 void VcamBusDevice::detachAsync()
@@ -396,19 +568,31 @@ void VcamBusDevice::detachAsync()
     // 期间新挂载可能拿到同一个口，随后被这个线程里的 VCamCameraRemove(port) 摘掉
     // （表现为"刚刚挂上的摄像头莫名消失"）。所以释放放在线程里、移除完成之后。
     const ULONG port = m_port;
+    const ULONG micPort = m_micPort;
+    m_micPort = 0;
     if (port != 0)
         VCamCameraCloseSource(port);   // 先同步停源（含 join 推流线程、关视频文件）
 
     m_port = 0;
     m_running.store(false);
 
-    if (port != 0) {
+    if (port != 0 || micPort != 0) {
         // 设备 PnP 移除较慢，放独立线程（不阻塞调用者）。
         // 顺带清掉这次卸载留下的幽灵节点（摄像头功能 + 复合设备父节点）：不清
         // 的话每次挂载/卸载都会在"显示隐藏设备"里多一个同名灰摄像头，堆积后
         // dshow/MF 可能枚举到残留实例（播放器黑屏/花屏）。PnP 收尾需要时间：
         // 延迟一小段再扫，有删到就再扫一轮（Parent 会在子节点删完后才变成幽灵）。
-        std::thread([port]() {
+        std::thread([port, micPort]() {
+            // 先卸麦克风（独立设备，独立端口）
+            if (micPort != 0) {
+                VCamMicRemove(micPort);
+                {
+                    std::lock_guard<std::mutex> lk(g_portMx);
+                    ReleasePortLocked((int)micPort);
+                }
+            }
+            if (port == 0)
+                return;
             VCamCameraRemove(port);
             // 设备真正移除之后才归还端口位：在此之前这个口仍被驱动视为占用，
             // 提前归还会让新挂载撞上同一个口（见 detachAsync 开头注释）。

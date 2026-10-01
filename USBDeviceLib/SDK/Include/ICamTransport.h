@@ -77,6 +77,19 @@ struct CamConfig {
     // 预留：库内当前恒按 0 处理（预读要求文件句柄随挂载常驻，与"文件随播放
     // 启停"的既有行为冲突）。保留字段以便后续需要零开流延迟时补齐。
     int prebufferFrames = 0;
+
+    // ---- 虚拟麦克风（UAC，可选）----
+    // 仅本地 vcambus 引擎使用：audioEnabled=1 时额外挂一台 CC20 音频设备，
+    // 音源取视频文件播放列表的首个文件的音轨。
+    bool audioEnabled  = false;
+    int  audioRate     = 48000;   // 采样率 Hz
+    int  audioChannels = 1;       // 声道数（1/2）
+    int  audioVolume   = 100;     // 音量 0..100（100 = 原始；挂载时应用，可运行期热调）
+
+    // ---- 设备 GUID（每台设备一个，驱动当实例 ID；空 = 未提供）----
+    // 视频设备（CC10）与音频设备（CC20）各自独立，不共用。见 docs/GUID-上层接入指南.md。
+    std::string videoGuid;
+    std::string audioGuid;
 };
 
 // 传输后端接口
@@ -112,4 +125,8 @@ public:
     // 热替换，新列表从"下一个文件边界"生效，所以调用很轻、不打断正在播的画面。
     // 默认空实现：不支持热替换的后端保持原样即可。
     virtual void setVideoPlaylist(const std::vector<std::string>& paths) { (void)paths; }
+
+    // 运行期调麦克风音量（0..100，100 = 原始）。与 setVideoPlaylist 同语义：
+    // 已挂载时也能调（库内增益立即生效）；未挂载麦克风 / 不支持时返回 false。
+    virtual bool setMicVolume(int percent) { (void)percent; return false; }
 };
