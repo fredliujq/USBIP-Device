@@ -4,8 +4,19 @@
  */
 #include "VideoFileSource.h"
 #include <tchar.h>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <algorithm>
+
+/* [TEMP 诊断] */
+static void SrcLog(const char *fmt, ...)
+{
+    static FILE *g_f = nullptr; static int g_i = 0;
+    if (!g_i) { g_i = 1; g_f = _wfopen(L"D:\\Project\\QVDevice\\.tmp_v\\src.log", L"wb"); }
+    if (g_f == nullptr) return;
+    va_list ap; va_start(ap, fmt); vfprintf(g_f, fmt, ap); va_end(ap); fflush(g_f);
+}
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -39,29 +50,165 @@ static int MapCodecId(AVCodecID id)
 
 /* ==================== FgAnnexB ==================== */
 
-void FgAnnexB::Init(const uint8_t *ex, int n)
+/* 4 字节起始码（00 00 00 01）：访问单元内每个 NAL 前都要有它。 */
+static void PutStartCode(std::vector<uint8_t> &v)
+{ v.push_back(0); v.push_back(0); v.push_back(0); v.push_back(1); }
+
+static void PutNal(std::vector<uint8_t> &v, const uint8_t *p, size_t n)
+{ PutStartCode(v); v.insert(v.end(), p, p + n); }
+
+/* d[i] 处的起始码长度（3 / 4），不是起始码返回 0。 */
+static size_t StartCodeLenAt(const uint8_t *d, size_t n, size_t i)
 {
-    paramSets.clear(); lenSize = 4;
-    if (ex == nullptr || n < 7 || ex[0] != 1) return;
-    lenSize = (ex[4] & 0x0F) + 1;
-    int pos = 5;
-    auto push = [&](const uint8_t *p, int k) {
-        static const uint8_t sc[4] = { 0,0,0,1 };
-        paramSets.insert(paramSets.end(), sc, sc + 4);
-        paramSets.insert(paramSets.end(), p, p + k);
-    };
-    int numSps = ex[5];
-    for (int i = 0; i < numSps && pos + 2 <= n; ++i) {
-        int len = (ex[pos] << 8) | ex[pos+1]; pos += 2;
-        if (pos + len > n) return;
-        push(ex + pos, len); pos += len;
+    if (i + 3 <= n && d[i] == 0 && d[i+1] == 0 && d[i+2] == 1) return 3;
+    if (i + 4 <= n && d[i] == 0 && d[i+1] == 0 && d[i+2] == 0 && d[i+3] == 1) return 4;
+    return 0;
+}
+
+/* H.264 nal_unit_type = 低 5 位；H.265 = byte0 高 6 位 */
+static int NalTypeAt(const uint8_t *p, bool hevc)
+{ return hevc ? ((p[0] >> 1) & 0x3F) : (p[0] & 0x1F); }
+
+static bool IsParamSetNal(int type, bool hevc)
+{
+    return hevc ? (type == 32 || type == 33 || type == 34)   /* VPS / SPS / PPS */
+                : (type == 7  || type == 8);                 /* SPS / PPS */
+}
+
+/* AU 开头是否已内联参数集（有就不再重复插一份：重复虽合法但纯属浪费，
+ * 且会让解码器每帧重解析参数集 → 周期性重配置 → "画面跳一下"）。 */
+static bool AuHasParamSets(const std::vector<uint8_t> &au, bool hevc)
+{
+    size_t i = 0;
+    while (i + 4 < au.size()) {
+        const size_t sc = StartCodeLenAt(au.data(), au.size(), i);
+        if (sc == 0) break;
+        if (i + sc >= au.size()) break;
+        if (!IsParamSetNal(NalTypeAt(au.data() + i + sc, hevc), hevc)) break;
+        return true;
     }
-    if (pos >= n) return;
-    int numPps = ex[pos]; ++pos;
-    for (int i = 0; i < numPps && pos + 2 <= n; ++i) {
-        int len = (ex[pos] << 8) | ex[pos+1]; pos += 2;
-        if (pos + len > n) return;
-        push(ex + pos, len); pos += len;
+    return false;
+}
+
+/* 从 Annex-B 访问单元【开头】提取连续的参数集 NAL（连起始码一起），遇到第一个
+ * 非参数集 NAL 即止 —— extradata 缺失时（TS / 裸流）的兜底路径。 */
+static void ExtractParamSetsFromAu(const std::vector<uint8_t> &au, bool hevc,
+                                   std::vector<uint8_t> &out)
+{
+    out.clear();
+    size_t i = 0;
+    while (i + 4 < au.size()) {
+        const size_t sc = StartCodeLenAt(au.data(), au.size(), i);
+        if (sc == 0) break;
+        const size_t nalStart = i + sc;
+        if (nalStart >= au.size()) break;
+        if (!IsParamSetNal(NalTypeAt(au.data() + nalStart, hevc), hevc)) break;
+        size_t j = nalStart + (hevc ? 2 : 1);
+        while (j + 2 < au.size()) {
+            if (au[j] == 0 && au[j+1] == 0 &&
+                (au[j+2] == 1 || (j + 3 < au.size() && au[j+2] == 0 && au[j+3] == 1)))
+                break;
+            ++j;
+        }
+        if (j + 2 >= au.size()) j = au.size();
+        out.insert(out.end(), au.begin() + (long)i, au.begin() + (long)j);
+        i = j;
+    }
+}
+
+/* 长度前缀 → 起始码 */
+static void LengthToAnnexB(const uint8_t *d, int n, int lenSize, std::vector<uint8_t> &out)
+{
+    int pos = 0;
+    while (pos + lenSize <= n) {
+        long len = 0;
+        for (int i = 0; i < lenSize; ++i) len = (len << 8) | d[pos + i];
+        pos += lenSize;
+        if (len <= 0 || pos + (int)len > n) break;
+        PutStartCode(out);
+        out.insert(out.end(), d + pos, d + pos + (int)len);
+        pos += (int)len;
+    }
+}
+
+/* 裸流兜底：容器没设 AV_PKT_FLAG_KEY 时扫 NAL 判关键帧
+ * （H.264 = IDR 类型 5；H.265 = IRAP 类型 16..21）。 */
+static bool PacketHasKeyNal(const uint8_t *d, int size, bool hevc)
+{
+    if (d == nullptr || size < 5) return false;
+    for (int i = 0; i + 4 < size; ++i) {
+        if (d[i] == 0 && d[i+1] == 0) {
+            int nalStart = -1;
+            if      (d[i+2] == 0 && d[i+3] == 1) nalStart = i + 4;
+            else if (d[i+2] == 1)                nalStart = i + 3;
+            if (nalStart >= 0 && nalStart < size) {
+                const int t = NalTypeAt(d + nalStart, hevc);
+                if (hevc ? (t >= 16 && t <= 21) : (t == 5)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+void FgAnnexB::Init(const uint8_t *ex, int n, bool isHevc)
+{
+    paramSets.clear(); lenSize = 4; hevc = isHevc; lenPrefixed = false;
+    if (ex == nullptr || n <= 0) return;
+
+    if (!isHevc) {
+        /* avcC（ISO/IEC 14496-15）：
+         *   0 配置版本 | 1 profile | 2 compat | 3 level
+         *   4 保留(6)+lengthSizeMinusOne(2) | 5 保留(3)+numOfSPS(5)
+         *   其后 numOfSPS 个 [2字节长度 + SPS]，再 1 字节 numOfPPS，
+         *   再 numOfPPS 个 [2字节长度 + PPS]。
+         * 【坑】numOfSPS 在偏移 5，SPS 数组从偏移 6 才开始 —— 少挪这一个字节
+         * 会把 SPS 计数字节当成长度高位读，解出乱码参数集插进 IDR 前，
+         * 码流当场被打坏（H.264 直通黑屏的主因）。 */
+        if (n < 7 || ex[0] != 1) return;
+        lenSize     = (ex[4] & 0x03) + 1;
+        lenPrefixed = true;
+        int pos = 5;
+        const int numSps = ex[pos++] & 0x1F;
+        for (int i = 0; i < numSps && pos + 2 <= n; ++i) {
+            const int len = (int)(((unsigned)ex[pos] << 8) | ex[pos+1]); pos += 2;
+            if (len <= 0 || pos + len > n) break;
+            PutNal(paramSets, ex + pos, (size_t)len); pos += len;
+        }
+        if (pos >= n) return;
+        const int numPps = ex[pos++];
+        for (int i = 0; i < numPps && pos + 2 <= n; ++i) {
+            const int len = (int)(((unsigned)ex[pos] << 8) | ex[pos+1]); pos += 2;
+            if (len <= 0 || pos + len > n) break;
+            PutNal(paramSets, ex + pos, (size_t)len); pos += len;
+        }
+    } else {
+        /* hvcC（ISO/IEC 14496-15）：22 字节头 + numOfArrays 个
+         *   [1字节 type(低6位)][2字节 numNalus][若干 2字节长度 + NAL]。
+         * lengthSizeMinusOne 在偏移 21 低 2 位，numOfArrays 在偏移 22。
+         * 【不能按 avcC 布局解析】—— 两者头部长度与字段位置完全不同，
+         * 套 avcC 的读法会解出乱码参数集（H.265 直通黑屏的主因）。 */
+        if (n < 23 || ex[0] != 1) return;
+        lenSize     = (ex[21] & 0x03) + 1;
+        lenPrefixed = true;
+        std::vector<std::vector<uint8_t>> vps, sps, pps;
+        int pos = 23;
+        const int numArrays = ex[22];
+        for (int a = 0; a < numArrays && pos + 3 <= n; ++a) {
+            const int type   = ex[pos] & 0x3F; pos += 1;
+            const int numNal = (int)(((unsigned)ex[pos] << 8) | ex[pos+1]); pos += 2;
+            for (int k = 0; k < numNal && pos + 2 <= n; ++k) {
+                const int len = (int)(((unsigned)ex[pos] << 8) | ex[pos+1]); pos += 2;
+                if (len <= 0 || pos + len > n) break;
+                if      (type == 32) vps.emplace_back(ex + pos, ex + pos + len);
+                else if (type == 33) sps.emplace_back(ex + pos, ex + pos + len);
+                else if (type == 34) pps.emplace_back(ex + pos, ex + pos + len);
+                pos += len;
+            }
+        }
+        /* 顺序必须是 VPS → SPS → PPS，解码器按此初始化 */
+        for (auto &v : vps) PutNal(paramSets, v.data(), v.size());
+        for (auto &v : sps) PutNal(paramSets, v.data(), v.size());
+        for (auto &v : pps) PutNal(paramSets, v.data(), v.size());
     }
 }
 
@@ -72,24 +219,39 @@ bool FgAnnexB::IsAnnexB(const uint8_t *d, int n) const
 
 std::vector<uint8_t> FgAnnexB::Convert(const uint8_t *d, int n, bool bKey)
 {
-    std::vector<uint8_t> out;
-    if (IsAnnexB(d, n)) out.assign(d, d + n);
-    else {
-        static const uint8_t sc[4] = { 0,0,0,1 };
-        int pos = 0;
-        while (pos + lenSize <= n) {
-            long len = 0;
-            for (int i = 0; i < lenSize; ++i) len = (len << 8) | d[pos+i];
-            pos += lenSize;
-            if (len <= 0 || pos + (int)len > n) break;
-            out.insert(out.end(), sc, sc + 4);
-            out.insert(out.end(), d + pos, d + pos + (int)len);
-            pos += (int)len;
-        }
-        if (out.empty()) out.assign(d, d + n);
+    /* ① 起始码化。lenPrefixed 由 extradata 判定（mp4/mkv），非长度前缀的
+     *    容器（TS / 裸流）才用启发式 —— 见结构注释里的"坑"。 */
+    std::vector<uint8_t> au;
+    if (lenPrefixed) {
+        LengthToAnnexB(d, n, lenSize, au);
+        if (au.empty()) au.assign(d, d + n);
+    } else if (IsAnnexB(d, n)) {
+        au.assign(d, d + n);
+    } else {
+        LengthToAnnexB(d, n, 4, au);
+        if (au.empty()) au.assign(d, d + n);
     }
-    if (bKey && !paramSets.empty())
-        out.insert(out.begin(), paramSets.begin(), paramSets.end());
+
+    /* ② 参数集：extradata 没给就从码流里现提取（TS / 裸流） */
+    if (paramSets.empty())
+        ExtractParamSetsFromAu(au, hevc, paramSets);
+
+    /* ③ 组装访问单元：AUD +（关键帧且未内联时）参数集 + 码流
+     *    AUD 每个 AU 一个 —— UVC 帧基格式靠它划 AU 边界。缺了它，
+     *    VLC 在 avcodec 前强制插的 packetizer 切不出 AU，直接解不出图。 */
+    std::vector<uint8_t> out;
+    PutStartCode(out);
+    if (hevc) {
+        out.push_back(0x46);                    /* (35<<1)：AUD nal_unit_type = 35 */
+        out.push_back(0x01);                    /* nuh_layer_id(0)<<3 | tid_plus1(1) */
+        out.push_back(bKey ? 0x10 : 0x30);      /* pic_type：0=I / 1=I,P */
+    } else {
+        out.push_back(0x09);                    /* nal 9 = AUD */
+        out.push_back(bKey ? 0x10 : 0x30);      /* primary_pic_type：0=I / 1=I,P */
+    }
+    if (bKey && !AuHasParamSets(au, hevc) && !paramSets.empty())
+        out.insert(out.end(), paramSets.begin(), paramSets.end());
+    out.insert(out.end(), au.begin(), au.end());
     return out;
 }
 
@@ -106,6 +268,27 @@ void FgRing<T>::Push(T v)
     cvPop.notify_one();
 }
 
+/* 满则【等空位】，绝不丢帧。
+ * 直通（压缩帧）必须用这个：H.264/H.265 的 P/B 帧依赖前面的参考帧，为了给新帧
+ * 腾位置而丢掉队首那帧，就等于吞掉参考链中间的一环 —— 主机侧直接花屏。
+ * 旧架构为此直通专门走同步、严格按序的 frame_source_read_next()（由推帧节拍
+ * 驱动，天然不会丢帧）；新架构有独立解码线程，这里用"生产者等待"达到同样效果。
+ * quit 置位时（正在停止）不再等，退化为丢最旧，保证解码线程能退出。 */
+template <typename T>
+void FgRing<T>::PushWait(T v, const std::atomic<bool> &quit)
+{
+    std::unique_lock<std::mutex> lk(mx);
+    while (q.size() >= cap) {
+        if (quit.load(std::memory_order_relaxed)) break;
+        cvSpace.wait_for(lk, std::chrono::milliseconds(20));
+    }
+    if (q.size() >= cap) {                       /* 退出中：丢最旧以让出位置 */
+        if (!q.empty()) { delete q.front(); q.pop_front(); }
+    }
+    q.push_back(v);
+    cvPop.notify_one();
+}
+
 template <typename T>
 T FgRing<T>::Pop(int iWaitMs)
 {
@@ -113,6 +296,7 @@ T FgRing<T>::Pop(int iWaitMs)
     cvPop.wait_for(lk, std::chrono::milliseconds(iWaitMs), [&]{ return !q.empty(); });
     if (q.empty()) return nullptr;
     T v = q.front(); q.pop_front();
+    cvSpace.notify_one();
     return v;
 }
 
@@ -121,6 +305,14 @@ void FgRing<T>::Clear()
 {
     std::lock_guard<std::mutex> lk(mx);
     while (!q.empty()) { delete q.front(); q.pop_front(); }
+    cvSpace.notify_one();
+}
+
+template <typename T>
+size_t FgRing<T>::Size()
+{
+    std::lock_guard<std::mutex> lk(mx);
+    return q.size();
 }
 
 /* ==================== 内嵌角色转发 ==================== */
@@ -158,13 +350,14 @@ CVideoFileSource::CVideoFileSource()
     sws = nullptr; swr = nullptr;
     swrDirty = true; swsW = 0; swsH = 0; swsFmt = -1;
     passthrough = false; codecV = codecA = 0;
+    m_needKey = false;
     m_audioPendPos = 0;
     quit = false; paused = false;
     baseUs = 0; fileDurationUs = 0; loopOffsetUs = 0;
     m_paceLastUs = -1;
     m_audioPlayedUs = 0; m_micActive = false;
     m_lastAudioDeliveredMs = 0; m_lastDecodedAudioUs = 0;
-    m_lastPopPtsUs = 0; m_wasActive = false;
+    m_lastPopPtsUs = 0; m_lastPopDtsUs = 0; m_wasActive = false;
 }
 
 CVideoFileSource::~CVideoFileSource() { StopPlay(); }
@@ -198,7 +391,8 @@ int CVideoFileSource::OpenFile(const char *utf8)
     if (vIdx >= 0) {
         AVStream *vs = fmt->streams[vIdx];
         codecV = MapCodecId(vs->codecpar->codec_id);
-        annexb.Init(vs->codecpar->extradata, (int)vs->codecpar->extradata_size);
+        annexb.Init(vs->codecpar->extradata, (int)vs->codecpar->extradata_size,
+                    codecV == FgCodec_H265);
         vStart = av_rescale_q(vs->start_time != AV_NOPTS_VALUE ? vs->start_time : 0,
                               vs->time_base, { 1, FG_US_PER_SEC });
         passthrough = (m_outVideo.eFormat == FgVF_H264 && codecV == FgCodec_H264)
@@ -254,18 +448,28 @@ void CVideoFileSource::CloseFile()
     if (fmt) { avformat_close_input(&fmt); fmt = nullptr; }
     vIdx = aIdx = -1;
     loopOffsetUs = 0;
+    m_needKey = false;            /* 源已关：下次开流重新按"首帧必须关键帧"走 */
     m_audioPend.clear(); m_audioPendPos = 0;
     m_micActive.store(false, std::memory_order_relaxed);
     m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);
     m_lastDecodedAudioUs.store(0, std::memory_order_relaxed);
 }
 
-bool CVideoFileSource::MakeVideoSample(AVPacket *p, long long ptsUs)
+bool CVideoFileSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long dtsUs)
 {
     FgVideoFrame *f = new FgVideoFrame();
     if (passthrough) {
-        std::vector<uint8_t> ab = annexb.Convert(p->data, p->size, (p->flags & AV_PKT_FLAG_KEY) != 0);
-        f->data.swap(ab); f->bKey = (p->flags & AV_PKT_FLAG_KEY) != 0;
+        /* 关键帧判定：容器的 AV_PKT_FLAG_KEY 为准。
+         * 【只有裸流（TS / 裸 .h264/.h265，无 extradata）才允许扫 NAL 兜底】——
+         * 长度前缀封装（mp4/mkv 的 avcC/hvcC）里每个 NAL 前面是 4 字节长度，
+         * 扫起始码会把"NAL 长度恰好落在 0x00000120..0x0000012B"的字节误认成
+         * "起始码 + IRAP"，于是 B/P 帧被当成关键帧推给驱动 → 宿主解码器从非
+         * 关键帧起步 → 丢参考帧/花屏（H.265 直通实测就是这样）。 */
+        bool key = (p->flags & AV_PKT_FLAG_KEY) != 0;
+        if (!key && !annexb.lenPrefixed)
+            key = PacketHasKeyNal(p->data, p->size, codecV == FgCodec_H265);
+        std::vector<uint8_t> ab = annexb.Convert(p->data, p->size, key);
+        f->data.swap(ab); f->bKey = key;
     } else {
         if (vctx == nullptr) { delete f; return false; }
         if (avcodec_send_packet(vctx, p) < 0) { delete f; return false; }
@@ -289,7 +493,11 @@ bool CVideoFileSource::MakeVideoSample(AVPacket *p, long long ptsUs)
         av_frame_unref(frame);
     }
     f->ptsUs = ptsUs;
-    m_qVideo.Push(f);
+    f->dtsUs = dtsUs;
+    /* 直通：ring 满时【等】而不是丢最旧的一帧 —— 丢一帧就是断参考链、主机花屏。
+     * 解码输出的每一帧都是完整画面，丢旧保新才是正确的实时语义。 */
+    if (passthrough) m_qVideo.PushWait(f, quit);
+    else             m_qVideo.Push(f);
     return true;
 }
 
@@ -371,10 +579,13 @@ void CVideoFileSource::DecodeLoop()
                 m_paceLastUs = -1;
             }
             if (active) {
-                /* 音频为主时钟：等内容位置追上【音频已播 + LEAD】 */
+                /* 音频为主时钟：等内容位置追上【音频已播 + LEAD】。
+                 * 附加下限：视频缓冲见底就不再等 —— 音频侧一旦不推进（没真正
+                 * 出数据/交付慢），死等会把解码线程卡死、无帧可送 → 黑屏。 */
                 while (!quit &&
                        ptsUs > m_audioPlayedUs.load(std::memory_order_relaxed) + FG_PACE_LEAD_US &&
-                       (GetTickCount64() - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) < FG_MIC_FRESH_MS)
+                       (GetTickCount64() - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) < FG_MIC_FRESH_MS &&
+                       m_qVideo.Size() >= FG_MIN_VIDEO_BUFFER)
                     Sleep(FG_PACE_SLEEP_MS);
             } else {
                 /* 墙钟节流（允许提前 LEAD 解码）。DTS 单调，仅首帧/seek 重建
@@ -390,7 +601,7 @@ void CVideoFileSource::DecodeLoop()
                 if (now < due) std::this_thread::sleep_until(due);
             }
         }
-        if (isVideo)                                  MakeVideoSample(p, ptsUs);
+        if (isVideo)                                  MakeVideoSample(p, ptsUs, dtsUs);
         else if (isAudio)                             MakeAudioSample(p, ptsUs);
         av_packet_free(&p);
     }
@@ -403,11 +614,32 @@ int CVideoFileSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 消费者、瞬时卡顿都不让画面拖着声音走）。 */
     const long long audioUs = m_audioPlayedUs.load(std::memory_order_relaxed);
     FgVideoFrame *f = m_qVideo.Pop(0);
-    while (f != nullptr && f->ptsUs + FG_VIDEO_STALE_US < audioUs) {   /* 落后：丢 */
-        delete f;
-        f = m_qVideo.Pop(0);
+    /* 落后音频太多要丢帧追赶，但直通（压缩帧）绝不能"随便丢一帧" —— P/B 帧依赖
+     * 前面的参考帧，吞掉中间一帧参考链就断，主机侧表现为花屏而不是卡顿。
+     * 直通的规则：一旦决定丢，就必须一路丢到【下一个关键帧】再恢复送帧，让主机
+     * 从 IRAP 重新起链（对应旧架构 audioSkip → 强制 IDR 的处理）。
+     * 解码输出的每一帧都是完整画面，可以随意丢旧保新。 */
+    while (f != nullptr) {
+        const bool stale = (f->dtsUs + FG_VIDEO_STALE_US < audioUs);   /* 用解码序判定 */
+        if (!passthrough) {
+            if (!stale) break;
+            delete f;
+            f = m_qVideo.Pop(0);
+            continue;
+        }
+        if (stale) m_needKey = true;
+        if (m_needKey && !f->bKey) {
+            SrcLog("[vdrop] dts=%lld pts=%lld audioUs=%lld stale=%d\n",
+                   f->dtsUs, f->ptsUs, audioUs, (int)stale);
+            delete f; f = m_qVideo.Pop(0); continue;
+        }
+        m_needKey = false;
+        break;
     }
-    if (f == nullptr) { iBufferLen = 0; return 0; }         /* 渲染器维持上一画面 */
+    if (f == nullptr) {
+        SrcLog("[vstarve] audioUs=%lld needKey=%d\n", audioUs, (int)m_needKey);
+        iBufferLen = 0; return 0;
+    }                                                       /* 渲染器维持上一画面 */
     ULONG need = (ULONG)f->data.size();
     if (iBufferLen < (int)need) { delete f; iBufferLen = 0; return 0; }
     memcpy(pBuffer, f->data.data(), need);
@@ -415,9 +647,13 @@ int CVideoFileSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
     h = m_outVideo;
     if (passthrough) h.eFormat = (codecV == FgCodec_H265) ? FgVF_H265 : FgVF_H264;
     else             h.eFormat = FgVF_YUY2;
+    /* 关键帧标志透传给渲染器 —— 它据此决定"接入窗口"该从哪一帧开始。
+     * 解码输出的每一帧都是完整可独立解码的，恒按关键帧处理。 */
+    h.iFlags  = f->bKey ? FG_FRAME_FLAG_KEY : 0;
     h.iWidth  = f->w ? f->w : m_outVideo.iWidth;
     h.iHeight = f->h ? f->h : m_outVideo.iHeight;
     m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
+    m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
     delete f;
     return 1;
 }
@@ -435,8 +671,21 @@ int CVideoFileSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
     if (resumed) {
         m_audioPend.clear(); m_audioPendPos = 0;
         m_qAudio.Clear();
-        m_audioPlayedUs.store(m_lastDecodedAudioUs.load(std::memory_order_relaxed),
-                              std::memory_order_relaxed);
+        /* 主时钟锚到【视频当前送到哪】，不能用音频的解码位置：
+         * 视频在 ring 里预解码了约一个 ring 深度（12 帧 ≈ 500ms），所以
+         * m_lastDecodedAudioUs 会领先视频约 500ms。拿它当播放头，所有在队的
+         * 视频帧会瞬间被判成"落后帧"丢光 —— 直通下必须一路丢到下一个 IDR 才能
+         * 恢复，表现就是"开麦后画面黑几秒"（实测跳前 524ms、丢光 23 帧）。 */
+        /* 锚到【视频最后送出去那一帧的时间戳 + 1】：
+         * 不能用音频/视频的"解码最后那帧"位置 —— 视频在 ring 里预解码了约一个
+         * ring 深度（12 帧 ≈ 500ms），解码位置因此领先"已送出"约 500ms，拿它当
+         * 播放头会把所有在队视频帧瞬间判成落后帧丢光，直通下必须一路丢到下一个
+         * IDR 才恢复（实测跳前 524ms、丢光 23 帧 → 开麦后黑屏数秒）。
+         * +1：严格落在最后已送出那一帧之后，它已送出、下一帧才该送。 */
+        const long long anchor = m_lastPopDtsUs.load(std::memory_order_relaxed) + 1;
+        m_audioPlayedUs.store(anchor, std::memory_order_relaxed);
+        SrcLog("[audio-resume] anchor=%lld lastDecodedAudio=%lld\n",
+               anchor, m_lastDecodedAudioUs.load(std::memory_order_relaxed));
     }
     m_lastAudioDeliveredMs.store(nowMs, std::memory_order_relaxed);
     /* 取数窗口（1ms）远小于解码块（AAC 一帧≈23ms）：一次 Pop 出的块在本窗

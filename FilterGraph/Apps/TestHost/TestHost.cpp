@@ -44,9 +44,16 @@ int wmain(int argc, wchar_t **argv)
     int ch   = _wtoi(Arg(all, L"ch",   L"2").c_str());
     int vol  = _wtoi(Arg(all, L"volume", L"100").c_str());
 
-    /* 动态加载框架（与旧 Test 加载 MainFunction.dll 同款） */
-    HMODULE hFg = LoadLibraryW(L"fg-D.dll");
-    if (hFg == nullptr) { wprintf(L"[host] load fg-D.dll FAILED\n"); return 1; }
+    /* 动态加载框架（与旧 Test 加载 MainFunction.dll 同款）。
+     * DLL 名随配置切换（Debug → fg-D.dll，Release → fg-R.dll）：分目录后各目录
+     * 只有自己那一套，写死会导致 Release 加载失败。 */
+#ifdef _DEBUG
+    const wchar_t *const fgDll = L"fg-D.dll";
+#else
+    const wchar_t *const fgDll = L"fg-R.dll";
+#endif
+    HMODULE hFg = LoadLibraryW(fgDll);
+    if (hFg == nullptr) { wprintf(L"[host] load %ls FAILED\n", fgDll); return 1; }
     typedef void* (*CREATE_FN)();
     CREATE_FN create = (CREATE_FN)GetProcAddress(hFg, "FgCreateMain");
     if (create == nullptr) { wprintf(L"[host] no FgCreateMain\n"); return 1; }

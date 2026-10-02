@@ -30,7 +30,7 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
-    <OutDir>D:\Project\QVDevice\FilterGraph\bin\filters\</OutDir>
+    <OutDir>D:\Project\QVDevice\FilterGraph\bin\$(Configuration)\filters\</OutDir>
     <IntDir>$(SolutionDir)obj\MjpegEncode\$(Configuration)\</IntDir>
     <TargetName Condition="'$(Configuration)'=='Debug'">fgfilter_mjpegenc-D</TargetName>
     <TargetName Condition="'$(Configuration)'=='Release'">fgfilter_mjpegenc-R</TargetName>

@@ -23,6 +23,10 @@ struct SwrContext;
 
 /* ---- 常量（多处使用的相同数字统一在此定义）---- */
 static const int      FG_VIDEO_RING_CAP   = 12;        /* 视频环容量（帧）≈0.5s，容纳节流超前量 */
+/* 音频节流下限：视频缓冲低于此值时【不再等音频时钟】。
+ * 音频不推进（麦克风没真正出数据 / 交付慢）时，若还死等，解码线程会被卡住、
+ * 缓冲见底 → 无帧可送 → 画面黑掉。宁可轻微失步，也不能饿死画面。 */
+static const size_t   FG_MIN_VIDEO_BUFFER = 3;
 static const int      FG_AUDIO_RING_CAP   = 32;        /* 音频环容量（块）≈0.8s，吸收交织突发 */
 static const long long FG_PACE_LEAD_US    = 400000;    /* 解码领先主时钟的最大超前量 */
 static const int      FG_PACE_SLEEP_MS    = 4;         /* 等主时钟推进的轮询间隔 */
@@ -35,12 +39,19 @@ static const int      FG_DEFAULT_SAMPLES  = 44100;
 static const int      FG_DEFAULT_CHANNELS = 2;
 static const int      FG_DEFAULT_BITS     = 16;
 
-/* AVCC → Annex-B（H264 直通用；mkv/mp4 的 H264 常为长度前缀封装） */
+/* avcC(H.264) / hvcC(H.265) → Annex-B，并按旧架构规则组装访问单元：
+ *     ① 每个 AU 前注入 AUD；
+ *     ② 参数集只在关键帧前内联，且已内联过就不再重复插。
+ * mkv/mp4 是长度前缀封装，TS / 裸流是起始码封装 —— 必须用 extradata 判定，
+ * 不能靠"头几字节像不像起始码"猜：首 NAL 长度恰为 256..511 时前缀恰是
+ * 00 00 01 XX，会被误判成 Annex-B 原样输出，整帧错位。 */
 struct FgAnnexB {
-    std::vector<uint8_t> paramSets;
-    int lenSize = 4;
+    std::vector<uint8_t> paramSets;   /* Annex-B 形式的参数集（含起始码） */
+    int  lenSize     = 4;             /* 长度前缀字节数 */
+    bool hevc        = false;         /* true = H.265(hvcC) */
+    bool lenPrefixed = false;         /* extradata 表明输入是长度前缀封装 */
 
-    void Init(const uint8_t *ex, int n);
+    void Init(const uint8_t *ex, int n, bool isHevc);
     bool IsAnnexB(const uint8_t *d, int n) const;
     std::vector<uint8_t> Convert(const uint8_t *d, int n, bool bKey);
 };
@@ -50,17 +61,24 @@ template <typename T>
 struct FgRing {
     std::mutex mx;
     std::condition_variable cvPop;
+    std::condition_variable cvSpace;      /* 有空位（PushWait 等待方） */
     std::deque<T> q;
     size_t cap;
 
     explicit FgRing(size_t c) : cap(c) {}
-    void Push(T v);
+    void Push(T v);                       /* 满：丢最旧（实时语义，仅非直通可用） */
+    void PushWait(T v, const std::atomic<bool> &quit);   /* 满：等空位（直通专用，绝不丢帧） */
     T    Pop(int iWaitMs);
     void Clear();
+    size_t Size();                          /* 当前在队数量（节流下限判断用） */
 };
 
-/* 视频帧（YUY2 或 透传 AU） */
-struct FgVideoFrame { std::vector<uint8_t> data; long long ptsUs = 0; bool bKey = false; int w = 0, h = 0; };
+/* 视频帧（YUY2 或 透传 AU）
+ * dtsUs = 解码序时间戳（单调）；ptsUs = 显示序时间戳（有 B 帧时会乱序）。
+ * 与音频播放头做同步/落后判定必须用 dtsUs —— 用 ptsUs 会把"解码在后、显示在前"
+ * 的 B 帧误判成落后帧。 */
+struct FgVideoFrame { std::vector<uint8_t> data; long long ptsUs = 0; long long dtsUs = 0;
+                      bool bKey = false; int w = 0, h = 0; };
 /* 音频块（S16 交错，设备参数） */
 struct FgAudioBlock { std::vector<uint8_t> data; long long ptsUs = 0; };
 
@@ -130,7 +148,7 @@ public:
     int  OpenFile(const char *utf8);                    /* avformat 打开 + 流选择 + 解码器创建 */
     void CloseFile();
     void DecodeLoop();                                  /* 解码线程：按主时钟节流灌双环 */
-    bool MakeVideoSample(AVPacket *pkt, long long ptsUs);
+    bool MakeVideoSample(AVPacket *pkt, long long ptsUs, long long dtsUs);
     bool MakeAudioSample(AVPacket *pkt, long long ptsUs);
 
     /* 供 IVideoSourcePlugin / IAudioSourcePlugin */
@@ -167,6 +185,9 @@ private:
     FgAnnexB annexb;
     bool passthrough;                                   /* true = 压缩帧透传（不解码视频） */
     int  codecV, codecA;
+    /* 直通丢过帧后必须一路丢到下一个关键帧才能恢复送帧：P/B 帧依赖前面的参考帧，
+     * 吞掉中间一帧参考链就断（旧架构 frame_source.h 对同一问题的说明）。 */
+    bool m_needKey;
 
     FgRing<FgVideoFrame*> m_qVideo;
     FgRing<FgAudioBlock*> m_qAudio;
@@ -188,5 +209,9 @@ private:
     std::atomic<ULONGLONG> m_lastAudioDeliveredMs;      /* 最近一次交付时刻（新鲜度） */
     std::atomic<long long> m_lastDecodedAudioUs;        /* 最新解码到的音频位置（开麦对齐用） */
     std::atomic<long long> m_lastPopPtsUs;              /* 最近被消费的视频内容位置（CurPosMs 用） */
+    /* 最近被消费的视频【解码序】位置 —— 音视频同步基准。
+     * 必须用解码序：显示序（PTS）有 B 帧时是乱序的，拿它当基准会把"解码在后、
+     * 显示在前"的 B 帧误判成落后帧丢掉（直通丢一帧就断参考链）。 */
+    std::atomic<long long> m_lastPopDtsUs;
     bool                   m_wasActive;                 /* 解码线程：上次循环的模式（开/关麦） */
 };

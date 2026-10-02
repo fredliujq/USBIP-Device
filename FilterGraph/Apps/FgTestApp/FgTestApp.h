@@ -25,7 +25,15 @@ static const wchar_t FGTA_CAM_NAME[]     = L"FG测试摄像头";
 static const wchar_t FGTA_MIC_NAME[]     = L"FG测试麦克风";
 static const wchar_t FGTA_FRAME_CLASS[]  = L"FgTestAppWnd";
 static const wchar_t FGTA_WINDOW_TITLE[] = L"FilterGraph 测试台";
+/* 框架 DLL 名随配置不同（Debug → -D，Release → -R）。
+ * 【必须随配置切换】写死 fg-D.dll 时，Release 程序在按配置分目录后会直接加载
+ * 失败（各目录只有自己那一套）；混在同一个目录时更隐蔽 —— 会静默加载 Debug
+ * 框架，改了框架代码却测不到。 */
+#ifdef _DEBUG
 static const wchar_t FGTA_FRAMEWORK_DLL[] = L"fg-D.dll";
+#else
+static const wchar_t FGTA_FRAMEWORK_DLL[] = L"fg-R.dll";
+#endif
 
 /* ---- 窗口尺寸（客户区） ---- */
 static const int FGTA_WIN_W = 514;

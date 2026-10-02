@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FilterGraph\Directory.Build.targets
+  ===================================================================
+  本目录树下所有工程自动生成后导入本文件（MSBuild 约定，无需各工程 Import）。
+
+  背景（为什么要按配置分目录）：
+    Debug 与 Release 的插件 DLL 用的是【同一个插件 GUID】。早先两者都输出到
+    bin\filters\，插件管理器按目录枚举、取第一个 GUID 匹配者 —— 结果 Release
+    程序加载到的可能是 Debug 插件（旧代码），改了代码却测不到，非常隐蔽。
+    现改为按配置分目录（与老程序 RunFiles\$(Configuration) 同一套约定）：
+        bin\Debug\            exe / 框架库
+        bin\Debug\filters\    Debug 插件
+        bin\Release\
+        bin\Release\filters\  Release 插件
+    程序启动时的插件目录 = ExeDir()\filters，随配置自动对上，无需改代码。
+
+  本文件的作用：把【运行时依赖 DLL】拷进各配置自己的输出目录。
+  必须做这件事 —— 插件是从 filters\ 子目录 LoadLibrary 的，其依赖（camera /
+  audio / ffmpeg）只按"加载者所在目录（= exe 目录）"搜索，不会搜插件自己的
+  目录；不分目录时它们靠 bin\ 里那一份共用，分目录后每个配置都得有自己的一份。
+  只对显式声明 FgCopyRuntimeDeps=true 的工程（可执行程序）生效：插件工程自己
+  的输出目录是 filters\，拷进去会被插件管理器当成插件枚举（多余且混乱）。
+-->
+<Project>
+  <Target Name="FgCopyRuntimeDeps" AfterTargets="Build" Condition="'$(FgCopyRuntimeDeps)'=='true'">
+    <ItemGroup>
+      <!-- 设备库（camera / audio）：Debug 与 Release 名字不同（-D / -R） -->
+      <!-- camera / audio 都依赖 vcam_log，必须一起拷，否则插件加载失败（无摄像头） -->
+      <_FgDepsDebug Include="D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Debug\camera-D.dll;
+                             D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Debug\audio-D.dll;
+                             D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Debug\vcam_log-D.dll" />
+      <_FgDepsRelease Include="D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Release\camera-R.dll;
+                               D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Release\audio-R.dll;
+                               D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Release\vcam_log-R.dll" />
+      <!-- ffmpeg 运行时（版本固定的 DLL 名） -->
+      <_FgFfmpeg Include="D:\Project\QVDevice\USBDeviceLib\third_party\ffmpeg\bin\avcodec-61.dll;
+                          D:\Project\QVDevice\USBDeviceLib\third_party\ffmpeg\bin\avformat-61.dll;
+                          D:\Project\QVDevice\USBDeviceLib\third_party\ffmpeg\bin\avutil-59.dll;
+                          D:\Project\QVDevice\USBDeviceLib\third_party\ffmpeg\bin\swscale-8.dll;
+                          D:\Project\QVDevice\USBDeviceLib\third_party\ffmpeg\bin\swresample-5.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_FgDepsDebug)"   DestinationFolder="$(OutDir)" Condition="'$(Configuration)'=='Debug'"   SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_FgDepsRelease)" DestinationFolder="$(OutDir)" Condition="'$(Configuration)'=='Release'" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_FgFfmpeg)"      DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

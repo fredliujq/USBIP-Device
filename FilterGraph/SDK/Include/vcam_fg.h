@@ -16,7 +16,13 @@ enum EFgLevel { Level_First=0, Level_Second=1, Level_Normal=10, Level_Last=1000 
 enum EFgVideoFormat { FgVF_None=0, FgVF_YUY2=1, FgVF_NV12=2, FgVF_MJPEG=3, FgVF_H264=4, FgVF_H265=5 };
 enum EFgCodec { FgCodec_None=0, FgCodec_H264=1, FgCodec_H265=2, FgCodec_MJPEG=3, FgCodec_AAC=4, FgCodec_MP2=5, FgCodec_MP3=6 };
 
-struct FgVideoHeader { int iWidth, iHeight, iBitCount, iFps, eFormat; };
+/* 帧标志（FgVideoHeader.iFlags）。
+ * 渲染器据此做"开流首帧必须关键帧 + 关键帧重复窗口"（对齐旧架构
+ * vcam_source.cpp 的接入窗口策略）—— 没有它，渲染器不知道手上这帧是不是
+ * IDR，播放器在任意时刻接入都可能落在 GOP 中间拿到 P 帧而长时间不出图。 */
+#define FG_FRAME_FLAG_KEY   0x01    /* 关键帧：H.264 IDR / H.265 IRAP；解码帧恒置 */
+
+struct FgVideoHeader { int iWidth, iHeight, iBitCount, iFps, eFormat, iFlags; };
 struct FgAudioHeader { int iSamples, iChannels, iBits; };
 
 class CFgPluginInfo {

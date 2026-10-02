@@ -30,7 +30,7 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
-    <OutDir>D:\Project\QVDevice\FilterGraph\bin\filters\</OutDir>
+    <OutDir>D:\Project\QVDevice\FilterGraph\bin\$(Configuration)\filters\</OutDir>
     <IntDir>$(SolutionDir)obj\VideoFileSource\$(Configuration)\</IntDir>
     <TargetName Condition="'$(Configuration)'=='Debug'">fgfilter_vfile-D</TargetName>
     <TargetName Condition="'$(Configuration)'=='Release'">fgfilter_vfile-R</TargetName>

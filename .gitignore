@@ -60,3 +60,6 @@ packages/
 
 # ---- Win7 compat test tree (VS2019/v142 build + run outputs), local only, not tracked ----
 /QVDEviceAll/VS2019/
+
+# ---- 临时诊断目录（日志/媒体样本/临时工具，不入仓）----
+.tmp_v/

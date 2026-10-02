@@ -30,7 +30,7 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
-    <OutDir>D:\Project\QVDevice\FilterGraph\bin\filters\</OutDir>
+    <OutDir>D:\Project\QVDevice\FilterGraph\bin\$(Configuration)\filters\</OutDir>
     <IntDir>$(SolutionDir)obj\UvcSink\$(Configuration)\</IntDir>
     <TargetName Condition="'$(Configuration)'=='Debug'">fgfilter_uvc-D</TargetName>
     <TargetName Condition="'$(Configuration)'=='Release'">fgfilter_uvc-R</TargetName>
@@ -48,8 +48,9 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
-      <AdditionalLibraryDirectories>D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>camera-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Debug'">camera-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Release'">camera-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Windows</SubSystem>
     </Link>
   </ItemDefinitionGroup>

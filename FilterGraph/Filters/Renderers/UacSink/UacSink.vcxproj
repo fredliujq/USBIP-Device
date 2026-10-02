@@ -30,7 +30,7 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
-    <OutDir>D:\Project\QVDevice\FilterGraph\bin\filters\</OutDir>
+    <OutDir>D:\Project\QVDevice\FilterGraph\bin\$(Configuration)\filters\</OutDir>
     <IntDir>$(SolutionDir)obj\UacSink\$(Configuration)\</IntDir>
     <TargetName Condition="'$(Configuration)'=='Debug'">fgfilter_uac-D</TargetName>
     <TargetName Condition="'$(Configuration)'=='Release'">fgfilter_uac-R</TargetName>
@@ -48,8 +48,9 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
-      <AdditionalLibraryDirectories>D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>audio-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>D:\Project\QVDevice\USBDeviceLib\Build\bin\x64\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Debug'">audio-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Release'">audio-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Windows</SubSystem>
     </Link>
   </ItemDefinitionGroup>
