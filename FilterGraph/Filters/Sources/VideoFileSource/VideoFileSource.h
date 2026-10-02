@@ -27,6 +27,7 @@ static const int      FG_AUDIO_RING_CAP   = 32;        /* 音频环容量（块�
 static const long long FG_PACE_LEAD_US    = 400000;    /* 解码领先主时钟的最大超前量 */
 static const int      FG_PACE_SLEEP_MS    = 4;         /* 等主时钟推进的轮询间隔 */
 static const ULONGLONG FG_MIC_FRESH_MS    = 500;       /* 麦克风交付新鲜度：超过视为不在交付 */
+static const ULONGLONG FG_MIC_RESUME_MS   = 1000;      /* 交付中断超过此值，恢复时视为重新开播 */
 static const long long FG_VIDEO_STALE_US  = 80000;     /* 视频帧落后音频已播位置超过此值即丢弃 */
 static const long long FG_US_PER_SEC      = 1000000;   /* 微秒 */
 static const int      FG_BYTES_PER_SAMPLE = 2;         /* S16 */

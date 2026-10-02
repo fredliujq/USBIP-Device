@@ -424,15 +424,21 @@ int CVideoFileSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
 
 int CVideoFileSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
 {
-    /* 开麦切换点（首次交付）：清掉停播期间积压的旧音频块，已播位置对齐到
-     * 当前解码位置 —— 音频从"当前位置"开始送，此后以麦克风为主时钟。 */
-    if (!m_micActive.exchange(true)) {
+    /* 开麦切换点（首次交付 / 中断后恢复）：清掉停播期间积压的旧音频块，
+     * 已播位置对齐到当前解码位置 —— 音频从"当前位置"开始送，此后以麦克风
+     * 为主时钟。不区分这两者会导致第二次播放死锁：播放器关闭期间解码按
+     * 墙钟继续前进，恢复交付时主时钟（已播位置）还停在关闭时刻，差距永不
+     * 闭合 → 解码永久等待 → 画面卡死、无声。 */
+    const ULONGLONG nowMs = GetTickCount64();
+    const bool resumed = !m_micActive.exchange(true) ||
+        (nowMs - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) > FG_MIC_RESUME_MS;
+    if (resumed) {
         m_audioPend.clear(); m_audioPendPos = 0;
         m_qAudio.Clear();
         m_audioPlayedUs.store(m_lastDecodedAudioUs.load(std::memory_order_relaxed),
                               std::memory_order_relaxed);
     }
-    m_lastAudioDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
+    m_lastAudioDeliveredMs.store(nowMs, std::memory_order_relaxed);
     /* 取数窗口（1ms）远小于解码块（AAC 一帧≈23ms）：一次 Pop 出的块在本窗
      * 装不下的部分缓存到 m_audioPend，下次续取——之前直接 delete 整块，
      * 每窗丢 ~95% 数据，声音碎裂。 */
