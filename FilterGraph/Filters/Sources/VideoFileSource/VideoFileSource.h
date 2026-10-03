@@ -33,6 +33,11 @@ static const int      FG_PACE_SLEEP_MS    = 4;         /* 等主时钟推进的�
 static const ULONGLONG FG_MIC_FRESH_MS    = 500;       /* 麦克风交付新鲜度：超过视为不在交付 */
 static const ULONGLONG FG_MIC_RESUME_MS   = 1000;      /* 交付中断超过此值，恢复时视为重新开播 */
 static const long long FG_VIDEO_STALE_US  = 80000;     /* 视频帧落后音频已播位置超过此值即丢弃 */
+/* 开麦对齐时允许补的静音上限。音频内容领先画面的那一段【用静音顶掉】，而不是
+ * 把主时钟跳过去 —— 跳过去会把缓冲里已解码未送出的视频帧整体甩到时钟后面、判成
+ * 落后帧丢掉（264/265 直通丢一帧就断参考链，要一路丢到下一个 IDR → 黑屏数秒）。
+ * 代价只是一次性静音，换来画面不丢帧。 */
+static const long long FG_AUDIO_MAX_SILENCE_US = 600000;
 static const long long FG_US_PER_SEC      = 1000000;   /* 微秒 */
 static const int      FG_BYTES_PER_SAMPLE = 2;         /* S16 */
 static const int      FG_DEFAULT_SAMPLES  = 44100;
@@ -214,6 +219,9 @@ private:
     /* 开麦瞬间"音频环被掏空"时置位：真正送出第一个音频块时再用该块的真实
      * 时间戳锚定主时钟。保证【主时钟 == 实际送出的音频内容位置】这一不变式。 */
     std::atomic<bool>      m_audioAnchorPending;
+    /* 开麦对齐时还需补的静音时长（µs）：>0 期间本窗口不送数据（由 UAC 补静音），
+     * 让主时钟自己追上音频内容位置，避免把时钟跳过去导致视频丢帧。 */
+    std::atomic<long long> m_audioSilenceUs;
     std::atomic<long long> m_lastPopPtsUs;              /* 最近被消费的视频内容位置（CurPosMs 用） */
     /* 最近被消费的视频【解码序】位置 —— 音视频同步基准。
      * 必须用解码序：显示序（PTS）有 B 帧时是乱序的，拿它当基准会把"解码在后、

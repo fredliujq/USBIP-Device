@@ -358,6 +358,7 @@ CVideoFileSource::CVideoFileSource()
     m_audioPlayedUs = 0; m_micActive = false;
     m_lastAudioDeliveredMs = 0; m_lastDecodedAudioUs = 0;
     m_lastVideoDeliveredMs = 0; m_audioAnchorPending = false;
+    m_audioSilenceUs = 0;
     m_lastPopPtsUs = 0; m_lastPopDtsUs = 0; m_wasActive = false;
     m_diagUnderrunCnt = 0; m_diagUnderrunUs = 0; m_diagVideoDrops = 0;
     m_diagLastSec = 0; m_diagAnchorWallUs = 0; m_diagAnchorAudioUs = 0;
@@ -762,9 +763,25 @@ int CVideoFileSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
         if (anchor >= 0) {
             m_audioAnchorPending.store(false, std::memory_order_relaxed);
             m_audioPlayedUs.store(anchor, std::memory_order_relaxed);
+            m_audioSilenceUs.store(0, std::memory_order_relaxed);
+        } else if (vFresh) {
+            /* 环里没有"画面当前位置"对应的音频（音频流起点晚于视频 / 解码刚起步）：
+             * 时钟【停在 lp 不动】，这段用静音顶掉（下面 FillAudio 会直接返回 0，
+             * 由 UAC 补静音），等时钟自己追上音频内容位置再送真实数据。
+             * 绝不把时钟跳到环头块的时间戳 —— 那比 lp 领先约一个解码超前量，
+             * 会把缓冲里的视频帧整体判成落后帧丢掉（直通 → 黑屏数秒）。 */
+            m_audioAnchorPending.store(false, std::memory_order_relaxed);
+            m_audioPlayedUs.store(lp, std::memory_order_relaxed);
+            long long gap = dec - lp;
+            if (gap < 0) gap = 0;
+            if (gap > FG_AUDIO_MAX_SILENCE_US) gap = FG_AUDIO_MAX_SILENCE_US;
+            m_audioSilenceUs.store(gap, std::memory_order_relaxed);
+            anchor = lp;                           /* 仅用于日志 */
         } else {
+            /* 摄像头没在取帧：没有可保护的视频，照旧清空并从解码头开始送 */
             m_audioAnchorPending.store(true, std::memory_order_relaxed);
-            anchor = vFresh ? lp : dec;            /* 仅用于日志 */
+            m_audioSilenceUs.store(0, std::memory_order_relaxed);
+            anchor = dec;                          /* 仅用于日志 */
         }
         /* 同步诊断锚点：从这一刻起，墙钟与音频内容钟应当等速前进，差值即漂移 */
         m_diagAnchorWallUs.store((long long)std::chrono::duration_cast<std::chrono::microseconds>(
@@ -777,6 +794,31 @@ int CVideoFileSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
                (int)m_audioAnchorPending.load(std::memory_order_relaxed));
     }
     m_lastAudioDeliveredMs.store(nowMs, std::memory_order_relaxed);
+    const long long bytesPerSec =
+        (long long)m_audioPara.iSamples * (long long)m_audioPara.iChannels * FG_BYTES_PER_SAMPLE;
+
+    /* 【补静音对齐】见上面 [audio-resume] 的说明：>0 期间本窗口【不送数据】——
+     * UacSink::ProviderFn 会把缺口补成静音 —— 主时钟照常按窗口推进，等它自己追上
+     * 音频内容位置后再送真实数据。这样缓冲里已解码未送出的视频帧一帧都不会被判成
+     * 落后帧丢掉（直通下不会黑屏），代价只是一次性静音。 */
+    if (bytesPerSec > 0) {
+        const long long silUs = m_audioSilenceUs.load(std::memory_order_relaxed);
+        if (silUs > 0) {
+            /* 窗口为 0（异常/未请求）时兜底按 1ms 推进，保证静音计数一定会走完，
+             * 不会永远卡在补静音状态。 */
+            long long winUs =
+                (long long)(iBufferLen > 0 ? iBufferLen : 0) * FG_US_PER_SEC / bytesPerSec;
+            if (winUs <= 0) winUs = 1000;
+            m_audioSilenceUs.store((silUs > winUs) ? (silUs - winUs) : 0,
+                                   std::memory_order_relaxed);
+            m_audioPlayedUs.fetch_add(winUs, std::memory_order_relaxed);
+            m_diagUnderrunCnt.fetch_add(1, std::memory_order_relaxed);
+            m_diagUnderrunUs.fetch_add(winUs, std::memory_order_relaxed);
+            iBufferLen = 0;
+            AvSyncDiag(nowMs);
+            return 0;
+        }
+    }
     /* 取数窗口（1ms）远小于解码块（AAC 一帧≈23ms）：一次 Pop 出的块在本窗
      * 装不下的部分缓存到 m_audioPend，下次续取——之前直接 delete 整块，
      * 每窗丢 ~95% 数据，声音碎裂。 */
@@ -799,8 +841,6 @@ int CVideoFileSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
         delete b;
         have = m_audioPend.size() - m_audioPendPos;
     }
-    const long long bytesPerSec =
-        (long long)m_audioPara.iSamples * (long long)m_audioPara.iChannels * FG_BYTES_PER_SAMPLE;
     const size_t want = (size_t)(iBufferLen > 0 ? iBufferLen : 0);
     const size_t take = (std::min)(have, want);
     if (take > 0) {
