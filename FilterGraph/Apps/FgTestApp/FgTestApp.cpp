@@ -7,24 +7,20 @@
 #include "FgTestApp.h"
 #include <shellapi.h>
 #include <commdlg.h>
-#include <mfapi.h>
-#include <mfobjects.h>
-#include <mfidl.h>          /* IMFMediaSource 等接口定义（mfreadwrite.h 依赖） */
-#include <mfreadwrite.h>
-#include <shobjidl.h>       /* 帧率兜底：MF 对 MKV 常不给，退回属性系统 */
-#include <propkey.h>
 #include <cstdio>
 #include <cstdarg>
+#include <cstring>
 #include <vector>
 #include <algorithm>
+
+extern "C" {
+#include <libavformat/avformat.h>   /* 媒体探测统一走 ffmpeg（与文件源解码同一套库） */
+}
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comdlg32.lib")
-#pragma comment(lib, "mfplat.lib")
-#pragma comment(lib, "mfreadwrite.lib")
-#pragma comment(lib, "mfuuid.lib")
 
 /* 媒体文件 FourCC（推断摄像头格式用）：
  * MP4/MKV 里的 HEVC 既可能是 hvc1/hev1，也可能是 MF 报的 'HEVC'。 */
@@ -305,150 +301,94 @@ void CFgTestApp::OnSelectFile(HWND hwnd)
     }
 }
 
-/* 帧率兜底：读 System.Video.FrameRate（单位是“每千秒帧数”，如 24000 = 24fps） */
-static unsigned FpsFromPropertyStore(const wchar_t *path)
+/* 帧率实测：解前若干视频包，按 DTS（解码序，单调）间隔取中位数，只拆包不解码。
+ * 绝不信容器的名义帧率 —— MKV 的 DefaultDuration 与实际常不符（实测某文件名义被
+ * 写成 12、实际 24），拿它当相机帧率会让相机只有内容一半帧率（慢动作）。 */
+static unsigned FpsFromPackets(AVFormatContext *fmt, int vIdx)
 {
-    IShellItem2 *item = nullptr;
-    if (FAILED(SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&item)))) return 0;
-    ULONG v = 0;
-    unsigned fps = SUCCEEDED(item->GetUInt32(PKEY_Video_FrameRate, &v)) ? (unsigned)((v + 500) / 1000) : 0;
-    item->Release();
-    return fps;
-}
-
-/* MKV 兜底：容器头部 TrackEntry 的 DefaultDuration（EBML 元素 ID 0x23E383，
- * 单位纳秒）—— MF 与属性系统对 MKV 都不给帧率，只能读容器。 */
-static unsigned FpsFromMkvHeader(const wchar_t *path)
-{
-    static const size_t SCAN_BYTES = 256 * 1024;   /* 只看文件头，避开簇数据 */
-    FILE *f = nullptr;
-    if (_wfopen_s(&f, path, L"rb") != 0 || f == nullptr) return 0;
-    std::vector<uint8_t> buf(SCAN_BYTES);
-    size_t n = fread(buf.data(), 1, buf.size(), f);
-    fclose(f);
-
-    for (size_t i = 0; i + 3 < n; ++i) {
-        if (buf[i] != 0x23 || buf[i+1] != 0xE3 || buf[i+2] != 0x83) continue;
-        size_t p = i + 3;
-        uint8_t b0 = buf[p];
-        if (b0 == 0) continue;
-        int lenBytes = 1;                          /* vint：首字节前导零数决定长度 */
-        for (uint8_t m = 0x80; (b0 & m) == 0; m >>= 1) ++lenBytes;
-        if (p + (size_t)lenBytes > n) continue;
-        uint64_t sz = b0 & (0xFF >> lenBytes);
-        for (int k = 1; k < lenBytes; ++k) sz = (sz << 8) | buf[p + k];
-        if (sz == 0 || sz > 8 || p + lenBytes + sz > n) continue;
-        uint64_t dur = 0;
-        for (size_t k = 0; k < sz; ++k) dur = (dur << 8) | buf[p + lenBytes + k];
-        if (dur > 0) {
-            unsigned fps = (unsigned)((1000000000ULL + dur / 2) / dur);
-            if (fps >= 1 && fps <= 240) return fps;
+    static const int MAX_PACKETS = 300;
+    std::vector<int64_t> ts;
+    ts.reserve(MAX_PACKETS);
+    AVPacket *pkt = av_packet_alloc();
+    if (pkt == nullptr) return 0;
+    for (int i = 0; i < MAX_PACKETS * 4 && (int)ts.size() < MAX_PACKETS; ++i) {
+        if (av_read_frame(fmt, pkt) < 0) break;
+        if (pkt->stream_index == vIdx) {
+            int64_t t = (pkt->dts != AV_NOPTS_VALUE) ? pkt->dts : pkt->pts;
+            if (t != AV_NOPTS_VALUE) ts.push_back(t);
         }
+        av_packet_unref(pkt);
     }
-    return 0;
-}
-
-/* 帧率兜底：解复用前 60 个视频包，按时间戳算间隔中位数（只拆包不解码，很轻）。
- * MKV 这类容器既没有 DefaultDuration、MF 也不给帧率时，这是唯一实测办法。 */
-static unsigned FpsFromSamples(IMFSourceReader *reader, DWORD vStream)
-{
-    static const int SAMPLE_COUNT = 60;
-    static const double HNS_PER_SEC = 10000000.0;      /* MF 时间戳单位 100ns */
-    std::vector<LONGLONG> ts;
-    ts.reserve(SAMPLE_COUNT);
-    for (int i = 0; i < SAMPLE_COUNT * 2 && (int)ts.size() < SAMPLE_COUNT; ++i) {
-        DWORD flags = 0;
-        LONGLONG t = 0;
-        IMFSample *s = nullptr;
-        if (FAILED(reader->ReadSample(vStream, 0, nullptr, &flags, &t, &s))) break;
-        if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) { if (s) s->Release(); break; }
-        if (s != nullptr) { ts.push_back(t); s->Release(); }
-    }
+    av_packet_free(&pkt);
     if (ts.size() < 4) return 0;
     /* B 帧下 PTS 乱序、个别长间隔（VFR/首帧）会带偏包络 —— 排序后取间隔中位数 */
     std::sort(ts.begin(), ts.end());
-    std::vector<LONGLONG> d;
+    std::vector<int64_t> d;
     d.reserve(ts.size() - 1);
     for (size_t i = 1; i < ts.size(); ++i)
         if (ts[i] > ts[i-1]) d.push_back(ts[i] - ts[i-1]);
     if (d.empty()) return 0;
     std::sort(d.begin(), d.end());
-    const double delta = (double)d[d.size() / 2];
-    if (delta <= 0) return 0;
-    const unsigned fps = (unsigned)(HNS_PER_SEC / delta + 0.5);
+    const int64_t med = d[d.size() / 2];
+    if (med <= 0) return 0;
+    const double sec = (double)med * av_q2d(fmt->streams[vIdx]->time_base);
+    if (sec <= 0.0) return 0;
+    const unsigned fps = (unsigned)(1.0 / sec + 0.5);
     return (fps >= 1 && fps <= 240) ? fps : 0;
 }
 
-/* 用 Media Foundation 源读取器直读流信息 —— 属性系统不可靠：帧率存的是千分帧
- * （60fps→60000），音频/编码字段常缺；MF 读到的是容器里的真值。 */
+/* ffmpeg 编解码器 → 本程序 FourCC（摄像头格式跟随文件编码用） */
+static unsigned FccOfCodec(enum AVCodecID id)
+{
+    switch (id) {
+    case AV_CODEC_ID_H264:  return FGTA_FCC_H264;
+    case AV_CODEC_ID_HEVC:  return FGTA_FCC_HVC1;
+    case AV_CODEC_ID_MJPEG: return FGTA_FCC_MJPG;
+    default:                return 0;
+    }
+}
+
+/* 用 ffmpeg 探测媒体参数（替代原 Media Foundation 方案）。
+ * 文件源本就用 ffmpeg 解码，探测与解码统一到同一套库、同一个文件，
+ * 既能拿到真实帧率，也去掉"两个真相来源"互相打架的问题。 */
 static bool ProbeMedia(const wchar_t *path, FgMediaInfo &mi)
 {
-    HRESULT hr = MFStartup(MF_VERSION);
-    if (FAILED(hr)) return false;
-    IMFSourceReader *reader = nullptr;
-    hr = MFCreateSourceReaderFromURL(path, nullptr, &reader);
-    if (SUCCEEDED(hr)) {
-        DWORD aStream = (DWORD)-1, vStream = (DWORD)-1;
-        for (DWORD i = 0;; ++i) {
-            IMFMediaType *mt = nullptr;
-            if (FAILED(reader->GetNativeMediaType(i, 0, &mt))) break;   /* 流数到头 */
-            GUID major {};
-            mt->GetMajorType(&major);
-            if (major == MFMediaType_Video && !mi.hasVideo) {
-                UINT32 n = 0, d = 1;
-                GUID sub {};
-                MFGetAttributeSize(mt, MF_MT_FRAME_SIZE, &mi.w, &mi.h);
-                MFGetAttributeRatio(mt, MF_MT_FRAME_RATE, &n, &d);
-                /* 变帧率/容器不给精确帧率时退到上下限（MKV 常见只有区间） */
-                if (n == 0) MFGetAttributeRatio(mt, MF_MT_FRAME_RATE_RANGE_MAX, &n, &d);
-                if (n == 0) MFGetAttributeRatio(mt, MF_MT_FRAME_RATE_RANGE_MIN, &n, &d);
-                mt->GetGUID(MF_MT_SUBTYPE, &sub);
-                mi.fps = d ? (n + d / 2) / d : 0;    /* 四舍五入到整数帧率 */
-                mi.fcc = sub.Data1;                  /* 压缩格式的 Data1 即 FourCC */
-                mi.hasVideo = true;
-                vStream = i;
-            } else if (major == MFMediaType_Audio && !mi.hasAudio) {
-                mi.rate = MFGetAttributeUINT32(mt, MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
-                mi.ch   = MFGetAttributeUINT32(mt, MF_MT_AUDIO_NUM_CHANNELS, 0);
-                mi.hasAudio = true;
-                aStream = i;
-            }
-            mt->Release();
-            if (mi.hasVideo && mi.hasAudio) break;
+    /* 宽字符路径 → UTF-8（ffmpeg 只认 char* 路径） */
+    int u8n = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
+    if (u8n <= 0) return false;
+    std::string utf8((size_t)u8n - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8.data(), u8n, nullptr, nullptr);
+
+    AVFormatContext *fmt = nullptr;
+    if (avformat_open_input(&fmt, utf8.c_str(), nullptr, nullptr) != 0) return false;
+    if (avformat_find_stream_info(fmt, nullptr) < 0) { avformat_close_input(&fmt); return false; }
+
+    const int vIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (vIdx >= 0) {
+        AVStream *vs = fmt->streams[vIdx];
+        if (vs->codecpar->width  > 0) mi.w = (unsigned)vs->codecpar->width;
+        if (vs->codecpar->height > 0) mi.h = (unsigned)vs->codecpar->height;
+        mi.fcc = FccOfCodec(vs->codecpar->codec_id);
+        mi.hasVideo = true;
+        /* 帧率：优先按真实包间隔实测；拿不到再退回容器声明的 avg/r_frame_rate */
+        unsigned fps = FpsFromPackets(fmt, vIdx);
+        if (fps == 0) {
+            AVRational fr = vs->avg_frame_rate;
+            if (fr.num <= 0 || fr.den <= 0) fr = vs->r_frame_rate;
+            if (fr.num > 0 && fr.den > 0) fps = (unsigned)((double)fr.num / fr.den + 0.5);
         }
-        /* HE-AAC 等格式的原生类型报的是核心参数（如 22050Hz 单声道），
-         * 实际输出是 44100Hz 双声道 —— 让解码器协商一次 PCM 拿真实值。 */
-        if (mi.hasAudio && aStream != (DWORD)-1) {
-            IMFMediaType *pcm = nullptr;
-            if (SUCCEEDED(MFCreateMediaType(&pcm))) {
-                pcm->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-                pcm->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-                if (SUCCEEDED(reader->SetCurrentMediaType(aStream, nullptr, pcm))) {
-                    IMFMediaType *cur = nullptr;
-                    if (SUCCEEDED(reader->GetCurrentMediaType(aStream, &cur))) {
-                        UINT32 r = MFGetAttributeUINT32(cur, MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
-                        UINT32 c = MFGetAttributeUINT32(cur, MF_MT_AUDIO_NUM_CHANNELS, 0);
-                        if (r > 0) mi.rate = r;
-                        if (c > 0) mi.ch = c;
-                        cur->Release();
-                    }
-                }
-                pcm->Release();
-            }
-        }
-        /* 容器不给帧率（MKV 常见）：实测前 60 个包的时间戳间隔 */
-        if (mi.hasVideo && mi.fps == 0 && vStream != (DWORD)-1)
-            mi.fps = FpsFromSamples(reader, vStream);
-        reader->Release();
+        if (fps >= 1 && fps <= 240) mi.fps = fps;
     }
-    MFShutdown();
 
-    /* 还拿不到就退属性系统（千分帧），最后读 MKV 容器头 */
-    if (mi.hasVideo && mi.fps == 0)
-        mi.fps = FpsFromPropertyStore(path);
-    if (mi.hasVideo && mi.fps == 0)
-        mi.fps = FpsFromMkvHeader(path);
+    const int aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (aIdx >= 0) {
+        AVStream *as = fmt->streams[aIdx];
+        if (as->codecpar->sample_rate > 0) mi.rate = (unsigned)as->codecpar->sample_rate;
+        if (as->codecpar->ch_layout.nb_channels > 0) mi.ch = (unsigned)as->codecpar->ch_layout.nb_channels;
+        mi.hasAudio = true;
+    }
 
+    avformat_close_input(&fmt);
     return mi.hasVideo || mi.hasAudio;
 }
 
@@ -561,7 +501,7 @@ int CFgTestApp::Run(HINSTANCE hInst, int nCmdShow, int argc, wchar_t **argv)
 
     WNDCLASSW wc;
     memset(&wc, 0, sizeof(wc));
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);   /* 属性系统/文件对话框需要 COM */
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);   /* 文件对话框/Shell 需要 COM（保留） */
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);

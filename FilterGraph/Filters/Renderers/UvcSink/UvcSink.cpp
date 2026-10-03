@@ -67,10 +67,6 @@ int CUvcSink::Start()
     VCAM_CAMERA_DESC d;
     memset(&d, 0, sizeof(d));
     d.Port = (int)m_cfgPort;
-    /* 大分辨率 / 高帧率走 USB3.0 SuperSpeed（对齐老程序 CameraApp 的 -usb3 开关）：
-     * USB2.0 HS 的等时带宽与周期性调度余量小，开麦后还要再占一份，4K@60 容易被
-     * 驱动拒绝推送（BUSY）→ 压缩流丢帧断链 → 黑屏。常规分辨率仍走 USB2.0。 */
-    d.Usb3 = (m_w >= 2560 || m_fps >= 50) ? 1 : 0;
     d.Width = m_w; d.Height = m_h; d.Fps = m_fps;
     d.Format = MapFormat(m_eFormat);
     d.AutoBar = 0;                                    /* 帧由回调供给 —— 纯传输 */

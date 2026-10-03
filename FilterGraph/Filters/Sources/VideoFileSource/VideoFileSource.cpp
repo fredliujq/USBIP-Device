@@ -682,10 +682,17 @@ int CVideoFileSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
          * 播放头会把所有在队视频帧瞬间判成落后帧丢光，直通下必须一路丢到下一个
          * IDR 才恢复（实测跳前 524ms、丢光 23 帧 → 开麦后黑屏数秒）。
          * +1：严格落在最后已送出那一帧之后，它已送出、下一帧才该送。 */
-        const long long anchor = m_lastPopDtsUs.load(std::memory_order_relaxed) + 1;
+        const long long lp = m_lastPopDtsUs.load(std::memory_order_relaxed);
+        const long long dec = m_lastDecodedAudioUs.load(std::memory_order_relaxed);
+        const long long ap = m_audioPlayedUs.load(std::memory_order_relaxed);
+        /* 恢复时主时钟锚点的三层兜底：优先用已送视频帧时间戳 lp；lp 为 0
+         * （恢复瞬间视频环尚未送出过帧）退到音频解码位置 dec；再不行才用
+         * 当前主时钟 ap。+1 使其严格落在最后已送帧之后。
+         */
+        const long long anchor = (lp > 0 ? lp : (dec > 0 ? dec : ap)) + 1;
         m_audioPlayedUs.store(anchor, std::memory_order_relaxed);
-        SrcLog("[audio-resume] anchor=%lld lastDecodedAudio=%lld\n",
-               anchor, m_lastDecodedAudioUs.load(std::memory_order_relaxed));
+        SrcLog("[audio-resume] anchor=%lld lp=%lld dec=%lld ap=%lld\n",
+               anchor, lp, dec, ap);
     }
     m_lastAudioDeliveredMs.store(nowMs, std::memory_order_relaxed);
     /* 取数窗口（1ms）远小于解码块（AAC 一帧≈23ms）：一次 Pop 出的块在本窗
