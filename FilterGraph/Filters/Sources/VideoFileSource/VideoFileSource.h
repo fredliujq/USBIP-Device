@@ -151,6 +151,8 @@ public:
     bool MakeVideoSample(AVPacket *pkt, long long ptsUs, long long dtsUs);
     bool MakeAudioSample(AVPacket *pkt, long long ptsUs);
 
+    long long TrimAudioTo(long long targetUs);           /* 开流对齐：裁剪音频环到指定内容位置 */
+
     /* 供 IVideoSourcePlugin / IAudioSourcePlugin */
     int  FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h);
     int  FillAudio(BYTE *pBuffer, int &iBufferLen);
@@ -208,10 +210,26 @@ private:
     std::atomic<bool>      m_micActive;                 /* 麦克风已开始交付 */
     std::atomic<ULONGLONG> m_lastAudioDeliveredMs;      /* 最近一次交付时刻（新鲜度） */
     std::atomic<long long> m_lastDecodedAudioUs;        /* 最新解码到的音频位置（开麦对齐用） */
+    std::atomic<ULONGLONG> m_lastVideoDeliveredMs;      /* 最近一次视频交付时刻（判断摄像头是否在取帧） */
+    /* 开麦瞬间"音频环被掏空"时置位：真正送出第一个音频块时再用该块的真实
+     * 时间戳锚定主时钟。保证【主时钟 == 实际送出的音频内容位置】这一不变式。 */
+    std::atomic<bool>      m_audioAnchorPending;
     std::atomic<long long> m_lastPopPtsUs;              /* 最近被消费的视频内容位置（CurPosMs 用） */
     /* 最近被消费的视频【解码序】位置 —— 音视频同步基准。
      * 必须用解码序：显示序（PTS）有 B 帧时是乱序的，拿它当基准会把"解码在后、
      * 显示在前"的 B 帧误判成落后帧丢掉（直通丢一帧就断参考链）。 */
     std::atomic<long long> m_lastPopDtsUs;
     bool                   m_wasActive;                 /* 解码线程：上次循环的模式（开/关麦） */
+
+    /* ---- 音视频同步诊断（每秒一条 [AVSYNC]，写 .tmp_v\src.log）----
+     * driftMs > 0 = 墙钟走得比音频内容快 = 声音落后（累积误差，正是"声音越来越
+     * 滞后"的量化指标）；underrun = 源没给够、被补静音的窗口数与折算时长。 */
+    std::atomic<long long> m_diagUnderrunCnt;            /* 窗口欠载次数 */
+    std::atomic<long long> m_diagUnderrunUs;             /* 欠载折算的内容时长 */
+    std::atomic<long long> m_diagVideoDrops;             /* 因落后音频而丢弃的视频帧 */
+    std::atomic<long long> m_diagLastSec;                /* 上次打日志的秒（GetTickCount64/1000） */
+    std::atomic<long long> m_diagAnchorWallUs;           /* 锚点：墙钟（steady_clock 微秒） */
+    std::atomic<long long> m_diagAnchorAudioUs;          /* 锚点：当时的音频已播位置 */
+
+    void AvSyncDiag(ULONGLONG nowMs);                    /* 每秒汇总（FillAudio 调用） */
 };

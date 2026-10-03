@@ -59,11 +59,18 @@ typedef struct _MicSlot {
     volatile LONG    volume;       /* 0..100，100 = 原始音量（VCamMicSetVolume） */
     /* PUSH 精确平均速率：44100 等 1ms 字节数不整除（44100*2*2/1000=176.4），
      * 固定送整数部分（176）会少送 0.23% —— 音频变调、播放头落后墙钟，
-     * 以音频为时钟的视频帧率跟着少 0.2（实测 bug）。改为按"累计节拍 ×
-     * 每秒字节 / 1000"算应送总量，差值即本拍字节数（176/177 交替），平均精确。
-     * streaming 0->1 边沿重置计数：关流期间不送数据，不重置会把欠账一口气补上。 */
-    ULONGLONG        pushTicks;
-    ULONGLONG        pushBytes;
+     * 以音频为时钟的视频帧率跟着少 0.2（实测 bug）。
+     *
+     * 【基准必须是墙钟，不是节拍计数】原先按"累计节拍 × 每秒字节 / 1000"算应送
+     * 量，等于把节拍数当时间基准：waitable timer 的 1ms 有约 0.7% 开销（实测
+     * ~993 拍/秒），这个误差会整体带进音频速率 → 每秒少送约 0.9% → 播放头落后
+     * 墙钟（实测漂移 ~6ms/秒，90 秒后声音落后半秒）。改为按【真实经过时间
+     * （QPC）】算应送总量，节拍快慢不再影响平均速率。
+     * streaming 0->1 边沿重置：关流期间不送数据，不重置会把欠账一口气补上。 */
+    ULONGLONG        pushTicks;      /* 仅诊断：实际节拍数 */
+    ULONGLONG        pushBytes;      /* 已送字节（对账用） */
+    LONGLONG         pushStartQpc;   /* 本次开流的墙钟起点 */
+    LONGLONG         pushFreq;       /* QPC 频率 */
     int              pushWasStreaming;
     volatile LONG    streaming;
     volatile LONG    quit;
@@ -278,37 +285,52 @@ static DWORD WINAPI MicPushThread(LPVOID param)
         if (pcm == NULL) break;
         /* 精确平均速率（见 MicSlot 注释）：本拍字节数 = 应送总量 - 已送总量 */
         if (!s->pushWasStreaming) {
-            s->pushTicks = 0;
-            s->pushBytes = 0;
+            LARGE_INTEGER q0, f0;
+            QueryPerformanceCounter(&q0);
+            QueryPerformanceFrequency(&f0);
+            s->pushStartQpc = q0.QuadPart;
+            s->pushFreq     = (f0.QuadPart > 0) ? f0.QuadPart : 1000LL;
+            s->pushTicks    = 0;
+            s->pushBytes    = 0;
             s->pushWasStreaming = 1;
         }
         /* 每拍推一包（窗口对账式补推已回退：突发多包会被驱动的 PUSH 槽位
          * 覆盖/丢弃，内容跳变 → 声音不正常）。 */
-        ++s->pushTicks;
+        ++s->pushTicks;                       /* 仅诊断：实际节拍数 */
         {
-            const ULONGLONG bps    = (ULONGLONG)s->rate * s->ch * (s->bits / 8UL);
-            const ULONGLONG target = s->pushTicks * bps / 1000ULL;
-            ULONG send = (ULONG)(target - s->pushBytes);
+            const ULONGLONG bps = (ULONGLONG)s->rate * s->ch * (s->bits / 8UL);
+            /* 【应送总量按墙钟算】见 MicSlot 里 pushStartQpc 的注释：
+             * 用节拍计数当基准会把 timer 的 ~0.7% 开销带进速率，导致每秒少送、
+             * 播放头持续落后。用真实经过时间算 target，节拍快慢不影响平均速率。 */
+            LARGE_INTEGER nowQ;
+            ULONGLONG     elapsedUs = 0;
+            QueryPerformanceCounter(&nowQ);
+            if (s->pushFreq > 0)
+                elapsedUs = (ULONGLONG)((nowQ.QuadPart - s->pushStartQpc) * 1000000LL /
+                                        s->pushFreq);
+            const ULONGLONG target = (ULONGLONG)(elapsedUs * bps / 1000000ULL);
+            ULONG send = (target > s->pushBytes) ? (ULONG)(target - s->pushBytes) : 0;
             {
-                /* 【必须对齐到样本帧】frameBytes = ch*2。上一步的精确平均会让
-                 * send 在 176/177 间交替 —— 177 是奇数，解码器字节流被消费到
-                 * 样本中间，之后所有样本错位一个字节 = 全程噪音（实测 bug）。
-                 * 向下取整到帧边界，余数留在差额里由后续节拍自然补齐。 */
+                /* 【必须对齐到样本帧】frameBytes = ch*2：半帧会让解码器整个字节流
+                 * 错位一个字节 = 全程噪音（实测 bug）。
+                 * 向下取整即可 —— 现在 target 由墙钟连续推进，取整余下的差额会
+                 * 留在 (target - pushBytes) 里，下一拍自然补上，不会累积丢失。 */
                 const ULONG frameBytes = s->ch * (s->bits / 8UL);
                 if (frameBytes > 0)
                     send -= send % frameBytes;
             }
-            if (send == 0)                send = s->bytesPerMs;      /* 理论不可达，兜底 */
-            if (send > s->bytesPerMs * 2) send = s->bytesPerMs * 2;  /* 欠账上限 */
+            if (send > s->bytesPerMs * 4) send = s->bytesPerMs * 4;  /* 欠账上限 */
             if (send > 4096)              send = 4096;               /* pcm 缓冲上限 */
-            MicGenPcm(s, pcm, send);
-            err = MicPushIso(s, pcm, send);
-            /* 失败也计入已送：这一拍的内容就是丢了，播放头照常推进（与旧行为
-             * 一致），不要下拍猛补 —— 补会破坏 1ms 节奏产生更多空包。 */
-            s->pushBytes += send;
-            if (err != 0) {
-                VCamLogLine("[VCamMic] port=%lu PushIso 失败 err=%ld", s->port, (long)err);
-                Sleep(5);
+            if (send > 0) {
+                MicGenPcm(s, pcm, send);
+                err = MicPushIso(s, pcm, send);
+                /* 失败也计入已送：这一拍的内容就是丢了，播放头照常推进（与旧行为
+                 * 一致），不要下拍猛补 —— 补会破坏 1ms 节奏产生更多空包。 */
+                s->pushBytes += send;
+                if (err != 0) {
+                    VCamLogLine("[VCamMic] port=%lu PushIso 失败 err=%ld", s->port, (long)err);
+                    Sleep(5);
+                }
             }
         }
         if (hTimer != NULL) WaitForSingleObject(hTimer, INFINITE);
