@@ -129,10 +129,12 @@ copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</
     <ClCompile Include="CompositeUvcSink.cpp" />
     <ClCompile Include="CompositeMjpeg.cpp" />
     <ClCompile Include="CompositeColorbar.cpp" />
+    <ClCompile Include="CompositeEncoder.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CompositeSource.h" />
     <ClInclude Include="CompositeColorbar.h" />
+    <ClInclude Include="CompositeEncoder.h" />
     <ClInclude Include="CompositeInternal.h" />
     <ClInclude Include="CompositeUvcSink.h" />
     <ClInclude Include="CompositeMjpeg.h" />

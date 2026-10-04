@@ -36,12 +36,10 @@ struct CameraCfg {
     std::string uvcVersion;
     std::string usbVersion;
     std::string driver;      // 本地挂载用驱动："auto" / "vcambus" / "usbip-win2"（空 = auto）
-    // 本地挂载用哪套媒体源引擎（仅 type=local 有意义）：
-    //   "vcambus"（默认）= camera 库自带的源引擎（VCamCameraOpenSource），支持彩条与播放列表；
-    //   "composite"      = 复合库（composite-D.dll，源+推流自 FilterGraph 移植），
-    //                      音视频同源同播放头，只播单个文件、不支持彩条。
-    // 两种实现的虚拟设备（VCAM_CAMERA_DESC）与端口分配完全一致，可混用。
-    std::string engine = "vcambus";
+    // 本地挂载的媒体源引擎：现在只有复合库（composite-D.dll，源 + 推流自
+    // FilterGraph 移植）：音视频同源同播放头，支持播放列表与彩条。
+    // 字段保留只为兼容旧配置（旧值 "vcambus" 会被忽略）。
+    std::string engine = "composite";
     CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
 
     // ---- 虚拟麦克风（UAC，可选）----

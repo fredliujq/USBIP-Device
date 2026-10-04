@@ -2,8 +2,8 @@
 //  vcam_device_common.h
 //  VNewCamBackend - 本地摄像头后端共用的小工具
 //
-//  原先这些函数住在 vcambus_device.cpp 的匿名 namespace 里；现在有第二个本地后端
-//  （CompositeDevice，走复合库推流）要用同一套，抽出来避免各抄一份。
+//  原先这些函数住在（已删除的）vcambus_device.cpp 的匿名 namespace 里；复合后端
+//  （CompositeDevice）要用同一套，抽出来避免各抄一份。
 //
 #pragma once
 

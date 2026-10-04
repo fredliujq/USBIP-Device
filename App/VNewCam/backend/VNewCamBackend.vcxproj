@@ -182,12 +182,10 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
     <ClCompile Include="src\Config.cpp" />
     <ClCompile Include="src\DriverManager.cpp" />
     <ClCompile Include="src\IpcServer.cpp" />
-    <!-- 本地摄像头只保留 vcambus 后端（VcamBusDevice）；usbip-win 本地 vhci
-         模式、urb_handler/core_bridge/uvc_desc_dyn 已移除（只留网络摄像头模式）。
-         colorbar / frame_source / VideoDecoder / H264Encoder / MjpegEncoder 等
-         源码在 USBDeviceLib\Camera，编成 camera-D/R.dll，此处不编译。 -->
-    <ClCompile Include="src\engine\local\vcambus_device.cpp" />
-    <!-- 本地第二条路：复合库后端（engine=composite）+ 两个后端共用的小模块 -->
+    <!-- 本地摄像头只有一个后端：复合库（CompositeDevice）。旧的 vcambus 后端
+         （VcamBusDevice + camera 库自带源引擎）已随 Camera 库瘦身一起删除；
+         usbip-win 本地 vhci 模式、urb_handler/core_bridge/uvc_desc_dyn 也已移除
+         （本地只留复合设备，网络只留 USB/IP）。 -->
     <ClCompile Include="src\engine\local\composite_device.cpp" />
     <ClCompile Include="src\engine\local\vcam_port_pool.cpp" />
     <ClCompile Include="src\engine\local\vcam_device_common.cpp" />
@@ -202,7 +200,6 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
     <ClInclude Include="src\IpcServer.h" />
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\Protocol.h" />
-    <ClInclude Include="src\engine\local\vcambus_device.h" />
     <ClInclude Include="src\engine\local\composite_device.h" />
     <ClInclude Include="src\engine\local\vcam_port_pool.h" />
     <ClInclude Include="src\engine\local\vcam_device_common.h" />

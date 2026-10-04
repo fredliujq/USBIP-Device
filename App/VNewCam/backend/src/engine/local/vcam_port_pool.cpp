@@ -1,6 +1,6 @@
 //
 //  vcam_port_pool.cpp
-//  VNewCamBackend - vcambus 端口分配器（实现；原在 vcambus_device.cpp 的匿名
+//  VNewCamBackend - vcambus 端口分配器（实现；原在已删除的 vcambus 后端的匿名
 //  namespace 里，为让复合后端共用而抽出，逻辑一字未改）。
 //
 #include "vcam_port_pool.h"

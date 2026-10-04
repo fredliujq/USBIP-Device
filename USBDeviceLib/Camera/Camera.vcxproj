@@ -105,17 +105,13 @@
     vcambus 两条路径共用同一份实现。
     依赖：avformat / avcodec / avutil / swscale（静态库不链接，由宿主链接）。
   -->
-  <!-- 编解码 / 彩条已迁到共用库 MediaCommon（见下方 ProjectReference），
-       这里只保留本地摄像头专有实现。头文件不列为工程条目（只 include）。 -->
+  <!-- 本库只做设备 / 传输层：挂载虚拟 UVC 摄像头、应答 UVC 控制、把调用方交来
+       的帧切 ISO 包推给驱动。媒体源（解码 / 彩条 / 播放列表 / 推帧节拍）已随
+       vcam_source.cpp 一起移除，由复合库（composite-D.dll）自带。
+       头文件不列为工程条目（只 include）。 -->
   <ItemGroup>
     <ClCompile Include="uvc_control.c" />
     <ClCompile Include="vcam_camera.c" />
-    <ClCompile Include="vcam_source.cpp" />
-  </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="..\MediaCommon\MediaCommon.vcxproj">
-      <Project>{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}</Project>
-    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="uvc_control.h" />

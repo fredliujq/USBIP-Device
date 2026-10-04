@@ -23,10 +23,22 @@ public:
     CCompositeSink(CCompositeSource *src) : m_src(src) {}
 
     void SetBitmapInfo(const FgVideoHeader &h);          /* 宽/高/fps/格式 */
+    /* 第二路输出格式（FgVF_*；< 0 = 单格式）。必须在 Attach 之前设 ——
+     * 它决定描述符是单路还是双路（见 MapFormatDual）。 */
+    void SetFormat2(int eFormat2) { m_eFormat2 = eFormat2; }
     int  Attach(const COMP_CAM_DESC *d, int *outPort);   /* = CUvcSink::Start 的挂载部分 */
     void Detach();
     int  Start();
     void Stop();
+
+    /* 主机是否已打开本摄像头（= 外部应用正在播）。由库内 UVC 开/关流事件维护，
+     * 供调用方查询"是否在播"（Camera 库的 VCamCameraIsStreaming 已废弃）。 */
+    int  HostOpen() const { return hostOpen.load() ? 1 : 0; }
+
+    /* 主机当前 COMMIT 选定的输出格式（库内域 FgVF_*）；-1 = 未知
+     * （未开流 / 查询失败 / 非双格式）。双格式出口按它决定这一帧该编成什么。
+     * 内部节流 250ms（与设备层的格式查询节流一致），可按帧调用。 */
+    int  HostSelectedFmt();
 
 private:
     void Loop();                                         /* = CUvcSink::Loop */
@@ -38,14 +50,20 @@ private:
     void ResetWindow();
     bool IsCompressed() const;                           /* H.264 / H.265 需要"首帧必须关键帧" */
     bool NeedsIdrHold() const;                           /* H.264 / H.265 重复推 IDR */
-    static int MapFormat(int e);                         /* 库内格式 → 摄像头库 Format */
+    static int MapFormat(int e);                         /* 库内格式 → 摄像头库 Format（单格式） */
+    /* 单/双格式 → 摄像头库 VCAM_CAMERA_DESC.Format（0/1/2/5 单路，3/6/7 双路） */
+    static int MapFormatDual(int e1, int e2);
     static void CALLBACK CamStateThunk(unsigned long port, VCAM_CAMERA_STATE st, void *ctx);
     void OnHostState(int iState);
 
     CCompositeSource *m_src;
 
     int   m_w = 1920, m_h = 1080, m_fps = 30, m_eFormat = FgVF_MJPEG;
+    int   m_eFormat2 = -1;                               /* 第二路输出格式（<0 = 单格式） */
     unsigned long m_port = 0;
+    /* 主机选定格式的缓存（HostSelectedFmt 用；只推流线程触碰） */
+    int       m_hostFmt = -1;
+    ULONGLONG m_hostFmtTick = 0;
     std::atomic<bool> hostOpen{ false };                 /* 主机已打开摄像头（状态回调线程写） */
     bool m_lastHostOpen = false;                         /* 仅推流线程：上次的开流状态（边沿判断） */
     std::vector<uint8_t> m_buf;

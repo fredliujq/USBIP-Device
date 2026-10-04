@@ -7,7 +7,7 @@
 //  架构：
 //    [控制器 CameraManager]  只依赖 ICamTransport，不感知底层是本地还是网络；
 //                            只在"按类型创建实现"这一处知道具体类型。
-//    [后端]  VcamBusDevice      = 本地 vcambus 总线（engine/local）
+//    [后端]  CompositeDevice    = 本地 vcambus 总线（engine/local，复合库）
 //            UsbipCameraDevice  = 网络 USB/IP（engine/net）
 //
 //  新增一种后端只需实现 ICamTransport，控制器无需改动。
@@ -79,8 +79,8 @@ struct CamConfig {
     int prebufferFrames = 0;
 
     // ---- 虚拟麦克风（UAC，可选）----
-    // 仅本地 vcambus 引擎使用：audioEnabled=1 时额外挂一台 CC20 音频设备，
-    // 音源取视频文件播放列表的首个文件的音轨。
+    // 仅本地（复合设备）使用：audioEnabled=1 时额外挂一台 CC20 音频设备，
+    // 音源与视频同源同播放头（未配视频文件 = 彩条 + 静音）。
     bool audioEnabled  = false;
     int  audioRate     = 48000;   // 采样率 Hz
     int  audioChannels = 1;       // 声道数（1/2）

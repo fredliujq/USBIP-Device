@@ -72,7 +72,9 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
       <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;..\..\USBDeviceLib\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>composite-D.lib;camera-D.lib;audio-D.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;avformat.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- composite-D.lib：设备挂载与推流都在复合库里（camera 库只剩设备层，
+           由复合库自己调用，本程序不再直接链接它）。 -->
+      <AdditionalDependencies>composite-D.lib;audio-D.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;avformat.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -95,7 +97,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
       <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;..\..\USBDeviceLib\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>composite-R.lib;camera-R.lib;audio-R.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;avformat.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>composite-R.lib;audio-R.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;avformat.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>

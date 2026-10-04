@@ -672,24 +672,8 @@ FillProbeCommit48(
     /* remaining extension = 0 */
 }
 
-/* ---- 彩条 YUY2 生成（8 条 SMPTE 彩条） ---- */
-static inline void
-FillSmpteColorBarsYUY2(
-    _Out_writes_bytes_(W * H * 2) UCHAR *Dst,
-    _In_ ULONG W, _In_ ULONG H)
-{
-    static const UCHAR kY[8] = { 235, 210, 170, 145, 106, 81, 41, 16 };
-    static const UCHAR kU[8] = { 128, 16, 166, 54, 202, 90, 240, 128 };
-    static const UCHAR kV[8] = { 128, 146, 16, 34, 222, 240, 110, 128 };
-    for (ULONG y = 0; y < H; y++) {
-        UCHAR *row = Dst + (SIZE_T)y * (SIZE_T)W * 2ULL;
-        for (ULONG x = 0; x < W; x++) {
-            ULONG bar = (x * 8UL) / W;
-            if (bar > 7) bar = 7;
-            row[2 * x + 0] = kY[bar];
-            row[2 * x + 1] = (x & 1) ? kV[bar] : kU[bar];
-        }
-    }
-}
+/* 注：这里原有 FillSmpteColorBarsYUY2（8 条 SMPTE 彩条 YUY2 生成），随库内
+ * AutoBar 彩条推帧线程一起移除 —— 彩条现在由调用方提供（复合库的
+ * CompositeColorbar，用 MediaCommon\colorbar.c 的动态彩条）。 */
 
 #endif /* UVC_TABLES_H */

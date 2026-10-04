@@ -103,7 +103,7 @@ void frame_source_colorinfo(const frame_source_t* src,
         colorRange, colorSpace, colorPrimaries, colorTrc);
 }
 
-// 日志出口转发给统一管线：Camera 侧在 VCamCameraOpenSource 里注入 vcam_log，
+// 日志出口转发给统一管线：宿主通过 vcam_log 注入出口，
 // 帧源/解码/编码的失败照旧进宿主日志并推给 UI。
 frame_source_t* frame_source_open_playlist_audio(const char* const* paths, int count,
                                                  int w, int h, int fps,

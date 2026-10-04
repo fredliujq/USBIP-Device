@@ -312,8 +312,8 @@ size_t H264Encoder::encode(const uint8_t* yuy2, uint8_t* out, size_t outCap, boo
         e->frame->pict_type = AV_PICTURE_TYPE_NONE;
         // e->frame is REUSED across calls, so the key flag has to be cleared
         // explicitly. Leaving it set makes every frame after the first forced
-        // IDR an IDR too — and the first frame is always forced (see
-        // vcambus_device.cpp: first frame counts as a format change). Every
+        // IDR an IDR too — and the first frame after a format change is always
+        // forced (callers pass forceKey on it). Every
         // access unit then becomes a full I-frame, an order of magnitude
         // larger than the P-frames the ISO pipe is sized for, so frames stop
         // fitting in one frame period and get overwritten mid-send -> the

@@ -1,7 +1,7 @@
 //
 //  vcam_device_common.cpp
 //  VNewCamBackend - 本地摄像头后端共用的小工具（实现）
-//  代码从 vcambus_device.cpp 原样搬过来，逻辑未改。
+//  代码从（已删除的）vcambus 后端原样搬过来，逻辑未改。
 //
 #include "vcam_device_common.h"
 

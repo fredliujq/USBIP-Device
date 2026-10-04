@@ -52,6 +52,47 @@ int CCompositeSink::MapFormat(int e)
     }
 }
 
+/* 单/双格式 → 摄像头库 VCAM_CAMERA_DESC.Format。编码与 vcam_camera.c 的 switch 一一对应：
+ *   0=YUY2 1=MJPEG 2=H264 3=MJPEG+H264 4=NV12 5=H265 6=H264+MJPEG 7=H265+MJPEG
+ * 三种双格式组合都声明成"压缩腿 + MJPEG 腿"：能解压缩格式的主机取压缩腿，
+ * 解不了的取 MJPEG 腿（哪些应用支持哪种未做穷举，本库不作断言）。
+ * 不支持的组合（如 YUY2+MJPEG）落回单格式 e1。 */
+int CCompositeSink::MapFormatDual(int e1, int e2)
+{
+    if (e2 >= 0) {
+        if (e1 == FgVF_H264  && e2 == FgVF_MJPEG) return 6;
+        if (e1 == FgVF_H265  && e2 == FgVF_MJPEG) return 7;
+        if (e1 == FgVF_MJPEG && e2 == FgVF_H264)  return 3;
+    }
+    return MapFormat(e1);
+}
+
+/* 主机当前 COMMIT 选中的那一路（库内域）。双格式槽位才有意义；设备层的
+ * VCamCameraGetStreamCfg 已按 250ms 节流刷新，这里再加一层同长度缓存，
+ * 免得每帧都去拿锁。返回 -1 = 未知，调用方保持原格式（不会推错编码）。 */
+int CCompositeSink::HostSelectedFmt()
+{
+    if (m_port == 0) return -1;
+    const ULONGLONG now = GetTickCount64();
+    if (m_hostFmtTick != 0 && now - m_hostFmtTick < 250ULL) return m_hostFmt;
+    m_hostFmtTick = now;
+
+    VCAM_STREAM_CFG cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    if (VCamCameraGetStreamCfg(m_port, &cfg) != 0 || cfg.NumFormats < 2) {
+        m_hostFmt = -1;
+        return -1;
+    }
+    switch (cfg.Format) {
+    case VCAM_FMT_YUY2:  m_hostFmt = FgVF_YUY2;  break;
+    case VCAM_FMT_MJPEG: m_hostFmt = FgVF_MJPEG; break;
+    case VCAM_FMT_H264:  m_hostFmt = FgVF_H264;  break;
+    case VCAM_FMT_H265:  m_hostFmt = FgVF_H265;  break;
+    default:             m_hostFmt = -1;         break;   /* NV12 等本库不出 */
+    }
+    return m_hostFmt;
+}
+
 /* 推一帧（含背压重试）。对齐旧架构 vcam_source.cpp 的 PushFrame：
  * 驱动 PendingBuffer 满时返回 ERROR_BUSY(170)，sleep 1ms 重试；到点放弃 ——
  * 主机关流后 pending 无人消费会一直 BUSY，不给上限的话本线程永远回不到
@@ -105,8 +146,7 @@ int CCompositeSink::Attach(const COMP_CAM_DESC *d, int *outPort)
     cd.Width  = (ULONG)m_w;
     cd.Height = (ULONG)m_h;
     cd.Fps    = (ULONG)m_fps;
-    cd.Format = MapFormat(m_eFormat);
-    cd.AutoBar = 0;                         /* 帧由回调供给 —— 纯传输 */
+    cd.Format = MapFormatDual(m_eFormat, m_eFormat2);   /* 单格式 / 双格式（见该函数说明） */
     cd.StateCallback = CamStateThunk;
     cd.CbCtx = this;
     cd.UvcVersion = 150;                    /* 0 = 默认 1.5，与加该字段前一致 */

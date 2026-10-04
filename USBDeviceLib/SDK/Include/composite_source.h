@@ -64,6 +64,18 @@ VCAM_COMPOSITE_API void               composite_close(composite_source_t* s);
 /* ---- 输出参数（必须在 composite_start 之前设置）----
  * format: COMP_VIDEO_FORMAT；w/h/fps 为期望输出（非直通时库内缩放/转码）。 */
 VCAM_COMPOSITE_API void composite_set_video_out(composite_source_t* s, int w, int h, int fps, int format);
+
+/* 第二路输出格式（双格式）：UVC 描述符同时声明两路，主机按自己的解码能力
+ * COMMIT 选一路；库按选中的那一路出帧（选 YUY2 直出，其余现场编码）。
+ * 与 composite_set_video_out 的 format 一起构成描述符的 idx1 / idx2。
+ * 只有三种组合会被接受（与设备层 VCAM_CAMERA_DESC.Format 3/6/7 一一对应）：
+ *   (H.264, MJPEG) / (MJPEG, H.264) / (H.265, MJPEG)
+ * 其余组合落回单格式（按 idx1 声明一路）。
+ * 传 -1 = 关闭双格式（默认）。必须在 composite_start 之前调用 —— 源打开时要按
+ * "单格式还是双格式"决定是否直通（双格式强制解码，见下），start 之后设已来不及。
+ * 【注意】双格式下库不做压缩直通（两路都可能被选中，必须始终持有解码画面），
+ * 因此源是 H.264/H.265 时也会解码，CPU 比单格式直通高一些。 */
+VCAM_COMPOSITE_API void composite_set_video_out2(composite_source_t* s, int format2);
 VCAM_COMPOSITE_API void composite_set_audio_out(composite_source_t* s, int rate, int channels);
 VCAM_COMPOSITE_API void composite_get_video_out(composite_source_t* s, COMP_VIDEO_HEADER* h);
 
@@ -77,8 +89,8 @@ VCAM_COMPOSITE_API void composite_set_mjpeg_quality(composite_source_t* s, int q
  *   count <= 0 或 pathsUtf8 == NULL  → 清空列表 = 【彩条模式】（未配视频文件时的
  *   回退画面：动态彩条，横向白游标 + 底部帧计数带）。彩条按当前输出格式现场编码，
  *   YUY2 / MJPEG / H.264 / H.265 都支持。
- *   运行期可调：当前文件播到末尾（EOF）后才按新列表继续，不打断正在播的文件 ——
- *   与 Camera 库的 VCamCameraSetSourcePlaylist 同语义。 */
+ *   运行期可调：当前文件播到末尾（EOF）后才按新列表继续，不打断正在播的文件
+ *   （原来的 camera 库源引擎也是这个语义）。 */
 VCAM_COMPOSITE_API void composite_set_playlist(composite_source_t* s,
                                                const char* const* pathsUtf8, int count);
 
@@ -95,6 +107,10 @@ VCAM_COMPOSITE_API void composite_pause(composite_source_t* s, int bPause);
 VCAM_COMPOSITE_API int  composite_seek_ms(composite_source_t* s, int ms);
 VCAM_COMPOSITE_API int  composite_duration_ms(const composite_source_t* s);
 VCAM_COMPOSITE_API int  composite_pos_ms(const composite_source_t* s);
+
+/* 主机是否已打开本摄像头（= 外部应用正在播）：1 / 0。由库内的 UVC 开/关流
+ * 事件维护 —— 调用方查"是否在播"用它（Camera 库的 VCamCameraIsStreaming 已废弃）。 */
+VCAM_COMPOSITE_API int  composite_is_streaming(composite_source_t* s);
 
 /* ---- 取数（由推流侧按帧率 / 1ms 窗口调用）----
  * 见文件头"取数语义"。 */

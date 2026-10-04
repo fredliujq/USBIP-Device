@@ -14,12 +14,15 @@
     <ClCompile Include="vcam_camera.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="vcam_source.cpp">
+    <ClCompile Include="uvc_control.c">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="uvc_tables.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="uvc_control.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

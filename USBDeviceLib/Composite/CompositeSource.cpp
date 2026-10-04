@@ -324,6 +324,8 @@ CCompositeSource::CCompositeSource()
     sws = nullptr; swr = nullptr;
     swrDirty = true; swsW = 0; swsH = 0; swsFmt = -1;
     passthrough = false; codecV = codecA = 0;
+    m_srcFmt = -1;
+    m_reqFmt.store(-1, std::memory_order_relaxed);
     m_needKey = false;
     m_audioPendPos = 0;
     quit = false; paused = false;
@@ -376,11 +378,17 @@ int CCompositeSource::OpenFile(const char *utf8)
                     codecV == FgCodec_H265);
         vStart = av_rescale_q(vs->start_time != AV_NOPTS_VALUE ? vs->start_time : 0,
                               vs->time_base, { 1, FG_US_PER_SEC });
-        /* 与 VideoFileSource 一致：只有 H.264 / H.265 才直通（压缩帧透传不解码）。
-         * MJPEG 不是直通路径 —— 它在 FilterGraph 里是由【MJPEG 编码滤镜】从 YUY2
-         * 编出来的，本库同样在 FillVideo 出口做（见 m_mjpeg.MakeEffect）。 */
-        passthrough = (m_outVideo.eFormat == FgVF_H264 && codecV == FgCodec_H264)
-                   || (m_outVideo.eFormat == FgVF_H265 && codecV == FgCodec_H265);
+        /* 源的编码（库内域）：只有 H.264 / H.265 能与"同名输出格式"配成直通
+         * （压缩帧原样透传，完全不解码）。MJPEG 源不在此列 —— 本库的 MJPEG 一直
+         * 走"解码 → 现场编"（与 FilterGraph 的 MJPEG 编码滤镜同一路），保持原行为。 */
+        m_srcFmt = (codecV == FgCodec_H264) ? FgVF_H264
+                 : (codecV == FgCodec_H265) ? FgVF_H265
+                 : -1;
+        /* 【单格式】打开文件时就把"直通还是解码"定死（与以前完全一致）。
+         * 【双格式】不能定死：描述符声明了两路，主机可能选任意一路 ——
+         * 选中"源编码"那一路就直通（零解码开销、画质无损），选另一路才解码，
+         * 见 UsePassthroughNow()。 */
+        passthrough = !IsDualFormat() && (m_srcFmt >= 0 && m_outVideo.eFormat == m_srcFmt);
         if (m_outVideo.iWidth <= 0) {
             m_outVideo.iWidth  = vs->codecpar->width;
             m_outVideo.iHeight = vs->codecpar->height;
@@ -399,8 +407,10 @@ int CCompositeSource::OpenFile(const char *utf8)
 
     /* 创建解码器上下文：视频仅非透传（要解码）时需要；音频始终需要。
      * frame 由 MakeVideoSample / MakeAudioSample 共用。缺了它们，解码路径
-     * 上 avcodec_send_packet(nullptr) 直接访问违例（已实测崩溃）。 */
-    if (vIdx >= 0 && !passthrough) {
+     * 上 avcodec_send_packet(nullptr) 直接访问违例（已实测崩溃）。
+     * 【双格式】即使当前选中的是直通那一路也要建解码器 —— 主机随时可能切到
+     * 另一路（MJPEG），届时必须有解码链可用。 */
+    if (vIdx >= 0 && (!passthrough || IsDualFormat())) {
         const AVCodec *vc = avcodec_find_decoder(fmt->streams[vIdx]->codecpar->codec_id);
         vctx = avcodec_alloc_context3(vc);
         avcodec_parameters_to_context(vctx, fmt->streams[vIdx]->codecpar);
@@ -433,8 +443,11 @@ void CCompositeSource::CloseFile()
     vIdx = aIdx = -1;
     loopOffsetUs = 0;
     m_needKey = false;            /* 源已关：下次开流重新按"首帧必须关键帧"走 */
-    /* MJPEG 编码器随源一起释放（换文件后分辨率多半不同，直接关干净） */
-    m_mjpeg.FreeCtx();
+    /* 出口编码器随源一起释放（换文件后分辨率多半不同，直接关干净）：
+     * 单格式 MJPEG 与双格式出口都走 m_outEnc（见 FillVideo）。 */
+    m_outEnc.Reset();
+    m_outEncFmt = -1;
+    m_outEncKeyLeft = 0;
     m_audioPend.clear(); m_audioPendPos = 0;
     m_micActive.store(false, std::memory_order_relaxed);
     m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);
@@ -444,7 +457,10 @@ void CCompositeSource::CloseFile()
 bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long dtsUs)
 {
     FgVideoFrame *f = new FgVideoFrame();
-    if (passthrough) {
+    /* 【这一包直通还是解码】单格式 = 打开时定好的 passthrough；双格式 = 主机选中
+     * 的那一路是不是就是源的编码（见 UsePassthroughNow）。 */
+    const bool pass = UsePassthroughNow();
+    if (pass) {
         /* 关键帧判定：容器的 AV_PKT_FLAG_KEY 为准。
          * 【只有裸流（TS / 裸 .h264/.h265，无 extradata）才允许扫 NAL 兜底】——
          * 长度前缀封装（mp4/mkv 的 avcC/hvcC）里每个 NAL 前面是 4 字节长度，
@@ -456,6 +472,7 @@ bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long d
             key = PacketHasKeyNal(p->data, p->size, codecV == FgCodec_H265);
         std::vector<uint8_t> ab = annexb.Convert(p->data, p->size, key);
         f->data.swap(ab); f->bKey = key;
+        f->srcFmt = m_srcFmt;                 /* 自带格式 = 源编码（H.264 / H.265） */
     } else {
         if (vctx == nullptr) { delete f; return false; }
         if (avcodec_send_packet(vctx, p) < 0) { delete f; return false; }
@@ -476,14 +493,15 @@ bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long d
         int dstStride[1] = { w * 2 };
         sws_scale(sws, frame->data, frame->linesize, 0, h, dst, dstStride);
         f->w = w; f->h = h; f->bKey = true;
+        f->srcFmt = FgVF_YUY2;                /* 解码帧：出口按目标格式编（或目标本就是 YUY2） */
         av_frame_unref(frame);
     }
     f->ptsUs = ptsUs;
     f->dtsUs = dtsUs;
     /* 直通：ring 满时【等】而不是丢最旧的一帧 —— 丢一帧就是断参考链、主机花屏。
      * 解码输出的每一帧都是完整画面，丢旧保新才是正确的实时语义。 */
-    if (passthrough) m_qVideo.PushWait(f, quit);
-    else             m_qVideo.Push(f);
+    if (pass) m_qVideo.PushWait(f, quit);
+    else      m_qVideo.Push(f);
     return true;
 }
 
@@ -687,8 +705,14 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         /* 彩条帧（自带最终格式）直接送出，不参与下面"直通丢帧到关键帧"的逻辑：
          * 它是每帧现场生成的，丢弃反而会断 H.264/H.265 的参考链（P 帧依赖前帧）。 */
         if (f->outFmt >= 0) break;
+        /* 丢帧规则按【这一帧自己是什么】判，而不是全局的 passthrough —— 双格式下
+         * 主机换路会让环里同时存在压缩直通帧与解码帧：
+         *   H.264 / H.265 直通：P/B 依赖前帧，丢一帧就断参考链 → 必须丢到下一个
+         *   关键帧再恢复送帧（对应旧架构 audioSkip → 强制 IDR）；
+         *   解码帧（YUY2）：每帧完整画面，丢旧保新即可。 */
+        const bool fRef = (f->srcFmt == FgVF_H264 || f->srcFmt == FgVF_H265);
         const bool stale = (f->dtsUs + FG_VIDEO_STALE_US < audioUs);   /* 用解码序判定 */
-        if (!passthrough) {
+        if (!fRef) {
             if (!stale) break;
             m_diagVideoDrops.fetch_add(1, std::memory_order_relaxed);
             delete f;
@@ -709,17 +733,26 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         SrcLog("[vstarve] audioUs=%lld needKey=%d\n", audioUs, (int)m_needKey);
         iBufferLen = 0; return 0;
     }                                                       /* 渲染器维持上一画面 */
-    /* 【已编好的帧】彩条源按输出格式自己编好了（YUY2 / MJPEG / H.264 / H.265）：
-     * 直接按其自带格式送出，不再按 m_outVideo 选格式、也不再走下面的 MJPEG 编码 ——
-     * 那会把已经编好的 JPEG/264 当 YUY2 再编一遍（画面全毁）。 */
-    if (f->outFmt >= 0) {
+    /* ---- 目标输出格式 ----
+     * 单格式 = 配置的输出格式；双格式 = 主机 COMMIT 选中的那一路。
+     * ResolveTargetFmt 顺带把结果写给解码线程 —— 它据此决定后续的包"直通还是解码"。 */
+    const int tgt = ResolveTargetFmt();
+
+    /* 这一帧自己是什么格式：彩条帧 = outFmt（已是最终格式）；普通帧 = srcFmt
+     * （压缩直通包 = H.264/H.265；解码帧 = YUY2）。 */
+    const int ff = (f->outFmt >= 0) ? f->outFmt
+                 : ((f->srcFmt >= 0) ? f->srcFmt : FgVF_YUY2);
+
+    if (ff == tgt) {
+        /* 直送：格式已经对上 —— 压缩直通包、目标正好就是 YUY2 的解码帧、彩条帧
+         * 都走这里（不重新编码，直通的意义就在这）。 */
         const ULONG n2 = (ULONG)f->data.size();
         if (iBufferLen < (int)n2) { delete f; iBufferLen = 0; return 0; }
         memcpy(pBuffer, f->data.data(), n2);
         iBufferLen = (int)n2;
         h = m_outVideo;
-        h.eFormat   = f->outFmt;
-        h.iBitCount = (f->outFmt == FgVF_YUY2) ? 16 : 0;
+        h.eFormat   = ff;
+        h.iBitCount = (ff == FgVF_YUY2) ? 16 : 0;
         h.iFlags    = f->bKey ? FG_FRAME_FLAG_KEY : 0;
         h.iWidth    = f->w ? f->w : m_outVideo.iWidth;
         h.iHeight   = f->h ? f->h : m_outVideo.iHeight;
@@ -730,30 +763,48 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         return 1;
     }
 
-    ULONG need = (ULONG)f->data.size();
-    if (iBufferLen < (int)need) { delete f; iBufferLen = 0; return 0; }
-    memcpy(pBuffer, f->data.data(), need);
-    iBufferLen = (int)need;
-    h = m_outVideo;
-    if (passthrough) h.eFormat = (codecV == FgCodec_H265) ? FgVF_H265 : FgVF_H264;
-    else             h.eFormat = FgVF_YUY2;
-    /* 关键帧标志透传给渲染器 —— 它据此决定"接入窗口"该从哪一帧开始。
-     * 解码输出的每一帧都是完整可独立解码的，恒按关键帧处理。 */
-    h.iFlags  = f->bKey ? FG_FRAME_FLAG_KEY : 0;
-    h.iWidth  = f->w ? f->w : m_outVideo.iWidth;
-    h.iHeight = f->h ? f->h : m_outVideo.iHeight;
-    m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
-    m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
-    /* 摄像头"正在取帧"的时刻 —— 开麦对齐时要据此判断视频位置是否可用作基准 */
-    m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
-    delete f;
+    if (ff == FgVF_YUY2) {
+        /* 解码帧编成目标格式（MJPEG / H.264 / H.265），与 FilterGraph 的
+         * "源 → 编码滤镜 → 渲染器"等价。
+         * 编码失败返回 0（渲染器维持上一画面）—— 绝不能把 YUY2 当压缩帧送出去
+         * （主机按压缩描述符解析原始像素只会花屏）。 */
+        const int fps = (m_outVideo.iFps > 0) ? m_outVideo.iFps : 30;
+        if (tgt != m_outEncFmt) {              /* 首次 / 主机换路：立刻出关键帧 */
+            m_outEncFmt     = tgt;
+            m_outEncKeyLeft = 0;
+        }
+        const bool wantKey = (m_outEncKeyLeft <= 0);
+        if (++m_outEncKeyLeft > fps) m_outEncKeyLeft = 0;   /* 平时每秒一个 */
 
-    /* MJPEG 输出：与 FilterGraph 的"源 → MJPEG 编码滤镜 → 渲染器"等价 ——
-     * 上面出的是 YUY2，交给编码模块编成 JPEG 并把格式改成 FgVF_MJPEG。 */
-    if (m_outVideo.eFormat == FgVF_MJPEG) {
-        if (m_mjpeg.MakeEffect(pBuffer, iBufferLen, h) != 1) { iBufferLen = 0; return 0; }
+        m_outEnc.SetOutput(m_outVideo.iWidth, m_outVideo.iHeight, fps, tgt, m_jpegQuality);
+        std::vector<uint8_t> enc;
+        int  encFmt = tgt;
+        bool encKey = false;
+        if (!m_outEnc.Encode(f->data.data(), f->data.size(), wantKey, enc, encFmt, encKey)) {
+            delete f; iBufferLen = 0; return 0;
+        }
+        if (iBufferLen < (int)enc.size()) { delete f; iBufferLen = 0; return 0; }
+        memcpy(pBuffer, enc.data(), enc.size());
+        iBufferLen = (int)enc.size();
+        h = m_outVideo;
+        h.eFormat   = encFmt;
+        h.iBitCount = 0;                       /* 压缩格式位深一律 0 */
+        h.iFlags    = encKey ? FG_FRAME_FLAG_KEY : 0;
+        h.iWidth    = f->w ? f->w : m_outVideo.iWidth;
+        h.iHeight   = f->h ? f->h : m_outVideo.iHeight;
+        m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
+        m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
+        m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
+        delete f;
+        return 1;
     }
-    return 1;
+
+    /* 压缩包，但目标换成了另一路 —— 主机刚 COMMIT 换路时的过渡帧（解码线程还没按
+     * 新目标产出）。丢掉，等新形态的帧；渲染器维持上一画面，不会花屏也不会黑屏。 */
+    m_diagVideoDrops.fetch_add(1, std::memory_order_relaxed);
+    delete f;
+    iBufferLen = 0;
+    return 0;
 }
 
 int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
@@ -1039,6 +1090,41 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
  * 不起解码线程 —— 真正开播由"主机打开摄像头"驱动（见 CCompositeSink::Loop 里
  * 对 hostOpen 边沿的处理）。语义 = "打开摄像头才开始播放"。
  * 返回 1 表示已具备开播条件。 */
+/* 双格式是否真的成立：设备层（vcam_camera.c）只为下面三种组合生成双路描述符
+ * （desc->Format = 3 / 6 / 7），其余组合没有对应的描述符形态，落回单格式。 */
+bool CCompositeSource::DualFormatSupported() const
+{
+    if (m_eFormat2 < 0 || m_eFormat2 == m_outVideo.eFormat) return false;
+    return (m_outVideo.eFormat == FgVF_H264  && m_eFormat2 == FgVF_MJPEG)
+        || (m_outVideo.eFormat == FgVF_MJPEG && m_eFormat2 == FgVF_H264)
+        || (m_outVideo.eFormat == FgVF_H265  && m_eFormat2 == FgVF_MJPEG);
+}
+
+/* 当前这一包该不该直通（不解码）—— 解码线程调用。
+ *   单格式：静态的 passthrough（打开文件时定好，行为与以前一致）；
+ *   双格式：主机选中的那一路 == 源的编码才直通；否则必须解出 YUY2 供出口编码。
+ * 源不是可直通的压缩格式（YUY2 / MJPEG）时一律解码。 */
+bool CCompositeSource::UsePassthroughNow() const
+{
+    if (!IsDualFormat() || m_srcFmt < 0) return passthrough;
+    const int req = m_reqFmt.load(std::memory_order_relaxed);
+    const int tgt = (req >= 0) ? req : m_outVideo.eFormat;   /* 还没选定 → 按 idx1 */
+    return (tgt == m_srcFmt);
+}
+
+/* 当前目标输出格式 —— 推流线程调用；顺带把结果写给解码线程（m_reqFmt），
+ * 它据此决定后续的包是直通还是解码。 */
+int CCompositeSource::ResolveTargetFmt()
+{
+    int tgt = m_outVideo.eFormat;
+    if (IsDualFormat()) {
+        const int sel = m_sink.HostSelectedFmt();     /* 库内域；-1 = 未知 */
+        if (sel >= 0) tgt = sel;
+        m_reqFmt.store(tgt, std::memory_order_relaxed);
+    }
+    return tgt;
+}
+
 int CCompositeSource::PreparePlay()
 {
     /* 有文件播文件、没文件出彩条 —— 两者都算"就绪"（与 Camera 库一致：
@@ -1048,7 +1134,7 @@ int CCompositeSource::PreparePlay()
 
 /* 设置/替换播放列表（UTF-8）。空列表 = 彩条模式。
  * 运行期可调：当前文件播到 EOF 才按新列表继续（不打断正在播的文件），
- * 与 MediaPipeline::setPlaylist / VCamCameraSetSourcePlaylist 同语义。 */
+ * 与 MediaPipeline::setPlaylist 同语义（原来的 camera 库源引擎也是这个行为）。 */
 void CCompositeSource::SetPlaylist(const char *const *pathsUtf8, int count)
 {
     std::lock_guard<std::mutex> lk(m_pathMx);
@@ -1107,9 +1193,11 @@ bool CCompositeSource::TakeColorbarFrame()
     const int fps = (m_outVideo.iFps > 0) ? m_outVideo.iFps : 30;
     const auto period = std::chrono::microseconds(FG_US_PER_SEC / (fps > 0 ? fps : 30));
 
-    /* 输出参数随时可能被 composite_set_video_out 改：让彩条按当前尺寸/格式走
-     * （SetOutput 内部只在变化时重开编码器） */
-    m_bar.SetOutput(m_outVideo.iWidth, m_outVideo.iHeight, fps, m_outVideo.eFormat);
+    /* 【按当前目标格式编】单格式 = 配置的输出格式；双格式 = 主机选中那一路
+     * （ResolveTargetFmt）。彩条帧的格式必须与出口目标一致，否则会被出口判成
+     * "形态不匹配"丢掉（见 FillVideo 末条分支）。 */
+    const int tgt = ResolveTargetFmt();
+    m_bar.SetOutput(m_outVideo.iWidth, m_outVideo.iHeight, fps, tgt);
 
     const auto now = clock::now();
     FgVideoFrame *f = new FgVideoFrame();
@@ -1177,6 +1265,9 @@ static FgVideoHeader CompHeaderToInternal(const COMP_VIDEO_HEADER* in)
 int CCompositeSource::AttachCamera(const COMP_CAM_DESC* d, int* outPort)
 {
     m_sink.SetBitmapInfo(m_outVideo);        /* 宽/高/帧率/格式 */
+    /* 双格式：把第二路交给推流侧 —— 它决定描述符是单路还是双路，
+     * 也决定出口按主机选中的哪一路编码（见 FillVideo）。 */
+    m_sink.SetFormat2(IsDualFormat() ? m_eFormat2 : -1);
     return m_sink.Attach(d, outPort);
 }
 
@@ -1247,6 +1338,18 @@ void composite_set_playlist(composite_source_t* p, const char* const* pathsUtf8,
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
     if (s != nullptr) s->SetPlaylist(pathsUtf8, count);
+}
+
+int composite_is_streaming(composite_source_t* p)
+{
+    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
+    return (s != nullptr) ? s->IsStreaming() : 0;
+}
+
+void composite_set_video_out2(composite_source_t* p, int format2)
+{
+    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
+    if (s != nullptr) s->SetOutVideoFormat2(format2);
 }
 
 void composite_set_mjpeg_quality(composite_source_t* p, int quality)

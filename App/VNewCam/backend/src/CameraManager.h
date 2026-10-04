@@ -1,6 +1,6 @@
 // CameraManager.h - 摄像头列表管理 + 引擎操作
-// 两种摄像头：本地（vcambus 总线，VcamBusDevice）+ 网络（USB/IP 服务器，
-// UsbipServer）。管理列表 + 挂载/卸载 + 服务器启停。
+// 两种摄像头：本地（vcambus 总线，复合库后端 CompositeDevice）+ 网络（USB/IP
+// 服务器，UsbipServer）。管理列表 + 挂载/卸载 + 服务器启停。
 #pragma once
 
 #include <cstdint>
@@ -17,7 +17,6 @@
 // 库头文件通过 AdditionalIncludeDirectories（USBDeviceLib\SDK\Include 与
 // USBDeviceLib\Usbip）引用，不再写相对路径、也不列为工程条目。
 #include "ICamTransport.h"       // ICamTransport（摄像头抽象接口）
-#include "engine/local/vcambus_device.h"  // VcamBusDevice（本地 vcambus 挂载）
 #include "UsbipCameraDevice.h"   // UsbipCameraDevice（网络 USB/IP 挂载）
 #include "UsbipServer.h"         // UsbipServer（共享的 USB/IP 服务器）
 
@@ -38,7 +37,8 @@ struct Cam {
     std::string uvcVersion;
     std::string usbVersion;
     std::string driver;      // 本地挂载用驱动："auto" / "vcambus"（空 = auto）
-    std::string engine;      // 本地媒体源引擎："vcambus"（默认）/ "composite"（复合库）
+    std::string engine;      // 本地媒体源引擎：只有"composite"（复合库）。字段保留是为了
+                             // 兼容旧配置（旧值 "vcambus" 会被忽略，一律走复合后端）
     std::string status;      // idle / attached / streaming / error
     CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
 
@@ -165,9 +165,9 @@ private:
     CodecCfg m_codec;                     // 编解码参数（由 SetCodec 注入）
     std::string m_isoMode = "push";       // 等时传输模式（由 SetIsoMode 注入）
 
-    // 已挂载设备：cam id -> ICamTransport 实现（本地 VcamBusDevice /
+    // 已挂载设备：cam id -> ICamTransport 实现（本地 CompositeDevice /
     // 网络 UsbipCameraDevice）。控制器只按接口操作，不感知具体类型。
-    // 注：vcambus 端口分配（1..16）已内聚到 VcamBusDevice 内部的进程级分配器。
+    // 注：vcambus 端口分配（1..16）由 vcam_port_pool 的进程级分配器统一管。
     //
     // 用 shared_ptr 是为了让 ListJson 能在锁外安全地查询设备状态：
     // streaming() 要走内核 IOCTL，持着控制器锁做它，会把 UI 每秒一次的

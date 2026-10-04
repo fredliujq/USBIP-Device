@@ -2,9 +2,9 @@
 //  composite_device.cpp
 //  VNewCamBackend - 本地摄像头【复合库】后端（见 composite_device.h 的说明）
 //
-//  与 VcamBusDevice 的对应关系：
+//  与已删除的 vcambus 后端（VcamBusDevice）的对应关系：
 //    VCamCameraAdd            -> composite_attach_camera（库内在做同一件事）
-//    VCamCameraOpenSource     -> composite_open/set_*/start（复合库自己的源）
+//    源引擎（VCamCameraOpenSource 等）-> 复合库自带（composite_open/set_*/start）
 //    VCamMicAdd + PcmProvider -> 相同，只把供数方换成 composite_get_audio
 //    VCamCameraRemove 等      -> composite_detach_camera / composite_stop / close
 //  端口分配、GUID 解析、日志出口、幽灵节点清理都复用同一套（vm 共用模块）。
@@ -21,10 +21,9 @@
 #include "../../DriverManager.h"   // vcam::DriverManager（卸载后清理幽灵节点）
 #include "Log.h"                   // vcam::LogLine
 #include "vcam_audio.h"            // 虚拟麦克风库
-#include "vcam_camera.h"           // 摄像头库
-#include "vcam_source.h"           // VCamCameraSourcePlaying（streaming 查询）
+#include "vcam_camera.h"           // 摄像头设备层（复合库内部调用）
 #include "vcam_device_common.h"    // Utf8ToWide / ParseGuidString / VcamLogSink
-#include "vcam_port_pool.h"        // 进程级端口分配器（与 VcamBusDevice 共用）
+#include "vcam_port_pool.h"        // 进程级端口分配器
 
 namespace {
 
@@ -39,21 +38,33 @@ int CALLBACK MicPcmFromComposite(void* ctx, unsigned char* dst, int bytes)
 }
 
 // 配置里的格式串 -> 复合库输出格式（COMP_VF_*）。
-// 复合库只出四类：YUY2 / MJPEG（由库内的 MJPEG 编码模块从 YUY2 编出）/
-// H.264、H.265（源是同名编码时直通）。backend 的 dual / nv12 组合本库没有，
-// 退化成 MJPEG（压缩、兼容性最好）并记日志。
-// 返回 -1 = 不支持（调用方应拒绝挂载，而不是静默推错格式）。
-int FmtStringToCompFmt(const std::string& s, bool* degraded)
+// 单格式：yuy2 / mjpeg / h264 / h265。
+// 双格式：描述符声明两路，主机 COMMIT 自选一路 —— 本库支持设备层的三种组合
+// （H.264+MJPEG / MJPEG+H.264 / H.265+MJPEG），idx1 走返回值、idx2 走 *fmt2。
+//   · 老配置的 h264+nv12 / h265+nv12：UI 显示口径就是 MJPEG 双格式
+//     （见 ui/ViewModels/Models.cs），这里同样按 MJPEG 处理；
+//   · nv12 单独出现：复合库不出 NV12（彩条与出口编码器都没有 NV12）→ 退化成
+//     MJPEG 单格式并置 degraded，让调用方记一条日志。
+// 未识别按 YUY2（与 camera 库一致）。
+int FmtStringToCompFmt(const std::string& s, int* fmt2, bool* degraded)
 {
+    if (fmt2)     *fmt2 = -1;
     if (degraded) *degraded = false;
     if (s == "yuy2")  return COMP_VF_YUY2;
     if (s == "mjpeg") return COMP_VF_MJPEG;
     if (s == "h264")  return COMP_VF_H264;
     if (s == "h265")  return COMP_VF_H265;
-    if (s == "dual" || s == "nv12" || s == "h264+mjpeg" || s == "h265+mjpeg" ||
-        s == "h264+nv12" || s == "h265+nv12") {
-        if (degraded) *degraded = true;
-        return COMP_VF_MJPEG;      /* 退化：压缩帧，兼容性最好 */
+    if (s == "dual" || s == "h264+mjpeg" || s == "h264+nv12") {
+        if (fmt2) *fmt2 = COMP_VF_MJPEG;
+        return COMP_VF_H264;
+    }
+    if (s == "h265+mjpeg" || s == "h265+nv12") {
+        if (fmt2) *fmt2 = COMP_VF_MJPEG;
+        return COMP_VF_H265;
+    }
+    if (s == "nv12") {
+        if (degraded) *degraded = true;   /* 复合库不支持 NV12 */
+        return COMP_VF_MJPEG;
     }
     return COMP_VF_YUY2;           /* 未识别按 YUY2（与 camera 库一致） */
 }
@@ -80,10 +91,11 @@ bool CompositeDevice::start(const CamConfig& cfg)
     m_width = width; m_height = height; m_fps = fps;
 
     bool degraded = false;
-    const int vfmt = FmtStringToCompFmt(cfg.format, &degraded);
+    int  vfmt2 = -1;                       /* >=0 = 双格式的第二路（idx2） */
+    const int vfmt = FmtStringToCompFmt(cfg.format, &vfmt2, &degraded);
     if (degraded) {
-        vcam::LogLine("[Composite] 格式 \"%s\" 复合库不支持（只有 yuy2/mjpeg/h264/h265），"
-                      "已按 mjpeg 处理", cfg.format.c_str());
+        vcam::LogLine("[Composite] 格式 \"%s\" 复合库不支持（只有 yuy2/mjpeg/h264/h265，"
+                      "双格式支持 h264+mjpeg / h265+mjpeg），已按 mjpeg 处理", cfg.format.c_str());
     }
 
     /* 视频文件：整份播放列表交给复合库（顺序即播放顺序，循环播放）。
@@ -110,6 +122,13 @@ bool CompositeDevice::start(const CamConfig& cfg)
     /* 整份列表（composite_open 只收了首项）：多文件按顺序循环播 */
     composite_set_playlist(m_src, vptr.empty() ? nullptr : vptr.data(), (int)vptr.size());
     composite_set_video_out(m_src, width, height, fps, vfmt);
+    /* 双格式：描述符声明两路（idx1 = vfmt，idx2 = vfmt2），主机 COMMIT 选一路。
+     * 库按选中的那一路出帧；必须在 composite_attach_camera 之前设。 */
+    if (vfmt2 >= 0) {
+        composite_set_video_out2(m_src, vfmt2);
+        vcam::LogLine("[Composite] 双格式：idx1=%d idx2=%d（主机按自身解码能力选一路）",
+                      vfmt, vfmt2);
+    }
     composite_set_audio_out(m_src, cfg.audioRate > 0 ? cfg.audioRate : 48000,
                             cfg.audioChannels > 0 ? cfg.audioChannels : 1);
     /* MJPEG 质量：配置里的 mjpegQuality（CodecCfg，-1/0 = 未设置 → 库内默认 95）。
@@ -316,11 +335,11 @@ void CompositeDevice::detachAsync()
 
 bool CompositeDevice::streaming() const
 {
-    if (!m_running.load() || m_port == 0)
+    if (!m_running.load() || m_port == 0 || m_src == nullptr)
         return false;
-    // 与 VcamBusDevice 同一判定：外部相机应用是否在播本虚拟摄像头。
-    // 复合库没有查询接口，端口与 camera 库共用同一驱动，直接问库即可。
-    return VCamCameraSourcePlaying(m_port) > 0;
+    // 外部相机应用是否在播本虚拟摄像头：问复合库自己的 UVC 开/关流状态
+    // （camera 库现在只剩设备层，不再维护"是否在播"）。
+    return composite_is_streaming(m_src) != 0;
 }
 
 bool CompositeDevice::setMicVolume(int percent)

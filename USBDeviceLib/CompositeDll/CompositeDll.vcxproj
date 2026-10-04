@@ -76,14 +76,17 @@
       <!-- avformat：库内 VideoDecoder / frame_source 需要解封装（此前库里只有
            编解码器，不用 avformat，所以没列） -->
       <!-- camera-D.lib：复合库接管了"取帧 → 推给摄像头"（composite_start_push），
-           要调 VCamCameraAdd / VCamCameraPushFrame / VCamCameraRemove。 -->
+           要调 VCamCameraAdd / VCamCameraPushFrame / VCamCameraRemove。
+           media_common-D.lib 也在这里整档拉入：彩条源与 MJPEG 输出要用
+           H264Encoder / H265Encoder / MjpegEncoder / colorbar_* —— 这些实现都
+           在 MediaCommon 里（camera-D.dll 已不再代转，Camera 库只剩设备层）。 -->
       <AdditionalDependencies>kernel32.lib;user32.lib;avformat.lib;avcodec.lib;avutil.lib;swscale.lib;swresample.lib;camera-D.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- /WHOLEARCHIVE：把静态库全部成员拉进 DLL。
            否则链接器只按需拉对象，静态库里 __declspec(dllexport) 的 C++ 类型
            （H264Encoder / MjpegEncoder / VideoDecoder）若不被引用的对象携带，
            其 /EXPORT 指令就不会进入 DLL 导出表，调用方链接 composite-D.lib 时
            这些类型会 LNK2019。 -->
-      <AdditionalOptions>/WHOLEARCHIVE:composite_static-D.lib /WHOLEARCHIVE:composite_static-D.lib %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/WHOLEARCHIVE:composite_static-D.lib /WHOLEARCHIVE:media_common-D.lib %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <PostBuildEvent>
       <Command>copy $(OutDir)$(TargetName)$(TargetExt)  ..\SDK\lib
@@ -118,7 +121,7 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
            VideoDecoder）若不随被引用的对象进入链接，其 /EXPORT 就不进导出表，
            调用方链接 composite-R.lib 时这些类型会 LNK2019（backend 的
            FrameSource.cpp / Handlers.cpp 直接用到了它们）。 -->
-      <AdditionalOptions>/WHOLEARCHIVE:composite_static-R.lib /WHOLEARCHIVE:composite_static-R.lib %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/WHOLEARCHIVE:composite_static-R.lib /WHOLEARCHIVE:media_common-R.lib %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <PostBuildEvent>
       <Command>copy $(OutDir)$(TargetName)$(TargetExt)  ..\SDK\lib
@@ -140,10 +143,20 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Composite\Composite.vcxproj">
-      <Project>{6b5919e8-2b17-4a91-9ff1-3c2d1a2e4bdc}</Project>
+      <!-- GUID 必须与 Composite\Composite.vcxproj 的 <ProjectGuid> 一致
+           （{B8241A4D-4BDC-4466-92F4-066B6522F87F}）。原先误写成 Camera 的
+           {6b5919e8-…}，MSBuild 按 GUID 把这条依赖解析成了"依赖 Camera"，
+           Composite 实际没被依赖 —— 并行构建时本工程链接时
+           composite_static-D.lib 还没编出来，报 LNK1104（Rebuild 必现）。 -->
+      <Project>{B8241A4D-4BDC-4466-92F4-066B6522F87F}</Project>
     </ProjectReference>
     <ProjectReference Include="..\vcamlog\vcamlog.vcxproj">
       <Project>{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}</Project>
+    </ProjectReference>
+    <!-- MediaCommon：彩条源与 MJPEG 输出用的编码器在这里。引用它既保证构建
+         顺序（/WHOLEARCHIVE 必须找得到库），也让链接器拿到库路径。 -->
+    <ProjectReference Include="..\MediaCommon\MediaCommon.vcxproj">
+      <Project>{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}</Project>
     </ProjectReference>
 
   </ItemGroup>

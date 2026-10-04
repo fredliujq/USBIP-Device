@@ -80,9 +80,9 @@ VCAM_AUDIO_API LONG  VCamMicSetVolume(ULONG port, int percent);
 /* ---- 外部 PCM 提供者（2026-10-01）----
  * 设了它以后，推流线程每 1ms 不再用库内合成音 / 文件音源，而是调用 fn 取一包 PCM
  * （S16 交错，bytes 字节；返回实际写入字节数）。
- * 用途：音源由【摄像头源引擎统一解码】、与视频共用同一时间轴，保证音视频同步
- * （见 VCamCameraAudioRead）。fn == NULL，或 fn 返回 0 → 回落库内音源
- * （合成音 / VCamMicSetFile）。ctx 原样回传给 fn。 */
+ * 用途：音源由【宿主自己的媒体源统一解码】、与视频共用同一时间轴，保证音视频同步
+ * （复合库就走这条：PCM 由 composite_get_audio 提供）。fn == NULL，或 fn 返回 0
+ * → 回落库内音源（合成音 / VCamMicSetFile）。ctx 原样回传给 fn。 */
 typedef int (CALLBACK *VCAM_MIC_PCM_FN)(void *ctx, unsigned char *dst, int bytes);
 VCAM_AUDIO_API LONG  VCamMicSetPcmProvider(ULONG port, VCAM_MIC_PCM_FN fn, void *ctx);
 /* 当前配置下"每毫秒多少字节"（= 每个等时包的负载），调用方可据此对齐节拍。 */

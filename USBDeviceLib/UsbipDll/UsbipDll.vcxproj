@@ -73,9 +73,10 @@
       <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;..\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- 说明：
            usbip_static-D.lib —— 网络摄像头实现（本 DLL 的主体符号）
-           camera-D.lib       —— FrameSource 用到 VideoDecoder / MjpegEncoder，
-                                 这些在 Camera 库里；这里用它的 DLL 导入库而不是
-                                 静态库，避免编解码代码在本 DLL 里出现第二份。
+           media_common-D.lib —— FrameSource 用到 VideoDecoder / MjpegEncoder，
+                                 这些实现已迁到共用的 MediaCommon（Camera 库现在
+                                 只剩设备层）。链接文件由下面的 ProjectReference
+                                 保证先构建出来。
            swscale 等         —— FFmpeg（FrameSource 用 swscale）
            ws2_32             —— NetSocket 用 -->
       <AdditionalDependencies>kernel32.lib;user32.lib;ws2_32.lib;swscale.lib;avcodec.lib;avutil.lib;swresample.lib;avformat.lib;media_common-D.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -127,6 +128,14 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib</Command>
     </ProjectReference>
     <ProjectReference Include="..\vcamlog\vcamlog.vcxproj">
       <Project>{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}</Project>
+    </ProjectReference>
+    <!-- MediaCommon：本 DLL 直接链 media_common-D.lib（FrameSource / VideoDecoder
+         那套）。【必须声明这个引用】—— 只写 AdditionalDependencies 的话，并行构建
+         时链接发生在 MediaCommon 编完之前，报"无法打开 media_common-D.lib"
+         （LNK1104）。以前是"蹭" Camera 的传递依赖（Camera 曾引用 MediaCommon），
+         Camera 瘦身去掉那条引用后就暴露了：Rebuild 时随机挂在这里。 -->
+    <ProjectReference Include="..\MediaCommon\MediaCommon.vcxproj">
+      <Project>{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}</Project>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

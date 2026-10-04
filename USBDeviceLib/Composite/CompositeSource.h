@@ -39,14 +39,24 @@ public:
     int  PreparePlay();
 
     /* 设置视频文件播放列表（UTF-8，顺序即播放顺序，循环）。count<=0 / NULL =
-     * 清空（回到彩条模式）。运行期可调：当前文件播到末尾后按新列表继续，
-     * 与 Camera 库的 VCamCameraSetSourcePlaylist 同语义（不打断正在播的文件）。 */
+     * 清空（回到彩条模式）。运行期可调：当前文件播到末尾后按新列表继续 ——
+     * 即"不打断正在播的文件"，与原来的 camera 库源引擎同语义。 */
     void SetPlaylist(const char *const *pathsUtf8, int count);
 
-    /* MJPEG 质量 1..100（<=0 忽略）。见 CCompositeMjpeg::SetQuality。
-     * 彩条源（无视频文件时的回退画面）也要用它 —— 漏掉的话彩条是默认质量，
-     * 而文件路径是配置质量，两条路径画质对不上。 */
-    void SetMjpegQuality(int q) { m_mjpeg.SetQuality(q); m_bar.SetMjpegQuality(q); }
+    /* 主机是否已打开本摄像头（= 外部应用正在播）。转发给推流侧，它由 UVC
+     * 开/关流事件维护。 */
+    int  IsStreaming() const { return m_sink.HostOpen(); }
+
+    /* MJPEG 质量 1..100（<=0 忽略）。两条会编 MJPEG 的路径都用它，否则画质口径
+     * 会不一致：彩条源（无视频文件时的回退画面）与出口编码器 —— FillVideo 每帧
+     * 把 m_jpegQuality 带给 m_outEnc，单格式 MJPEG 与双格式选中 MJPEG 那一路都
+     * 走它。 */
+    void SetMjpegQuality(int q)
+    {
+        if (q <= 0 || q > 100) return;
+        m_jpegQuality = q;
+        m_bar.SetMjpegQuality(q);
+    }
 
     /* ---- 推流：转发给子模块 CCompositeSink（= UvcSink）----
      * 推流逻辑在 CompositeUvcSink.cpp，不在本文件 —— 与 FilterGraph 的
@@ -70,6 +80,12 @@ public:
     int  FillAudio(BYTE *pBuffer, int &iBufferLen);
     void GetOutVideoHeader(FgVideoHeader &h);
     void SetOutVideoHeader(const FgVideoHeader &h);
+    /* 第二路输出格式（双格式）：FgVF_*；< 0 = 单格式（描述符只声明一路）。
+     * 与 SetOutVideoHeader 的 eFormat 一起构成 UVC 描述符的 idx1 / idx2。
+     * 只有"设备层描述符支持的那三种组合"才算数（见 DualFormatSupported）。 */
+    void SetOutVideoFormat2(int eFormat2) { m_eFormat2 = eFormat2; }
+    int  OutVideoFormat2() const { return m_eFormat2; }
+    bool IsDualFormat() const { return DualFormatSupported(); }
     void GetAudioPara(int &r, int &c, int &b);
     void SetAudioPara(int r, int c, int b);
     void SetPaused(bool p);
@@ -94,11 +110,30 @@ private:
     bool swrDirty;
     int  swsW, swsH, swsFmt;                            /* sws 复用条件：宽/高/源格式 */
     FgAnnexB annexb;
-    bool passthrough;                                   /* true = 压缩帧透传（不解码视频） */
+    bool passthrough;                                   /* 【单格式】true = 压缩帧透传（不解码视频） */
+    /* 源的编码（库内域 FgVF_*；-1 = 不是可直通的压缩格式）。双格式下用来判断
+     * "主机选中的这一路是不是就是源的编码" → 是就直通，不是才解码。 */
+    int  m_srcFmt = -1;
+    /* 主机当前选中的那一路（推流线程写、解码线程读）。双格式下解码线程据此决定
+     * 这一包"直通"还是"解码"；单格式下不用（走静态的 passthrough）。 */
+    std::atomic<int> m_reqFmt{ -1 };
+    /* ---- 双格式（UVC 描述符声明两路，主机 COMMIT 选一路）----
+     * m_eFormat2 < 0 = 单格式（描述符只一路，行为与加这个字段之前完全一致）。
+     * 双格式时 m_outVideo.eFormat 是 idx1、m_eFormat2 是 idx2，库按【主机选中的
+     * 那一路】出帧：选中的路就是库的输出格式，YUY2 直出、其余现场编码。
+     * 双格式下【不做压缩直通】：两路都可能被选，必须始终持有解码后的画面，
+     * 否则主机切到另一路时源里根本没有可用帧（代价是 CPU 高一些，换来切换即生效）。 */
+    int  m_eFormat2 = -1;
+    /* 双格式出口的重编状态（仅推流线程触碰）：
+     * 换路（主机 COMMIT 换了那一路）必须立刻出一个关键帧，否则主机要等到下一个
+     * GOP 才出图；平时每秒一个 IDR/IRAP，中间用 P 帧。 */
+    int  m_outEncFmt = -1;        /* 上一次编码用的格式（-1 = 还没编过） */
+    int  m_outEncKeyLeft = 0;     /* >0 = 还差这么多帧才到下一个关键帧 */
+    int  m_jpegQuality = FG_JPEG_DEFAULT_QUALITY;
     /* ---- 子模块 ---- */
     CCompositeSink   m_sink;      /* 推流（= UvcSink） */
-    CCompositeMjpeg  m_mjpeg;     /* MJPEG 编码（= MjpegEncode 滤镜） */
     CCompositeColorbar m_bar;     /* 彩条源（= Camera 库的 TakeColorbar） */
+    CCompositeEncoder m_outEnc;   /* 双格式出口：把解码帧编成主机选中的那一路 */
 
     /* ---- 视频文件播放列表（顺序即播放顺序，循环）----
      * 空 = 彩条模式（与 Camera 库同语义：没配文件就出彩条，不是黑屏）。
@@ -113,6 +148,18 @@ private:
     std::chrono::steady_clock::time_point m_barNext{ std::chrono::steady_clock::now() };
 
     bool HasVideo() const { return m_pathCount.load(std::memory_order_relaxed) > 0; }
+    /* 双格式是否真的成立：只有设备层描述符支持的三种组合才算（与 vcam_camera.c
+     * 的 desc->Format 编码 3/6/7 一一对应）。其余组合（如 YUY2+MJPEG）落回单格式。 */
+    bool DualFormatSupported() const;
+    /* 当前这一包该不该直通（不解码）：
+     *   单格式 → 静态的 passthrough（打开文件时定，行为与以前完全一致）；
+     *   双格式 → 主机选中的那一路 == 源的编码才直通（选另一路时必须解码出 YUY2
+     *            才能现场编成目标格式）。
+     * 由解码线程调用，读 m_reqFmt（推流线程写）。 */
+    bool UsePassthroughNow() const;
+    /* 当前目标输出格式：单格式 = m_outVideo.eFormat；双格式 = 主机选中的那一路
+     * （拿不到就按 idx1）。推流线程调用；同时负责把结果写进 m_reqFmt 供解码线程用。 */
+    int  ResolveTargetFmt();
     /* EOF：切列表里的下一个文件（PTS 跨文件继续累加，见实现注释） */
     bool NextFile();
     /* 彩条模式（无视频文件）：产一帧推进视频环。返回 false = 本帧没出来 */

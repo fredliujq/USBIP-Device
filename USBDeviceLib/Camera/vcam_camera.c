@@ -1,8 +1,11 @@
 /* vcam_camera.c —— 用户态 UVC 摄像头静态库实现（camera_static.lib）
  *
- * 从原 Camera\Source.c（VCamCamera.exe 命令行程序）库化：
- *   - CLI 参数解析移到 App\CameraApp（GUI+CLI 程序），本库只留核心能力
- *   - 多设备：内部 slot 表（port 1..16），每 slot 独立 bus 句柄 + 推帧线程
+ * 【本库只做设备 / 传输层】：挂载虚拟 UVC 摄像头、提交描述符、应答 UVC 控制与
+ * 开流事件、把调用方交来的帧切 ISO 包推给驱动。媒体源（解码 / 彩条 / 播放列表 /
+ * 推帧节拍）由使用方自己提供 —— 复合库（composite-D.dll）自带源与推流。
+ * 历史上这里还内建过"源引擎 + 彩条推帧线程"，随复合库统一后已全部移除。
+ *
+ *   - 多设备：内部 slot 表（port 1..16），每 slot 独立 bus 句柄 + 事件线程
  *   - 删除路径统一：停线程 → REMOVE_DEVICE IOCTL → VcamDetach 兜底（不拉外部进程）
  *
  * 原理（app5 单模式，驱动 1.0.18.105）：
@@ -11,21 +14,17 @@
  *       usbvideo.sys 接管 MI_01。设备名经 Strings[Index=2](iProduct) 提交——
  *       老命令行 legacy 模式的名字由驱动 ADD_CAMERA 处理，app5 模式必须
  *       显式提交字符串描述符，否则 DShow/设备管理器显示名不生效
- *   (2) 推帧线程：每 1/Fps 秒经 IOCTL_VCAM_PUSH_FRAME (0x00222044) 推一帧
- *       YUY2 / MJPEG / H.264(1.0.18.108+) SMPTE 彩条（AutoBar 模式）；
- *       驱动把帧切 ISO 包 + UVC 2B Hdr。
- *       节拍用高精度可等待计时器 + QPC（GetTickCount+Sleep 的 15.6ms 粒度
- *       只能跑到 20~25fps，是 4K@30 帧率不稳的主因之一）；PUSH payload
- *       预分配复用（4K YUY2 帧 16.6MB，逐帧 HeapAlloc/HeapFree 引发抖动）
+ *   (2) 推帧：调用方按自己的节拍调 VCamCameraPushFrame，本库经
+ *       IOCTL_VCAM_PUSH_FRAME (0x00222044) 把一帧交驱动；
+ *       驱动把帧切 ISO 包 + UVC 2B Hdr。PUSH payload 预分配复用
+ *       （4K YUY2 帧 16.6MB，逐帧 HeapAlloc/HeapFree 会引发抖动）
  *   (3) Remove：IOCTL_VCAM_REMOVE_DEVICE (0x220440) 摘链 + IoInvalidateDeviceRelations
  */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 #include "vcam_app_api.h"      /* OpenVcamBus / VcamAttach / VcamDetach */
-#include "uvc_tables.h"        /* BuildCfgHS/SS + FillSmpteColorBarsYUY2 + g_UvcDeviceHS/SS */
-#include "mjpeg_encoder_ff.h"  /* MjpegEncoderOpen/Encode/Close（FFmpeg libavcodec） */
-#include "h264_encoder_ff.h"   /* H264EncoderOpen/Encode/Close（FFmpeg libx264，Annex B） */
+#include "uvc_tables.h"        /* BuildCfgHS/SS + g_UvcDeviceHS/SS */
 #include "uvc_control.h"       /* UVC 类请求应答（原在驱动 uvc_control.cpp，已下沉） */
 #include "vcam_camera.h"
 #include "vcam_log.h"          /* VCamLogLine：COMMIT 诊断日志 */
@@ -127,7 +126,6 @@ typedef struct _CamSlot {
     ULONG        Port;
     ULONG        HubType;
     ULONG        W, H, Fps;
-    int          AutoBar;
     int          Fmt;        /* VCAM_FMT_*：本槽位的格式（双格式下 = idx1） */
     int          Fmt2;       /* 双格式槽位 idx2 的 VCAM_FMT_*；0 = 单格式 */
     int          DualFmt;    /* 双格式槽位（idx1=Fmt + idx2=Fmt2） */
@@ -139,9 +137,7 @@ typedef struct _CamSlot {
     ULONG        Pts90;      /* 90kHz 时间戳：每帧累加 90000/Fps */
     ULONGLONG    LastFmtQueryMs; /* 1.0.18.110：上次查询主机格式的时刻（PushFrame 节流用） */
     volatile LONG quit;
-    volatile LONG streaming;
     HANDLE       hBus;       /* PUSH / REMOVE 用 */
-    HANDLE       hPush;      /* 彩条推帧线程 */
     UCHAR       *Pay;        /* API PushFrame 复用缓冲（sizeof+frameCap） */
     ULONG        PayCap;
     /* 1.0.18.106：状态通知（usbvideo 打开/关闭摄像头事件） */
@@ -151,10 +147,6 @@ typedef struct _CamSlot {
     volatile LONG stateSeen;  /* 已收到过至少一次 SET_INTERFACE 事件 */
     VCAM_CAMERA_STATE_CB stateCb;  /* 调用方回调（NULL=不通知） */
     void        *cbCtx;       /* 回调上下文 */
-    /* 库内订阅者（源引擎 vcam_source）：与 stateCb 同源同事件，但独立于宿主
-     * 在 VCAM_CAMERA_DESC 上那个唯一槽位，见 VCamSlotWatchState 注释。 */
-    void (CALLBACK *WatchFn)(ULONG Port, LONG State, void *Ctx);
-    void           *WatchCtx;
     /* PULL 模式：驱动按 URB 到达索取数据时，用下面这个回调向宿主取一帧
      * 原始编码数据（切包与提交仍在本库内做）。IsoMode 已在 ATTACH 时告知
      * 驱动；此处保存一份是为了 EvtThread 侧做二次确认。 */
@@ -365,10 +357,6 @@ static DWORD WINAPI EvtThread(LPVOID param)
                     if (qf != 0) InterlockedExchange(&s->ReqFmt, qf);
                 }
                 if (InterlockedExchange(&s->curState, newState) != newState) {
-                    /* 库内订阅者优先：源引擎必须第一时间停/启推流，且它只
-                     * 写两个原子量，不会拖慢 EvtThread。 */
-                    if (s->WatchFn)
-                        s->WatchFn(s->Port, newState, s->WatchCtx);
                     if (s->stateCb)
                         s->stateCb(s->Port, (VCAM_CAMERA_STATE)newState, s->cbCtx);
                 }
@@ -473,7 +461,7 @@ static DWORD WINAPI EvtThread(LPVOID param)
                 /* 双格式槽位：主机切换格式后立刻生效，否则会推错编码（黑屏） */
                 if (fmtChanged && s->DualFmt && st.Format != 0)
                     InterlockedExchange(&s->ReqFmt, (LONG)st.Format);
-                /* 流开关仍以 SET_INTERFACE 事件为准（见 VCamSlotWatchState 注释），
+                /* 流开关仍以 SET_INTERFACE 事件为准（见 stateSeen 注释），
                  * COMMIT 的 streamingOn 这里不使用。 */
                 (void)streamingOn;
 
@@ -504,40 +492,6 @@ static DWORD WINAPI EvtThread(LPVOID param)
     return 0;
 }
 
-/* ---- 库内状态订阅（源引擎 vcam_source 专用，不对外导出）----
- *
- * 为什么需要它：判断"主机已停止播放"的唯一可靠依据是 SET_INTERFACE(alt=0)
- * 事件，而这个事件此前只有宿主能通过 VCAM_CAMERA_DESC.StateCallback 拿到，
- * 且全库只有一个槽位（VNewCam 已占用它打日志）。
- * 不能用 VCamCameraGetStreamCfg().Streaming 代替：驱动的 UvcStreaming 只在
- * UVC COMMIT 时置 TRUE（uvc_control.cpp）、只在 ATTACH 时清 FALSE
- * （app_device.cpp），主机关闭流时无人清零 —— 它是"曾经开过"的粘滞位，
- * 轮询它永远等不到"停止"，源引擎会一直推下去。
- *
- * fn 运行在 EvtThread，必须 <100ms 返回（实现只写两个原子量）。
- * fn = NULL 表示退订。注册时会立刻以当前 curState 补调一次：订阅前主机
- * 已经开流的情况下不会再有新的 SET_INTERFACE 事件。
- */
-void VCamSlotWatchState(ULONG port,
-                        void (CALLBACK *fn)(ULONG Port, LONG State, void *Ctx),
-                        void *ctx)
-{
-    CamSlot *s;
-    LONG cur;
-
-    if (port == 0 || port > 16) return;
-
-    SlotLock();
-    s = &g_Slots[port];
-    cur = (LONG)InterlockedCompareExchange(&s->curState, 0, 0);
-    s->WatchFn  = fn;
-    s->WatchCtx = (fn != NULL) ? ctx : NULL;
-    SlotUnlock();
-
-    /* 锁外回调：fn 可能反过来调用本库的其它接口 */
-    if (fn != NULL) fn(s->Port, cur, ctx);
-}
-
 /* ---- 1.0.18.109：查询主机当前 COMMIT 选定的流配置 ----
  * 双格式描述符声明了 idx1=MJPEG / idx2=H.264，主机只会按它最终 COMMIT 的
  * 那个格式去解码。推帧前必须向驱动回读真实选定值，推错编码 = 解码报错 = 黑屏。
@@ -563,7 +517,7 @@ static int QueryHostFormat(HANDLE hBus, ULONG port)
 
 /* ---- 1.0.18.110：按时间节流刷新主机选定格式到 s->ReqFmt ----
  * 必须在持锁（SlotLock）时调用。
- * 背景：双格式 + AutoBar=0（应用层自己推帧）时没有推帧线程去刷 ReqFmt，
+ * 背景：双格式且由应用层自己推帧时，没有别的路径去刷 ReqFmt，
  * 它会一直停在 Add 时的初值（MJPEG）；一旦主机 COMMIT 了 idx2（H.264），
  * 应用层推的 H.264 数据就被打成 MJPEG 标签 → 主机解码失败 → 黑屏。
  * 所以 VCamCameraPushFrame 必须自己刷新。
@@ -580,218 +534,6 @@ static void SlotRefreshHostFormat(CamSlot *s)
     s->LastFmtQueryMs = now;
     qf = QueryHostFormat(s->hBus, s->Port);
     if (qf != 0) InterlockedExchange(&s->ReqFmt, qf);
-}
-
-/* 把 SMPTE 彩条按指定格式编码成单个静态访问单元，返回长度（0 = 失败）。
- * H.264 强制 IDR（带内联 SPS/PPS），主机任何时候起播都能立刻解码。 */
-static ULONG EncodeColorBars(int fmt, ULONG W, ULONG H, ULONG Fps,
-                             UCHAR *out, ULONG outCap)
-{
-    const SIZE_T yuy2Bytes = (SIZE_T)W * (SIZE_T)H * 2ULL;
-    UCHAR *yuy2 = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, yuy2Bytes);
-    if (yuy2 == NULL) return 0;
-
-    ULONG len = 0;
-    void *enc = (fmt == VCAM_FMT_H264)
-                    ? H264EncoderOpen(W, H, Fps, 0, 0, 0)
-                    : MjpegEncoderOpen(W, H, 95);
-    if (enc != NULL) {
-        FillSmpteColorBarsYUY2(yuy2, W, H);
-        len = (fmt == VCAM_FMT_H264)
-            ? H264EncoderEncode(enc, yuy2, (ULONG)yuy2Bytes, out, outCap, 1)
-            : MjpegEncoderEncode(enc, yuy2, (ULONG)yuy2Bytes, out, outCap);
-        if (fmt == VCAM_FMT_H264) H264EncoderClose(enc);
-        else                      MjpegEncoderClose(enc);
-    }
-    HeapFree(GetProcessHeap(), 0, yuy2);
-    return len;
-}
-
-/* 生成（或重新生成）AutoBar 的静态访问单元。
- *   compLen  : idx1（s->Fmt）的访问单元长度；YUY2 时无意义（= frameBytes）
- *   h264Buf  : 双格式 idx2 的备用访问单元缓冲（可为 NULL = 没有）
- *   h264Len  : 备用腿的访问单元长度（0 = 没有/不该推）
- * 返回 0 成功，非 0 失败（调用方退出推帧线程）。
- *
- * 【为什么在"开流那一刻"才编码】主机每次接入都要能立刻解出画面 —— H.264 每
- * 次编码都是 IDR（带内联 SPS/PPS），所以恢复播放时重新编一份，等价于"这次
- * 播放从关键帧开始"。关流期间不推帧，也就不需要维持这份数据。 */
-static int BuildAutoBarFrames(int fmt, int dualFmt, int fmt2,
-                              ULONG W, ULONG H, ULONG Fps,
-                              UCHAR *frameBuf, ULONG frameBytes, ULONG *compLen,
-                              UCHAR *h264Buf, ULONG *h264Len)
-{
-    *h264Len = 0;
-    if (fmt != VCAM_FMT_YUY2) {
-        /* YUY2 彩条 → FFmpeg(libavcodec) 编一份静态访问单元，之后每帧推同一张。
-         * H.264 强制 IDR（带内联 SPS/PPS），主机端任何时候起播都能立刻解码。 */
-        *compLen = EncodeColorBars(fmt, W, H, Fps, frameBuf, frameBytes);
-        if (*compLen == 0)
-            return 1;
-        /* 双格式：只在 idx2=H.264 时编一份备用（主机 COMMIT 选 idx2 就推它）。
-         * MJPEG+H.265 那种 idx2 不准备备用份：H.265 编码器是 C++ 类，本文件（C）
-         * 用不了；主机选 idx2 时该腿无帧，也好过喂错编码。 */
-        if (dualFmt && fmt2 == VCAM_FMT_H264) {
-            if (h264Buf == NULL)
-                return 1;
-            *h264Len = EncodeColorBars(VCAM_FMT_H264, W, H, Fps, h264Buf, frameBytes);
-            if (*h264Len == 0)
-                return 1;
-        }
-    } else {
-        FillSmpteColorBarsYUY2(frameBuf, W, H);
-        *compLen = frameBytes;
-    }
-    return 0;
-}
-
-/* ---- 彩条推帧线程（AutoBar 模式）----
- * YUY2：帧内容每 30 帧重填一次并在第 0 行写 64B 滚动 Y 值，避免静帧被判黑屏
- * MJPEG / H.264：Add 时把彩条编码成单个访问单元（H.264 强制 IDR 含 SPS/PPS，
- *                主机随时起播可解码），之后每帧推同一张（静态流）
- * 双格式：MJPEG / H.264 各编码一份，按主机 COMMIT 选定的 bFormatIndex 推送
- * 节拍：QPC 累计 + 高精度可等待计时器（回退普通 timer 自旋末段） */
-static DWORD WINAPI PushFramesThread(LPVOID param)
-{
-    CamSlot *s = (CamSlot *)param;
-    const ULONG W = s->W, H = s->H, Fps = s->Fps;
-    const int   fmt = s->Fmt;
-    const int   compressed = (fmt != VCAM_FMT_YUY2);
-    /* YUY2 帧长 = W*H*2；MJPEG/H.264 帧长 = 编码输出（≤ W*H 上界） */
-    const SIZE_T frameBytes = compressed ? ((SIZE_T)W * (SIZE_T)H)
-                                         : ((SIZE_T)W * (SIZE_T)H * 2ULL);
-    if (frameBytes == 0 || frameBytes > 512ULL * 1024ULL * 1024ULL) return 1;
-    UCHAR *frameBuf = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, frameBytes);
-    if (frameBuf == NULL) return 1;
-    /* PUSH payload 预分配复用（16.6MB/帧的逐帧分配会引发抖动） */
-    const ULONG payCap = (ULONG)(sizeof(VCAM_FRAME_PAYLOAD) - 1 + frameBytes);
-    PVCAM_FRAME_PAYLOAD pay = (PVCAM_FRAME_PAYLOAD)HeapAlloc(GetProcessHeap(), 0, payCap);
-    if (pay == NULL) { HeapFree(GetProcessHeap(), 0, frameBuf); return 1; }
-
-    /* 高精度计时器：WIN10 1803+ 支持 HIGH_RESOLUTION（普通 timer 仍有
-     * ~1ms 粒度，比 Sleep 的 15.6ms 好得多）；两者都失败则纯自旋 */
-    HANDLE hTimer = CreateWaitableTimerExW(NULL, NULL,
-                        CREATE_WAITABLE_TIMER_MANUAL_RESET |
-                        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                        TIMER_ALL_ACCESS);
-    if (hTimer == NULL)
-        hTimer = CreateWaitableTimerW(NULL, TRUE, NULL);
-
-    LARGE_INTEGER freq, next, now;
-    QueryPerformanceFrequency(&freq);
-    const LONG64 periodQpc = freq.QuadPart / Fps;   /* QPC ticks/帧（30fps=33.33ms） */
-    ULONG compLen = 0;   /* MJPEG/H.264：编码一次得到的访问单元长度（静态流） */
-    /* 1.0.18.109 双格式：另一路格式（H.264）的静态访问单元。
-     * frameBuf 存 idx1（MJPEG，即 s->Fmt），h264Buf 存 idx2（H.264）。 */
-    UCHAR *h264Buf = NULL;
-    ULONG  h264Len = 0;
-
-    /* 备用腿缓冲先分配（内容在开流时才编；见 BuildAutoBarFrames） */
-    if (compressed && s->DualFmt && s->Fmt2 == VCAM_FMT_H264) {
-        h264Buf = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, frameBytes);
-        if (h264Buf == NULL) {
-            HeapFree(GetProcessHeap(), 0, pay);
-            HeapFree(GetProcessHeap(), 0, frameBuf);
-            return 1;
-        }
-    }
-
-    ULONG frameNo = 0;
-    int   open    = 0;                     /* 当前是否处于"应用已开播"状态 */
-    QueryPerformanceCounter(&next);
-    InterlockedExchange(&s->streaming, 0); /* 未开流不算"在推帧" */
-    while (InterlockedCompareExchange(&s->quit, 0, 0) == 0) {
-        /* 【等应用播放才推帧】主机把视频接口拉到 alt>=1（SET_INTERFACE）才算
-         * 开播，状态由 EvtThread 写进 curState：
-         *   播放 → OPENED → 推帧；
-         *   暂停 / 停止 → 主机把 alt 切回 0 → CLOSED → 不推帧（也停掉节拍，
-         *     恢复播放时重新对齐，不会补帧洪峰）；
-         *   未打开（挂载后还没应用连） → 同样不推。
-         * 这样挂载阶段一个 ISO IOCTL 都不发：设备加载不受干扰；没开播时也不
-         * 会白烧 CPU 去编 4K 彩条。（DirectShow 的"暂停"和"停止"在 UVC 上都
-         * 是 alt=0，库里只有 CLOSED/OPENED 两个状态，无法再细分。） */
-        if ((LONG)InterlockedCompareExchange(&s->curState, 0, 0)
-                != (LONG)VCAM_CAM_STATE_OPENED) {
-            if (open) {
-                open = 0;
-                InterlockedExchange(&s->streaming, 0);
-            }
-            Sleep(20);
-            continue;
-        }
-        if (!open) {
-            /* 开播 / 恢复播放：重新生成静态访问单元（H.264 即 IDR，接入即可解），
-             * 并把节拍对齐到当前时刻、帧序号归零 */
-            if (BuildAutoBarFrames(fmt, s->DualFmt, s->Fmt2, W, H, Fps,
-                                   frameBuf, (ULONG)frameBytes, &compLen,
-                                   h264Buf, &h264Len) != 0) {
-                break;                     /* 编码失败：退出线程（同旧行为） */
-            }
-            frameNo = 0;
-            QueryPerformanceCounter(&next);
-            open = 1;
-            InterlockedExchange(&s->streaming, 1);
-        }
-        /* 1.0.18.109 双格式：每 8 帧（约 250ms）回读主机当前选定的格式。
-         * 不能只在打开流时查一次 —— 主机可能在不重新 SELECT_INTERFACE 的
-         * 情况下重新 COMMIT 换格式（相机应用里切分辨率/格式就是这么做的）。 */
-        if (s->DualFmt && (frameNo % 8) == 0) {
-            int qf = QueryHostFormat(s->hBus, s->Port);
-            if (qf != 0) InterlockedExchange(&s->ReqFmt, qf);
-        }
-        int    pushFmt = fmt;
-        UCHAR *pushBuf = frameBuf;
-        ULONG  len     = compressed ? compLen : (ULONG)frameBytes;
-        if (s->DualFmt) {
-            pushFmt = (int)InterlockedCompareExchange(&s->ReqFmt, 0, 0);
-            /* 只认本槽位声明的两路格式（idx1=fmt / idx2=s->Fmt2）；
-             * 其它值（0 = 主机尚未 COMMIT）一律按 idx1 推。 */
-            if (pushFmt != fmt && pushFmt != s->Fmt2) {
-                pushFmt = fmt;   /* 查询未就绪 → 默认走 idx1 */
-            }
-            if (pushFmt == s->Fmt2 && h264Buf != NULL) {
-                pushBuf = h264Buf;
-                len     = h264Len;
-            }
-        }
-        if (DoPushFrame(s->hBus, pay, payCap, s->Port,
-                        (ULONG)pushFmt, W, H, Fps, pushBuf, len) != 0) break;
-        frameNo++;
-        /* YUY2 静帧防判黑（每 30 帧重填+滚动标记）；
-         * MJPEG/H.264 按需求推静态流不重编码 */
-        if (!compressed && (frameNo % 30) == 0) {
-            FillSmpteColorBarsYUY2(frameBuf, W, H);
-            for (ULONG i = 0; i < W * 2 && i < 64; i += 2) {
-                frameBuf[i] = (UCHAR)((frameNo * 17u + i) & 0xFFu);
-            }
-        }
-        /* 精确等待到下一帧节拍（落后超过一帧时重同步，不追帧） */
-        next.QuadPart += periodQpc;
-        for (;;) {
-            QueryPerformanceCounter(&now);
-            LONG64 remain = next.QuadPart - now.QuadPart;
-            if (remain <= 0) {
-                if (remain < -periodQpc) next.QuadPart = now.QuadPart;
-                break;
-            }
-            if (hTimer != NULL) {
-                LARGE_INTEGER due;
-                due.QuadPart = -((remain * 10000000LL) / freq.QuadPart); /* 100ns 相对 */
-                SetWaitableTimer(hTimer, &due, 0, NULL, NULL, FALSE);
-                WaitForSingleObject(hTimer, INFINITE);
-            } else {
-                LONG64 remainMs = (remain * 1000LL) / freq.QuadPart;
-                if (remainMs > 2) Sleep((DWORD)(remainMs - 1));
-                /* 末段自旋（loop 重查 QPC） */
-            }
-        }
-    }
-    if (hTimer != NULL) CloseHandle(hTimer);
-    if (h264Buf != NULL) HeapFree(GetProcessHeap(), 0, h264Buf);
-    HeapFree(GetProcessHeap(), 0, pay);
-    HeapFree(GetProcessHeap(), 0, frameBuf);
-    InterlockedExchange(&s->streaming, 0);
-    return 0;
 }
 
 /* ---- 停一个 slot：停推帧线程 + 停事件线程 → REMOVE IOCTL → VcamDetach 兜底 ----
@@ -815,11 +557,6 @@ static void SlotStopSignal(CamSlot *s)
 static LONG SlotStopFinish(CamSlot *s)
 {
     LONG rmFail = 0;
-    if (s->hPush != NULL) {
-        WaitForSingleObject(s->hPush, 2500);
-        CloseHandle(s->hPush);
-        s->hPush = NULL;
-    }
     /* 1.0.18.106：cancel 挂起的 GetEvent → 唤醒 EvtThread 退出 → join */
     if (s->hEvt != NULL && s->hEvt != INVALID_HANDLE_VALUE) {
         CancelIoEx(s->hEvt, NULL);
@@ -837,10 +574,6 @@ static LONG SlotStopFinish(CamSlot *s)
     }
     CloseVcamBus(s->hBus);
     s->hBus = INVALID_HANDLE_VALUE;
-    /* 摘订阅必须先于 used=0：Source 可能已被 CloseSource 释放，EvtThread
-     * 再回调就是野指针。 */
-    s->WatchFn  = NULL;
-    s->WatchCtx = NULL;
     s->used = 0;
     if (s->Pay != NULL) { HeapFree(GetProcessHeap(), 0, s->Pay); s->Pay = NULL; s->PayCap = 0; }
     return rmFail;
@@ -1003,13 +736,12 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
 
     s->Port = realPort; s->HubType = hubType;
     s->W = w; s->H = h; s->Fps = f;
-    s->AutoBar = desc->AutoBar;
     s->Fmt = (int)fmt;
     s->Fmt2 = (int)fmt2;
     s->DualFmt = dualFmt ? 1 : 0;
     /* 双格式：默认按 idx1 推，等主机 COMMIT 后再按实际选定值切换 */
     s->ReqFmt = (int)fmt;
-    s->quit = 0; s->streaming = 0;
+    s->quit = 0;
     s->hBus = hBus;
     s->used = 1;
     /* 1.0.18.106：状态回调 + 初始状态 CLOSED（attach 后尚未被消费） */
@@ -1024,9 +756,6 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
                      ? VCAM_ISO_MODE_PULL : VCAM_ISO_MODE_PUSH;
     s->fetchCb  = desc->FetchCallback;
     s->fetchCtx = desc->FetchCtx;
-    /* 端口复用时必须清空上次的库内订阅：旧的 Source 已随 CloseSource 释放 */
-    s->WatchFn  = NULL;
-    s->WatchCtx = NULL;
 
     /* 1.0.18.106：独立 hEvt 句柄 + EvtThread 接收 SET_INTERFACE 等事件 */
     s->hEvt = OpenVcamBus();
@@ -1042,14 +771,6 @@ LONG VCamCameraAdd(const VCAM_CAMERA_DESC *desc, ULONG *outPort)
         return 0xC0000001;
     }
 
-    if (s->AutoBar) {
-        s->hPush = CreateThread(NULL, 0, PushFramesThread, s, 0, NULL);
-        if (s->hPush == NULL) {          /* 线程失败不算 Add 失败，设备已枚举 */
-            SlotStop(s);
-            SlotUnlock();
-            return 0xC0000001;
-        }
-    }
     SlotUnlock();
     if (outPort) *outPort = realPort;
     return 0;
@@ -1111,7 +832,7 @@ static LONG SlotSendFrameLocked(CamSlot *s, const UCHAR *frame, ULONG bytes,
     }
 
     /* 1.0.18.110 双格式：自主刷新主机选定的格式（250ms 节流）。
-     * AutoBar=0 时没有推帧线程帮忙刷 ReqFmt，不刷会永远停在 Add 时的初值
+     * 应用层自己推帧时没有别的路径帮忙刷 ReqFmt，不刷会永远停在 Add 时的初值
      * (MJPEG)，主机切到 idx2(H.264) 后 H.264 数据被打成 MJPEG 标签 → 黑屏。
      * 节流后 30fps 下每 ~8 帧才一次 DeviceIoControl，持锁内调用可接受。 */
     if (s->DualFmt) SlotRefreshHostFormat(s);
@@ -1240,7 +961,9 @@ LONG VCamCameraGetStreamCfg(ULONG port, VCAM_STREAM_CFG *cfg)
     cfg->Width       = s->W;
     cfg->Height      = s->H;
     cfg->Fps         = s->Fps;
-    cfg->Streaming   = (ULONG)InterlockedCompareExchange(&s->streaming, 0, 0);
+    /* 【恒 0】本库只做设备/传输层，不持有媒体源（源引擎已移除）—— "是否在播"
+     * 由调用方看自己的开流事件（VCAM_CAMERA_DESC.StateCallback）或推帧节奏。 */
+    cfg->Streaming   = 0;
 
     /* 格式与格式索引：驱动已是纯总线、不再保存 UVC 协商结果，这里直接取本库
      * 在 UVC COMMIT 应答时维护的值（见 EvtThread 里的 UvcClassControlEx）。
@@ -1253,15 +976,6 @@ LONG VCamCameraGetStreamCfg(ULONG port, VCAM_STREAM_CFG *cfg)
         }
         LONG idx = InterlockedCompareExchange(&s->ReqFmtIdx, 0, 0);
         if (idx > 0) cfg->FormatIndex = (ULONG)idx;
-    }
-
-    /* 修正 Streaming：驱动 UvcStreaming 是粘滞位 —— 只在 UVC COMMIT 时置 1
-     * （uvc_control.cpp）、只在 ATTACH 时清 0（app_device.cpp），主机关闭流
-     * （SET_INTERFACE alt=0）时没有任何代码清它，所以直接采信会永远"在播"。
-     * 收到过 SET_INTERFACE 事件之后一律以事件为准，让本字段真正表示"正在播"。 */
-    if (InterlockedCompareExchange(&s->stateSeen, 0, 0) != 0 &&
-        InterlockedCompareExchange(&s->curState, 0, 0) == (LONG)VCAM_CAM_STATE_CLOSED) {
-        cfg->Streaming = 0;
     }
 
     /* 顺带同步给推帧路径：应用层刚查过，PushFrame 的节流窗口可跳过这次。 */
@@ -1290,9 +1004,6 @@ ULONG VCamCameraFrameBytes(ULONG port)
 
 LONG VCamCameraIsStreaming(ULONG port)
 {
-    if (port == 0 || port > 16) return -1;
-    SlotLock();
-    LONG r = g_Slots[port].used ? (LONG)g_Slots[port].streaming : -1;
-    SlotUnlock();
-    return r;
+    (void)port;
+    return -1;
 }

@@ -30,9 +30,6 @@
     <ClCompile Include="src\IpcServer.cpp">
       <Filter>src</Filter>
     </ClCompile>
-    <ClCompile Include="src\engine\local\vcambus_device.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\CameraManager.h">
@@ -58,9 +55,6 @@
     </ClInclude>
     <ClInclude Include="vendor\nlohmann\json.hpp">
       <Filter>vendor</Filter>
-    </ClInclude>
-    <ClInclude Include="src\engine\local\vcambus_device.h">
-      <Filter>src\engine</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>

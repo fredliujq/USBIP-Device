@@ -69,7 +69,6 @@ int CUvcSink::Start()
     d.Port = (int)m_cfgPort;
     d.Width = m_w; d.Height = m_h; d.Fps = m_fps;
     d.Format = MapFormat(m_eFormat);
-    d.AutoBar = 0;                                    /* 帧由回调供给 —— 纯传输 */
     d.StateCallback = UvcStateThunk;
     d.CbCtx = this;
     if (!m_strName.empty()) d.Name = m_strName.c_str();

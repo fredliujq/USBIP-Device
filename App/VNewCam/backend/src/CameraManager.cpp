@@ -238,7 +238,7 @@ void CameraManager::LoadFromConfig(const std::vector<CameraCfg>& cfgs)
         cam.uvcVersion = c.uvcVersion;
         cam.usbVersion = c.usbVersion;
         cam.driver     = c.driver.empty() ? "auto" : c.driver;
-        cam.engine     = c.engine.empty() ? "vcambus" : c.engine;
+        cam.engine     = c.engine.empty() ? "composite" : c.engine;
         cam.codec      = c.codec;
         cam.audioEnabled  = c.audioEnabled;
         cam.audioRate     = c.audioRate > 0 ? c.audioRate : 48000;
@@ -302,7 +302,7 @@ int CameraManager::Add(const CameraCfg& cfg)
     cam.uvcVersion = cfg.uvcVersion;
     cam.usbVersion = cfg.usbVersion;
     cam.driver     = cfg.driver.empty() ? "auto" : cfg.driver;
-    cam.engine     = cfg.engine.empty() ? "vcambus" : cfg.engine;
+    cam.engine     = cfg.engine.empty() ? "composite" : cfg.engine;
     cam.codec      = cfg.codec;
     cam.audioEnabled  = cfg.audioEnabled;
     cam.audioRate     = cfg.audioRate > 0 ? cfg.audioRate : 48000;
@@ -379,7 +379,7 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
     cam->uvcVersion = cfg.uvcVersion;
     cam->usbVersion = cfg.usbVersion;
     cam->driver   = cfg.driver.empty() ? "auto" : cfg.driver;
-    cam->engine   = cfg.engine.empty() ? "vcambus" : cfg.engine;
+    cam->engine   = cfg.engine.empty() ? "composite" : cfg.engine;
     cam->codec    = cfg.codec;
     // 虚拟麦克风（UAC）
     cam->audioEnabled  = cfg.audioEnabled;
@@ -457,7 +457,7 @@ json CameraManager::ListJson() const
 {
     // 两段式：先在锁内取快照（含设备的 shared_ptr 副本），再在锁外查询引擎状态。
     //
-    // 不能在持锁时调 streaming()：它要走内核 IOCTL（本地 VCamCameraSourcePlaying
+    // 不能在持锁时调 streaming()：它要查库内状态（本地 composite_is_streaming
     // / 网络客户端活动检测），慢或卡住时，UI 每秒一次的 listCameras 会和所有
     // 挂载 / 卸载操作一起被堵住 —— 表现为"挂载时界面卡住、状态列不刷新"。
     struct Row {
@@ -498,7 +498,7 @@ json CameraManager::ListJson() const
             // 播放列表（顺序即播放顺序）+ videoPath 兼容镜像（= 首项）
             {"videoPaths", r.cam.videoPaths},
             {"videoPath", FirstVideoPath(r.cam.videoPaths)},
-            {"engine", r.cam.engine.empty() ? "vcambus" : r.cam.engine},
+            {"engine", r.cam.engine.empty() ? "composite" : r.cam.engine},
             {"vid", r.cam.vid}, {"pid", r.cam.pid},
             {"uvcVersion", r.cam.uvcVersion}, {"usbVersion", r.cam.usbVersion},
             {"driver", r.cam.driver},
@@ -531,12 +531,11 @@ bool CameraManager::Attach(int id, std::string* err)
     // 三段式：锁内取参数 -> 锁外做慢操作 -> 锁内写回结果。
     //
     // 挂载要做的事都很慢：驱动检测（SetupDi 全设备枚举）、启动 USB/IP 服务器、
-    // VCamCameraAdd + VCamCameraOpenSource（挂设备 + 装载画面源）。以前全程持
+    // 复合库的 composite_attach_camera（挂设备 + 装载画面源）。以前全程持
     // 控制器锁，一次挂载会把 UI 每秒一次的 listCameras 和所有其它操作一起堵住
     // —— 表现为"点挂载后界面卡住、状态列不刷新"。
     CamConfig cfg;
     std::string type;
-    std::string engine;                  // 本地媒体源引擎："vcambus" / "composite"
     std::shared_ptr<UsbipServer> server;
     {
         std::lock_guard<std::mutex> lock(m_mx);
@@ -554,7 +553,6 @@ bool CameraManager::Attach(int id, std::string* err)
             return true;   // 已有一次挂载在进行，交给它
 
         type   = cam->type;
-        engine = cam->engine.empty() ? "vcambus" : cam->engine;
         cfg  = (type == "net") ? ToNetCamConfig(*cam, m_codec)
                                : ToLocalConfig(*cam, m_codec, m_isoMode);
         // 网络摄像头共用一台服务器：取 shared_ptr 副本，锁外使用期间不会被
@@ -587,7 +585,7 @@ bool CameraManager::Attach(int id, std::string* err)
         dev = std::make_shared<UsbipCameraDevice>(server);
     } else {
         // local：本地挂载（usbip-win2 的本地 vhci 模式已移除，它只用于网络摄像头）
-        // 媒体源两选一：camera 库自带源引擎 / 复合库（源+推流自 FilterGraph 移植）
+        // 媒体源只有一条路：复合库（源 + 推流都在 composite-D.dll 内）
         DriverManager drv;
         if (!drv.Detect("vcambus").installed) {
             why = "本地挂载失败：vcambus 驱动未安装（设置 → 驱动管理）";
@@ -596,17 +594,12 @@ bool CameraManager::Attach(int id, std::string* err)
             FinishAttaching(id, nullptr, "error");
             return false;
         }
-        if (engine == "composite")
-            dev = std::make_shared<CompositeDevice>();
-        else
-            dev = std::make_shared<VcamBusDevice>();
+        dev = std::make_shared<CompositeDevice>();
     }
 
     if (!dev->start(cfg)) {
         if (why.empty()) {
-            if (auto* local = dynamic_cast<VcamBusDevice*>(dev.get()))
-                why = local->lastError();
-            else if (auto* comp = dynamic_cast<CompositeDevice*>(dev.get()))
+            if (auto* comp = dynamic_cast<CompositeDevice*>(dev.get()))
                 why = comp->lastError();
         }
         if (why.empty()) {

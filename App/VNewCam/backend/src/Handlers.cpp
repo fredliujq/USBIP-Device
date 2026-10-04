@@ -81,9 +81,9 @@ static CameraCfg ParseCameraCfg(const json& p)
     c.uvcVersion= p.value("uvcVersion", std::string());
     c.usbVersion= p.value("usbVersion", std::string());
     c.driver    = p.value("driver", std::string(kDrvAuto));
-    // 本地媒体源引擎："vcambus"（默认）/ "composite"（复合库：源+推流自 FilterGraph 移植）
-    c.engine    = p.value("engine", std::string("vcambus"));
-    if (c.engine != "composite") c.engine = "vcambus";   // 只认这两个值
+    // 本地媒体源引擎：只有"composite"（复合库：源 + 推流自 FilterGraph 移植）
+    c.engine    = p.value("engine", std::string("composite"));
+    c.engine    = "composite";   // 只认这一个值（旧配置里的 vcambus 忽略）
     // 虚拟麦克风（UAC）+ 设备 GUID（添加配置时由 UI 生成并下发；缺省 = 未启用 / 未提供）
     c.audioEnabled  = p.value("audioEnabled", false);
     c.audioRate     = p.value("audioRate", 48000);

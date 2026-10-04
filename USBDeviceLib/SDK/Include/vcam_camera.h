@@ -86,7 +86,8 @@ typedef struct _VCAM_STREAM_CFG {
     ULONG Width;
     ULONG Height;
     ULONG Fps;
-    ULONG Streaming;     /* 非 0 = 流已激活（主机已 COMMIT 且未停） */
+    ULONG Streaming;     /* 【恒 0】本库不持有媒体源（源引擎已移除）；
+                            是否在播请看 VCAM_CAMERA_DESC.StateCallback 的开流事件 */
 } VCAM_STREAM_CFG, *PVCAM_STREAM_CFG;
 
 /* ---- Add 参数 ---- */
@@ -100,30 +101,27 @@ typedef struct _VCAM_CAMERA_DESC {
     const wchar_t* Name;    /* 友好设备名（DShow/设备管理器显示），NULL=默认。
                                以 USB 字符串描述符 Index2(iProduct) 提交给驱动 */
     int            Format;  /* 视频格式（1.0.18.108 起取代原 Mjpeg 布尔字段）：
-                               0 = YUY2（默认，VS_FORMAT_UNCOMPRESSED 0x04 + Frame 0x05）
-                                   AutoBar 推 YUY2 SMPTE 彩条；PushFrame 传 W*H*2。
-                               1 = MJPEG（VS_FORMAT_MJPEG 0x06 + Frame 0x07）
-                                   AutoBar 推静态彩条 JPEG；PushFrame 传 JPEG 字节(≤ W*H)。
-                               2 = H.264（UVC 1.5 Frame-Based：VS_FORMAT_FRAME_BASED
+                              0 = YUY2（默认，VS_FORMAT_UNCOMPRESSED 0x04 + Frame 0x05）
+                                  PushFrame 传 W*H*2 字节（YUY2 原始帧）。
+                              1 = MJPEG（VS_FORMAT_MJPEG 0x06 + Frame 0x07）
+                                  PushFrame 传 JPEG 字节(≤ W*H)。
+                              2 = H.264（UVC 1.5 Frame-Based：VS_FORMAT_FRAME_BASED
                                    0x10 + guidFormat=H264 + Frame 0x11）
-                                   AutoBar 把彩条编码成一个 IDR 访问单元后按 Fps 循环
-                                   推送；PushFrame 传一个完整访问单元的 Annex-B 字节
+                                   PushFrame 传一个完整访问单元的 Annex-B 字节
                                    （以 00 00 00 01 起始码开头，长度 ≤ W*H）。
-                               3 = MJPEG + H.264 双格式兼容：描述符同时声明
+                              3 = MJPEG + H.264 双格式兼容：描述符同时声明
                                    idx1=MJPEG + idx2=H.264，同分辨率同帧率。
                                    MJPEG 放 idx1 是关键 —— UVC 里不指定格式的应用
                                    默认取 idx1，把压缩度更低/更通用的那一腿放这里，
                                    这类应用才不至于开不出流。
                                    【注意】“某个具体应用是否支持 H.264”取决于该应用
                                    自身的解码能力，本库未做穷举验证，不要凭此断言。
-                                   AutoBar：库内自动编码两份并按主机 COMMIT
-                                   选定值切换推送。
-                                   PushFrame(AutoBar=0)：调用方必须先用
-                                   VCamCameraGetStreamCfg 查询 Format 并按其
-                                   结果编码帧 —— 库只打格式标签，不做转码。
+                                   PushFrame：调用方必须先用 VCamCameraGetStreamCfg
+                                   查询 Format 并按其结果编码帧 —— 库只打格式
+                                   标签，不做转码。
                                4 = NV12（VS_FORMAT_UNCOMPRESSED 0x04 + Frame 0x05，
                                    guidFormat='NV12'）：未压缩半平面 4:2:0，
-                                   PushFrame 传 W*H*3/2 字节；AutoBar 不支持。
+                                   PushFrame 传 W*H*3/2 字节。
                                5 = H.265/HEVC（VS_FORMAT_FRAME_BASED 0x10 +
                                    guidFormat='H265' + Frame 0x11）：PushFrame 传一个
                                    完整访问单元的 Annex-B（关键帧须带 VPS/SPS/PPS），
@@ -149,13 +147,12 @@ typedef struct _VCAM_CAMERA_DESC {
                                    不指定格式的应用默认取 idx1。主机 COMMIT
                                    选定哪一路就推哪一路，用 VCamCameraGetStreamCfg
                                    的 Format 查询（库只打格式标签，不做转码）。
-                                   未配视频文件（彩条源）时两路都由 YUY2 彩条现编码；
-                                   H.264 腿在没有直通源时会走转码回退。
-                               兼容：旧代码写 Mjpeg=0/1 与本字段 0/1 同义同偏移，
-                               行为不变；未识别的值按 YUY2 处理。 */
-    int            AutoBar; /* 非 0=库内线程按 Fps 自动推彩条（默认）
-                               0 =不自动推帧，由调用方用 VCamCameraPushFrame 供帧 */
-    VCAM_CAMERA_STATE_CB StateCallback; /* 状态变化回调；NULL=不通知 */
+                                   兼容：旧代码写 Mjpeg=0/1 与本字段 0/1 同义同偏移，
+                                   行为不变；未识别的值按 YUY2 处理。
+                                   【注】本库不自建媒体源：AU 的组装（AUD / 参数集内联）
+                                   与"没有视频文件时出彩条"都由调用方负责 —— 复合库的
+                                   CompositeColorbar 就是干这个的。 */
+                                   VCAM_CAMERA_STATE_CB StateCallback; /* 状态变化回调；NULL=不通知 */
     void*                CbCtx;         /* 传给 StateCallback 的上下文 */
     /* ---- PULL 模式（1.0.18.112+；与 vcam_app_api.h 的 VCAM_ISO_MODE_* 一致）----
      * 0 = PUSH（默认）：调用方按自己的节拍用 VCamCameraPushFrame 主动推。
@@ -203,8 +200,7 @@ VCAM_API LONG VCamCameraRemove(ULONG port);
  *                 （MJPEG 传 JPEG，H.264 传 Annex-B）。库内部给 payload
  *                 打上主机当前选定格式的标签，但【不做转码】——推错编码
  *                 会导致主机解码失败（黑屏/花屏）。
- * AutoBar=0 时由调用方按目标帧率周期调用；AutoBar 非 0 时也可调用
- * （与彩条线程交替，通常不需要）。 */
+ * 由调用方按目标帧率周期调用（本库不再内置推帧线程）。 */
 VCAM_API LONG VCamCameraPushFrame(ULONG port, const void *frame, ULONG bytes);
 
 /* 查询主机当前协商选定的流格式（驱动 1.0.18.109+）。
@@ -222,7 +218,9 @@ VCAM_API LONG VCamCameraGetStreamCfg(ULONG port, VCAM_STREAM_CFG *cfg);
  * 端口不存在返回 0。 */
 VCAM_API ULONG VCamCameraFrameBytes(ULONG port);
 
-/* 返回 1=彩条线程推送中；0=未推送；负值=端口不存在 */
+/* 【已废弃，恒返回 -1】本库不再持有媒体源，无从判断"是否在推帧"。
+ * 需要判断请在调用方自己跟踪：开流事件（VCAM_CAMERA_DESC.StateCallback）
+ * 或自己的推帧节奏。保留符号只为不破坏既有链接。 */
 VCAM_API LONG VCamCameraIsStreaming(ULONG port);
 
 #ifdef __cplusplus

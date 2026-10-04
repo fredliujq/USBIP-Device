@@ -8,9 +8,10 @@
  *   CompositeApp <video-file> [w=1920] [h=1080] [fps=30] [uvc=h264|h265|yuy2]
  *                [rate=48000] [ch=2] [seconds=60] [cam=名字] [mic=名字]
  *
- * 与 CameraApp / MicApp 同一套路：
- *   VCamCameraAdd 挂摄像头、VCamMicAdd 挂麦克风，然后从【同一个复合源】取数 ——
- *   视频帧 → VCamCameraPushFrame；音频 PCM → VCamMicSetPcmProvider 回调里取。
+ * 与 MicApp 同一套路：
+ *   摄像头与推流都由【复合库】负责（composite_attach_camera / start_push），
+ *   麦克风自己挂（VCamMicAdd），PCM 回调从 composite_get_audio 取 ——
+ *   两边吃的是【同一个复合源】，因此音视频同源同步。
  *
  * 音视频同源（一个文件、一个解码循环）+ 复合库内部的推流同步（主时钟 = 音频已播
  * 位置、开麦裁剪对齐、关麦锚点、接入窗口、开播复位），与 FilterGraph 的
@@ -26,9 +27,8 @@
 #include <thread>
 #include <atomic>
 
-#include "vcam_camera.h"
-#include "vcam_audio.h"
-#include "composite_source.h"
+#include "vcam_audio.h"          /* 虚拟麦克风（VCamMicAdd / SetPcmProvider） */
+#include "composite_source.h"    /* 复合库（设备挂载 + 推流都在它里面，不再直接用 camera 库） */
 
 /* 探测视频文件参数（宽/高/帧率/采样率/声道/编码），供"选文件后自动填参数"用。
  * 与库内一致走 FFmpeg 7：声道取 codecpar->ch_layout.nb_channels。 */
@@ -54,6 +54,106 @@ static std::thread g_th;
  * 与 FilterGraph 的 UvcSink::Loop 同一位置 —— 这些决定音画同步，不该由调用方
  * 各写一套，详见 SDK 头 composite_attach_camera 的说明。 */
 
+/* ---------------- 端口分配（本程序内，策略同后台的 vcam_port_pool） ----------------
+ *
+ * 【不能再一股脑传 Port=0】驱动对 Port=0 的处理是"挑最小的、当前设备列表里没人
+ * 用的口号"（BusDriver\app_device.cpp 的 VCamAppIoctlAttach），它不记历史 ——
+ * 设备 REMOVE 之后驱动立刻认为该口可用，而 PnP 还在收尾，于是自动分配正好复用刚
+ * 释放的那个口，新设备起不来（Code10）。本程序反复"开始/停止"时必现。
+ *
+ * 所以这里自己维护"本进程已占用"的位图 + 环形游标（卸载后游标不回退）：
+ * 下次挂载从游标处往后找，不会马上选中刚释放的口。
+ * 位图只管本进程；跨进程撞口靠"换口重试"化解（驱动才是全局仲裁者，
+ * 撞上时它回 0xC0000035 端口占用）。
+ */
+static unsigned g_portBusy   = 0;      /* bit(n-1)=1：口号 n 已被本进程占用 */
+static int      g_portCursor = 1;      /* 环形游标（1..16，卸载后不回退） */
+static int      g_camPort    = 0;      /* 当前摄像头实端口（0 = 未挂载） */
+
+/* 取下一个"本进程未占用"的口号（不标记占用）。16 口全占用返回 0。 */
+static int PortTakeNext(void)
+{
+    for (int i = 0; i < 16; ++i) {
+        const int p = g_portCursor;
+        g_portCursor = (g_portCursor % 16) + 1;
+        if ((g_portBusy & (1u << (p - 1))) == 0) return p;
+    }
+    return 0;
+}
+
+static void PortMarkBusy(int p)
+{
+    if (p < 1 || p > 16) return;
+    g_portBusy |= (1u << (p - 1));
+    g_portCursor = (p % 16) + 1;
+}
+
+static void PortRelease(int p)
+{
+    if (p < 1 || p > 16) return;
+    g_portBusy &= ~(1u << (p - 1));
+}
+
+/* 挂摄像头：挑口 + 撞口换口重试。返回 0 成功（*outPort 收实端口），否则返回失败码。 */
+static int AttachCameraEx(int w, int h, int fps, const wchar_t* name, int* outPort)
+{
+    int lastRc = -1;
+    for (int i = 0; i < 16; ++i) {
+        const int p = PortTakeNext();
+        if (p == 0) break;                       /* 本进程 16 口全占用 */
+
+        COMP_CAM_DESC cd{};
+        cd.Name  = name;
+        cd.Width = w; cd.Height = h; cd.Fps = fps;
+        cd.Usb3  = (w >= 3000) ? 1 : 0;
+        cd.Port  = p;                            /* 指名要这一口，不用驱动的自动分配 */
+        int real = 0;
+        const int rc = composite_attach_camera(g_src, &cd, &real);
+        if (rc == 0 && real != 0) {
+            PortMarkBusy(real);
+            if (outPort) *outPort = real;
+            return 0;
+        }
+        lastRc = rc;
+        if ((unsigned long)rc != 0xC0000035UL)   /* 非"端口占用"：换口也没意义 */
+            break;
+    }
+    return (lastRc != 0) ? lastRc : -1;
+}
+
+/* 挂麦克风：挑一个【与摄像头不同】的口 + 撞口换口重试。返回 0 成功。 */
+static LONG AddMicEx(int sampleRate, int channels, const wchar_t* name,
+                     int camPort, ULONG* outPort)
+{
+    LONG lastRc = -1;
+    for (int i = 0; i < 16; ++i) {
+        const int p = PortTakeNext();
+        if (p == 0) break;
+        if (p == camPort) continue;              /* 音视频是两台设备，不能同口 */
+
+        VCAM_MIC_DESC md{};
+        md.Port       = (ULONG)p;
+        md.SampleRate = (ULONG)sampleRate;
+        md.Channels   = (ULONG)channels;
+        md.Bits       = 16;
+        md.IsoMode    = VCAM_MIC_ISO_PUSH;       /* 库内按 1ms 节拍取数 */
+        md.ToneHz     = 0;                       /* 0 = 由 PcmProvider 供真实内容 */
+        md.Name       = name;
+
+        ULONG real = 0;
+        const LONG rc = VCamMicAdd(&md, &real);
+        if (rc == 0 && real != 0) {
+            PortMarkBusy((int)real);
+            if (outPort) *outPort = real;
+            return 0;
+        }
+        lastRc = rc;
+        if ((unsigned long)rc != 0xC0000035UL)
+            break;
+    }
+    return (lastRc != 0) ? lastRc : (LONG)0xC0000001;
+}
+
 /* 麦克风取数回调：直接从复合源取 PCM（麦克风库是拉取模型，正好对上）
  * 签名见 vcam_audio.h：int (CALLBACK *)(void* ctx, unsigned char* dst, int bytes) */
 static int CALLBACK MicPcmFn(void* ctx, unsigned char* dst, int bytes)
@@ -67,12 +167,15 @@ static int CALLBACK MicPcmFn(void* ctx, unsigned char* dst, int bytes)
  * 反过来的话麦克风回调可能在源已关闭后仍被调用（悬空 g_src）。 */
 static void StopAll(void)
 {
-    /* 先摘麦克风（停止它的取数回调），再摘摄像头（由库 detach），最后关源 */
-    if (g_micPort) { VCamMicRemove(g_micPort);       g_micPort = 0; }
+    /* 先摘麦克风（停止它的取数回调），再摘摄像头（由库 detach），最后关源。
+     * 端口位在设备摘掉【之后】才归还（先归还的话，下一次挂载可能立刻复用同一个
+     * 口号，而它还在 PnP 收尾期 → Code10）。 */
+    if (g_micPort) { VCamMicRemove(g_micPort); PortRelease((int)g_micPort); g_micPort = 0; }
     if (g_src) {
         composite_detach_camera(g_src);
         composite_stop(g_src); composite_close(g_src); g_src = nullptr;
     }
+    if (g_camPort) { PortRelease(g_camPort); g_camPort = 0; }
 }
 
 /* ---------------- 日志（GUI 线程与工作线程共用） ---------------- */
@@ -220,28 +323,25 @@ static int CliMain(int argc, wchar_t** argv)
     wprintf(L"复合源已就绪: %ls  (%dx%d@%d, %ls, %dHz %dch) —— 打开摄像头才开始播\n",
             file.c_str(), w, h, fps, uvc.c_str(), rate, ch);
 
-    /* ---- 挂摄像头（推流也由库负责：见 composite_attach_camera 的说明）---- */
-    COMP_CAM_DESC cd{};
-    cd.Name   = camName.c_str();
-    cd.Width  = w; cd.Height = h; cd.Fps = fps;
-    cd.Usb3   = (w >= 3000) ? 1 : 0;
-    cd.Port   = 0;                  /* 0 = 由驱动自动分配 */
+    /* ---- 挂摄像头（推流也由库负责：见 composite_attach_camera 的说明）----
+     * 端口由本程序挑（挑口 + 撞口换口重试），不传 0 —— 原因见上面端口分配那一段。 */
     int camPort = 0;
-    int rc = composite_attach_camera(g_src, &cd, &camPort);
-    if (rc != 0 || camPort == 0) { wprintf(L"[ERR] attach_camera failed: %d\n", rc); StopAll(); return 1; }
+    const int rc = AttachCameraEx(w, h, fps, camName.c_str(), &camPort);
+    if (rc != 0 || camPort == 0) {
+        wprintf(L"[ERR] attach_camera failed: 0x%08X\n", (unsigned)rc);
+        StopAll();
+        return 1;
+    }
+    g_camPort = camPort;
     wprintf(L"摄像头已挂载 port=%d 名称=%ls\n", camPort, camName.c_str());
 
-    /* ---- 挂麦克风 ---- */
-    VCAM_MIC_DESC md{};
-    md.Port       = 0;                        /* 0 = 驱动自动分配 */
-    md.SampleRate = (ULONG)rate;
-    md.Channels   = (ULONG)ch;
-    md.Bits       = 16;
-    md.IsoMode    = VCAM_MIC_ISO_PUSH;        /* 库内按 1ms 节拍取数 */
-    md.ToneHz     = 0;                        /* 0 = 由 PcmProvider 供真实内容 */
-    md.Name       = micName.c_str();
-    LONG rm = VCamMicAdd(&md, &g_micPort);
-    if (rm != 0 || g_micPort == 0) { wprintf(L"[ERR] VCamMicAdd failed: 0x%08lX\n", (ULONG)rm); StopAll(); return 1; }
+    /* ---- 挂麦克风（挑一个与摄像头不同的口）---- */
+    const LONG rm = AddMicEx(rate, ch, micName.c_str(), camPort, &g_micPort);
+    if (rm != 0 || g_micPort == 0) {
+        wprintf(L"[ERR] VCamMicAdd failed: 0x%08lX\n", (ULONG)rm);
+        StopAll();
+        return 1;
+    }
     VCamMicSetPcmProvider(g_micPort, MicPcmFn, nullptr);
     wprintf(L"麦克风已挂载 port=%u 名称=%ls\n", g_micPort, micName.c_str());
 
@@ -401,26 +501,16 @@ static void PushThread(Params p)
             p.file.c_str(), p.w, p.h, p.fps, p.rate, p.ch);
 
     /* 摄像头挂载 + 推流都由库负责（开流判断 / 接入窗口 / 背压在库内，
-     * 见 SDK 头 composite_attach_camera 的说明；交给驱动的格式由库按输出格式映射） */
-    COMP_CAM_DESC cd{};
-    cd.Name   = p.camName.c_str();
-    cd.Width  = p.w; cd.Height = p.h; cd.Fps = p.fps;
-    cd.Usb3   = (p.w >= 3000) ? 1 : 0;
-    cd.Port   = 0;
+     * 见 SDK 头 composite_attach_camera 的说明；交给驱动的格式由库按输出格式映射）。
+     * 端口由本程序挑（挑口 + 撞口换口重试），不传 0 —— 原因见上面端口分配那一段。 */
     int camPort = 0;
-    int rc = composite_attach_camera(g_src, &cd, &camPort);
+    const int rc = AttachCameraEx(p.w, p.h, p.fps, p.camName.c_str(), &camPort);
     if (rc != 0 || camPort == 0) { fail(L"挂载摄像头", (unsigned long)rc); return; }
+    g_camPort = camPort;
     Log(L"摄像头已挂载 port=%d 名称=%ls", camPort, p.camName.c_str());
 
-    VCAM_MIC_DESC md{};
-    md.Port       = 0;
-    md.SampleRate = (ULONG)p.rate;
-    md.Channels   = (ULONG)p.ch;
-    md.Bits       = 16;
-    md.IsoMode    = VCAM_MIC_ISO_PUSH;
-    md.ToneHz     = 0;
-    md.Name       = p.micName.c_str();
-    LONG rm = VCamMicAdd(&md, &g_micPort);
+    /* 麦克风：挑一个与摄像头不同的口（音视频是两台设备） */
+    const LONG rm = AddMicEx(p.rate, p.ch, p.micName.c_str(), camPort, &g_micPort);
     if (rm != 0 || g_micPort == 0) { fail(L"挂载麦克风", (unsigned long)rm); return; }
     VCamMicSetPcmProvider(g_micPort, MicPcmFn, nullptr);
     Log(L"麦克风已挂载 port=%u 名称=%ls", g_micPort, p.micName.c_str());

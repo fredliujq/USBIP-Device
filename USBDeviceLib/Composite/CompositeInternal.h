@@ -109,8 +109,11 @@ struct FgRing {
  * 与音频播放头做同步/落后判定必须用 dtsUs —— 用 ptsUs 会把"解码在后、显示在前"
  * 的 B 帧误判成落后帧。
  * outFmt >= 0：该帧【已经是最终输出格式】（彩条源自己编好的 YUY2/MJPEG/H.264/
- * H.265）—— FillVideo 直接送出，不再套用"按 m_outVideo 选格式 / 编码 MJPEG"。 */
+ * H.265）—— FillVideo 直接送出，不再套用"按 m_outVideo 选格式 / 编码 MJPEG"。
+ * srcFmt：该帧【本身是什么格式】（FgVF_*，普通帧用）：压缩包直通帧 = H.264/H.265/
+ * MJPEG，解码帧 = YUY2。出口据此判断"直送还是需要编码"，丢帧逻辑也据此区分
+ * "压缩帧要不要丢到关键帧"。 */
 struct FgVideoFrame { std::vector<uint8_t> data; long long ptsUs = 0; long long dtsUs = 0;
-                      bool bKey = false; int w = 0, h = 0; int outFmt = -1; };
+                      bool bKey = false; int w = 0, h = 0; int outFmt = -1; int srcFmt = -1; };
 /* 音频块（S16 交错，设备参数） */
 struct FgAudioBlock { std::vector<uint8_t> data; long long ptsUs = 0; };

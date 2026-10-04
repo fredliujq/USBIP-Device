@@ -2,15 +2,15 @@
 //  composite_device.h
 //  VNewCamBackend - 本地摄像头【复合库】后端
 //
-//  与 VcamBusDevice 的区别：媒体源不用 camera 库自带的源引擎（VCamCameraOpenSource），
-//  而用复合库（composite-D.dll，见 USBDeviceLib\SDK\Include\composite_source.h）——
-//  那份源 + 推流是从 FilterGraph 的 VideoFileSource / UvcSink 原样移植来的，音视频
-//  同源同播放头，同步表现与 FilterGraph 一致。
+//  媒体源全部由复合库（composite-D.dll，见 USBDeviceLib\SDK\Include\
+//  composite_source.h）提供 —— 那份源 + 推流是从 FilterGraph 的 VideoFileSource /
+//  UvcSink 原样移植来的，音视频同源同播放头，同步表现与 FilterGraph 一致。
+//  （camera 库现在只剩设备 / 传输层，它自带的源引擎已随统一后删除。）
 //
 //  分工：
 //    · 视频源 + 推流：复合库（composite_open/set_*/start/attach_camera/start_push）；
-//    · 虚拟麦克风：仍由本类挂（VCamMicAdd），PCM 回调改从 composite_get_audio 取 ——
-//      与 VcamBusDevice 的 MicPcmFromCamera 同一套路，只是供数方换成复合源。
+//    · 虚拟麦克风：仍由本类挂（VCamMicAdd），PCM 回调从 composite_get_audio 取 ——
+//      与已删除的 vcambus 后端同一套路，只是供数方换成复合源。
 //
 //  播放生命周期：复合库按"主机打开摄像头才开播、关掉就停"（composite_start 只准备），
 //  所以本类挂载完就处于"等主机播放"状态。
