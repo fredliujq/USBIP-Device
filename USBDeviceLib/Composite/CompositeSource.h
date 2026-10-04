@@ -204,15 +204,4 @@ private:
     std::atomic<long long> m_lastPopDtsUs;
     bool                   m_wasActive;                 /* 解码线程：上次循环的模式（开/关麦） */
 
-    /* ---- 音视频同步诊断（每秒一条 [AVSYNC]，写 .tmp_v\src.log）----
-     * driftMs > 0 = 墙钟走得比音频内容快 = 声音落后（累积误差，正是"声音越来越
-     * 滞后"的量化指标）；underrun = 源没给够、被补静音的窗口数与折算时长。 */
-    std::atomic<long long> m_diagUnderrunCnt;            /* 窗口欠载次数 */
-    std::atomic<long long> m_diagUnderrunUs;             /* 欠载折算的内容时长 */
-    std::atomic<long long> m_diagVideoDrops;             /* 因落后音频而丢弃的视频帧 */
-    std::atomic<long long> m_diagLastSec;                /* 上次打日志的秒（GetTickCount64/1000） */
-    std::atomic<long long> m_diagAnchorWallUs;           /* 锚点：墙钟（steady_clock 微秒） */
-    std::atomic<long long> m_diagAnchorAudioUs;          /* 锚点：当时的音频已播位置 */
-
-    void AvSyncDiag(ULONGLONG nowMs);                    /* 每秒汇总（FillAudio 调用） */
 };

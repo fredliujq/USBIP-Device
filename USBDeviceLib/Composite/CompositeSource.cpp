@@ -336,8 +336,6 @@ CCompositeSource::CCompositeSource()
     m_lastVideoDeliveredMs = 0; m_audioAnchorPending = false;
     m_audioSilenceUs = 0; m_playStartMs = 0;
     m_lastPopPtsUs = 0; m_lastPopDtsUs = 0; m_wasActive = false;
-    m_diagUnderrunCnt = 0; m_diagUnderrunUs = 0; m_diagVideoDrops = 0;
-    m_diagLastSec = 0; m_diagAnchorWallUs = 0; m_diagAnchorAudioUs = 0;
 }
 
 CCompositeSource::~CCompositeSource() { StopPlay(); }
@@ -714,14 +712,12 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         const bool stale = (f->dtsUs + FG_VIDEO_STALE_US < audioUs);   /* 用解码序判定 */
         if (!fRef) {
             if (!stale) break;
-            m_diagVideoDrops.fetch_add(1, std::memory_order_relaxed);
             delete f;
             f = m_qVideo.Pop(0);
             continue;
         }
         if (stale) m_needKey = true;
         if (m_needKey && !f->bKey) {
-            m_diagVideoDrops.fetch_add(1, std::memory_order_relaxed);
             SrcLog("[vdrop] dts=%lld pts=%lld audioUs=%lld stale=%d\n",
                    f->dtsUs, f->ptsUs, audioUs, (int)stale);
             delete f; f = m_qVideo.Pop(0); continue;
@@ -801,7 +797,6 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
 
     /* 压缩包，但目标换成了另一路 —— 主机刚 COMMIT 换路时的过渡帧（解码线程还没按
      * 新目标产出）。丢掉，等新形态的帧；渲染器维持上一画面，不会花屏也不会黑屏。 */
-    m_diagVideoDrops.fetch_add(1, std::memory_order_relaxed);
     delete f;
     iBufferLen = 0;
     return 0;
@@ -888,12 +883,6 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
             m_audioSilenceUs.store(0, std::memory_order_relaxed);
             anchor = dec;                          /* 仅用于日志 */
         }
-        /* 同步诊断锚点：从这一刻起，墙钟与音频内容钟应当等速前进，差值即漂移 */
-        m_diagAnchorWallUs.store((long long)std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count(),
-            std::memory_order_relaxed);
-        m_diagAnchorAudioUs.store(anchor, std::memory_order_relaxed);
-        m_diagLastSec.store(0, std::memory_order_relaxed);
         SrcLog("[audio-resume] anchor=%lld lp=%lld dec=%lld ap=%lld vFresh=%d pending=%d\n",
                anchor, lp, dec, ap, (int)vFresh,
                (int)m_audioAnchorPending.load(std::memory_order_relaxed));
@@ -917,10 +906,7 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
             m_audioSilenceUs.store((silUs > winUs) ? (silUs - winUs) : 0,
                                    std::memory_order_relaxed);
             m_audioPlayedUs.fetch_add(winUs, std::memory_order_relaxed);
-            m_diagUnderrunCnt.fetch_add(1, std::memory_order_relaxed);
-            m_diagUnderrunUs.fetch_add(winUs, std::memory_order_relaxed);
             iBufferLen = 0;
-            AvSyncDiag(nowMs);
             return 0;
         }
     }
@@ -935,11 +921,6 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
          * 第一个块的真实时间戳锚定主时钟 —— 时钟必须反映实际送出的内容位置。 */
         if (m_audioAnchorPending.exchange(false, std::memory_order_relaxed)) {
             m_audioPlayedUs.store(b->ptsUs, std::memory_order_relaxed);
-            m_diagAnchorWallUs.store((long long)std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count(),
-                std::memory_order_relaxed);
-            m_diagAnchorAudioUs.store(b->ptsUs, std::memory_order_relaxed);
-            m_diagLastSec.store(0, std::memory_order_relaxed);
             SrcLog("[audio-anchor] first block pts=%lld\n", b->ptsUs);
         }
         m_audioPend.insert(m_audioPend.end(), b->data.begin(), b->data.end());
@@ -963,48 +944,15 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
      * 落后：实测约 15ms/秒，60 秒后接近 1 秒（表现为声音逐渐滞后）。
      *
      * 现在把补掉的静音当作“已播出的内容”计入时钟：宁可偶发短促静音，也不让误差
-     * 累积。欠载仍计入诊断，便于确认根因是否消失。 */
+     * 累积。 */
     const size_t credited = (take < want) ? want : take;      /* take==want 时等价 */
-    if (take < want) {
-        m_diagUnderrunCnt.fetch_add(1, std::memory_order_relaxed);
-        m_diagUnderrunUs.fetch_add((long long)(want - take) * FG_US_PER_SEC / bytesPerSec,
-                                   std::memory_order_relaxed);
-    }
     /* 还没锚定（开麦瞬间环空、一个块都没送到）时不要推进时钟：此时推的是上一个
      * 播放会话留下的旧值，等首块到达后会被真实时间戳覆盖，只会让画面白等一下。 */
     if (!m_audioAnchorPending.load(std::memory_order_relaxed)) {
         m_audioPlayedUs.fetch_add((long long)credited * FG_US_PER_SEC / bytesPerSec,
                                   std::memory_order_relaxed);
     }
-    AvSyncDiag(nowMs);
     return (take > 0) ? 1 : 0;
-}
-
-/* 每秒一条同步汇总：drift>0 即声音落后（墙钟比音频内容钟走得快）。
- * 判读：underrun 大 = 源供不上（解码/转码慢）；drift 单调增大 = 误差在累积。 */
-void CCompositeSource::AvSyncDiag(ULONGLONG nowMs)
-{
-    const long long sec = (long long)(nowMs / 1000);
-    long long prev = m_diagLastSec.load(std::memory_order_relaxed);
-    if (prev == 0) { m_diagLastSec.store(sec, std::memory_order_relaxed); return; }
-    if (sec == prev) return;
-    if (!m_diagLastSec.compare_exchange_strong(prev, sec, std::memory_order_relaxed)) return;
-
-    const long long wallUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    const long long audioUs = m_audioPlayedUs.load(std::memory_order_relaxed);
-    const long long wAnchor = m_diagAnchorWallUs.load(std::memory_order_relaxed);
-    const long long aAnchor = m_diagAnchorAudioUs.load(std::memory_order_relaxed);
-    const long long driftMs = (wAnchor > 0)
-        ? (((wallUs - wAnchor) - (audioUs - aAnchor)) / 1000) : 0;
-
-    const long long und   = m_diagUnderrunCnt.exchange(0, std::memory_order_relaxed);
-    const long long undUs = m_diagUnderrunUs.exchange(0, std::memory_order_relaxed);
-    const long long drops = m_diagVideoDrops.exchange(0, std::memory_order_relaxed);
-    SrcLog("[AVSYNC] t=%llds drift=%lldms underrun=%lld(%lldus) vdrop=%lld "
-           "aring=%zu vring=%zu audioUs=%lld\n",
-           sec, driftMs, und, undUs, drops,
-           m_qAudio.Size(), m_qVideo.Size(), audioUs);
 }
 
 int CCompositeSource::CurPosMs()
@@ -1059,12 +1007,6 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
     m_paceLastUs  = -1;                  /* 墙钟节流锚点重建 */
     m_wasActive   = false;
     m_needKey     = false;
-    m_diagUnderrunCnt.store(0, std::memory_order_relaxed);
-    m_diagUnderrunUs.store(0, std::memory_order_relaxed);
-    m_diagVideoDrops.store(0, std::memory_order_relaxed);
-    m_diagAnchorWallUs.store(0, std::memory_order_relaxed);
-    m_diagAnchorAudioUs.store(0, std::memory_order_relaxed);
-    m_diagLastSec.store(0, std::memory_order_relaxed);
 
     /* 【有文件播文件、没文件出彩条】文件取自播放列表首项；列表空 = 彩条模式。
      * 配了文件但打不开时退回彩条（比黑屏好排查，也保证"挂上就有画面"）。 */
