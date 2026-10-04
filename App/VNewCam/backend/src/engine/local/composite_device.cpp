@@ -336,12 +336,28 @@ void CompositeDevice::detachAsync()
     if (!m_micNameW.empty())
         hints.push_back(m_micNameW);
     std::thread([port, micPort, purge, hints, src]() {
+        // 源可安全释放的条件：没有麦，或麦已确认拔掉（回调不可能再进来）。
+        bool micSafe = (micPort == 0);
         if (micPort != 0) {
-            VCamMicRemove(micPort);        // 先拔麦：此后回调不会再进来
+            // ① 先摘回调：即使后面 VCamMicRemove 失败，也不再让库回调进源
+            //   （库内 fn==NULL 会回落自带音源，不再引用 composite 源指针）。
+            if (VCamMicSetPcmProvider(micPort, nullptr, nullptr) != 0)
+                vcam::LogLine("[Composite] mic port=%u 摘回调失败（继续尝试拔麦）", (unsigned)micPort);
+            // ② 拔麦并【判返回值】：只有成功才代表该槽的推流线程已同步停掉、
+            //    之后不会再回调 —— 此时释放源才是绝对安全的。
+            const LONG rm = VCamMicRemove(micPort);
+            if (rm == 0) {
+                micSafe = true;
+            } else {
+                vcam::LogLine("[Composite] VCamMicRemove(port=%u) 失败 rc=0x%08lX："
+                              "保留源不释放，避免回调踩已释放内存（仅本次泄漏）",
+                              (unsigned)micPort, (unsigned long)rm);
+            }
             vcam::PortRelease((int)micPort);
         }
-        // 麦已拔，源才安全释放（否则回调可能踩到已释放的源）
-        if (src != nullptr) composite_close(src);
+        // 只有确认"回调不会再来"时才释放源，否则宁可泄漏也不 UAF
+        if (src != nullptr && micSafe)
+            composite_close(src);
         if (port == 0)
             return;
         vcam::PortRelease((int)port);
