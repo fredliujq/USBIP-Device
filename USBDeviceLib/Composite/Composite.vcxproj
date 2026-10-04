@@ -119,11 +119,21 @@ copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <!-- 按 FilterGraph 的模块划分拆文件：
+         CompositeSource  = 源（解封装/解码/双环/主时钟/取数）
+         CompositeUvcSink = 推流，照搬 Filters\Renderers\UvcSink
+         CompositeMjpeg   = MJPEG 编码，照搬 Filters\Effects\MjpegEncode
+         CompositeInternal= 三模块共用的内部类型与常量 -->
   <ItemGroup>
     <ClCompile Include="CompositeSource.cpp" />
+    <ClCompile Include="CompositeUvcSink.cpp" />
+    <ClCompile Include="CompositeMjpeg.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CompositeSource.h" />
+    <ClInclude Include="CompositeInternal.h" />
+    <ClInclude Include="CompositeUvcSink.h" />
+    <ClInclude Include="CompositeMjpeg.h" />
     <ClInclude Include="..\SDK\Include\composite_source.h" />
   </ItemGroup>
 </Project>

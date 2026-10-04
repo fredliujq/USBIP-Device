@@ -312,8 +312,9 @@ size_t FgRing<T>::Size()
 
 /* ==================== CCompositeSource ==================== */
 
+/* 推流模块要回过头来向本类取帧（FillVideo），所以把自己传给它 */
 CCompositeSource::CCompositeSource()
-    : m_qVideo(FG_VIDEO_RING_CAP), m_qAudio(FG_AUDIO_RING_CAP)
+    : m_qVideo(FG_VIDEO_RING_CAP), m_qAudio(FG_AUDIO_RING_CAP), m_sink(this)
 {
     m_outVideo = {};
     m_audioPara = { FG_DEFAULT_SAMPLES, FG_DEFAULT_CHANNELS, FG_DEFAULT_BITS };
@@ -377,7 +378,7 @@ int CCompositeSource::OpenFile(const char *utf8)
                               vs->time_base, { 1, FG_US_PER_SEC });
         /* 与 VideoFileSource 一致：只有 H.264 / H.265 才直通（压缩帧透传不解码）。
          * MJPEG 不是直通路径 —— 它在 FilterGraph 里是由【MJPEG 编码滤镜】从 YUY2
-         * 编出来的，本库同样在 FillVideo 出口做（见 MakeJpeg）。 */
+         * 编出来的，本库同样在 FillVideo 出口做（见 m_mjpeg.MakeEffect）。 */
         passthrough = (m_outVideo.eFormat == FgVF_H264 && codecV == FgCodec_H264)
                    || (m_outVideo.eFormat == FgVF_H265 && codecV == FgCodec_H265);
         if (m_outVideo.iWidth <= 0) {
@@ -433,7 +434,7 @@ void CCompositeSource::CloseFile()
     loopOffsetUs = 0;
     m_needKey = false;            /* 源已关：下次开流重新按"首帧必须关键帧"走 */
     /* MJPEG 编码器随源一起释放（换文件后分辨率多半不同，直接关干净） */
-    FreeJpegCtx();
+    m_mjpeg.FreeCtx();
     m_audioPend.clear(); m_audioPendPos = 0;
     m_micActive.store(false, std::memory_order_relaxed);
     m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);
@@ -647,73 +648,6 @@ long long CCompositeSource::TrimAudioTo(long long targetUs)
     }
 }
 
-/* ==================== MJPEG 编码 ====================
- * 整段照搬 FilterGraph\Filters\Effects\MjpegEncode\MjpegEncode.cpp（只去掉插件外壳）。
- * FilterGraph 里 MJPEG 不是源出的，而是"源出 YUY2 → 该滤镜编码成 JPEG"；本库没有
- * 滤镜架构，就把这一步放在 FillVideo 出口，链路等价。
- */
-
-void CCompositeSource::FreeJpegCtx()
-{
-    if (m_jpegCtx)   { avcodec_free_context(&m_jpegCtx);   m_jpegCtx = nullptr; }
-    if (m_jpegFrame) { av_frame_free(&m_jpegFrame);        m_jpegFrame = nullptr; }
-    if (m_jpegPkt)   { av_packet_free(&m_jpegPkt);         m_jpegPkt = nullptr; }
-    if (m_jpegSws)   { sws_freeContext(m_jpegSws);         m_jpegSws = nullptr; }
-}
-
-bool CCompositeSource::OpenJpegCtx(int w, int h)
-{
-    const AVCodec *c = avcodec_find_encoder(AV_CODEC_ID_MJPEG);
-    if (c == nullptr) return false;
-    m_jpegCtx = avcodec_alloc_context3(c);
-    if (m_jpegCtx == nullptr) return false;
-    m_jpegCtx->width = w; m_jpegCtx->height = h;
-    m_jpegCtx->time_base = { 1, FG_JPEG_TIMEBASE };
-    m_jpegCtx->pix_fmt = AV_PIX_FMT_YUVJ422P;
-    m_jpegCtx->qmin = m_jpegCtx->qmax = 1 + (100 - m_jpegQuality) * FG_JPEG_QRANGE / 100;
-    if (avcodec_open2(m_jpegCtx, c, nullptr) < 0) return false;
-    m_jpegFrame = av_frame_alloc();
-    if (m_jpegFrame == nullptr) return false;
-    m_jpegFrame->format = AV_PIX_FMT_YUVJ422P;
-    m_jpegFrame->width = w; m_jpegFrame->height = h;
-    if (av_frame_get_buffer(m_jpegFrame, 0) < 0) return false;
-    m_jpegPkt = av_packet_alloc();
-    m_jpegSws = sws_getContext(w, h, AV_PIX_FMT_YUYV422,
-                               w, h, AV_PIX_FMT_YUVJ422P,
-                               SWS_POINT, nullptr, nullptr, nullptr);
-    m_jpegW = w; m_jpegH = h;
-    return m_jpegSws != nullptr && m_jpegPkt != nullptr;
-}
-
-/* = CMjpegEncode::MakeEffect */
-int CCompositeSource::MakeJpeg(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &header)
-{
-    if (header.eFormat != FgVF_YUY2) return 0;     /* 只吃 YUY2 */
-    if (m_jpegDirty || m_jpegCtx == nullptr) {
-        FreeJpegCtx();
-        if (!OpenJpegCtx(header.iWidth, header.iHeight)) { iBufferLen = 0; return 0; }
-        m_jpegDirty = false;
-    }
-
-    m_jpegFrame->pts = ++m_jpegPts;
-    int srcLine = m_jpegW * 2;
-    uint8_t *src[1] = { pBuffer };
-    sws_scale(m_jpegSws, src, &srcLine, 0, m_jpegH,
-              m_jpegFrame->data, m_jpegFrame->linesize);
-    if (avcodec_send_frame(m_jpegCtx, m_jpegFrame) < 0) { iBufferLen = 0; return 0; }
-    if (avcodec_receive_packet(m_jpegCtx, m_jpegPkt) < 0) { iBufferLen = 0; return 0; }
-    if ((int)m_jpegPkt->size > iBufferLen) {             /* 缓冲不够：截断兜底 */
-        memcpy(pBuffer, m_jpegPkt->data, (size_t)iBufferLen);
-        iBufferLen = (int)iBufferLen;
-    } else {
-        memcpy(pBuffer, m_jpegPkt->data, (size_t)m_jpegPkt->size);
-        iBufferLen = m_jpegPkt->size;
-    }
-    header.eFormat   = FgVF_MJPEG;
-    header.iBitCount = 0;
-    return 1;
-}
-
 int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h)
 {
     /* 时间戳以音频为准：内容位置已落后音频已播位置的帧直接丢弃（晚开的
@@ -767,9 +701,9 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
     delete f;
 
     /* MJPEG 输出：与 FilterGraph 的"源 → MJPEG 编码滤镜 → 渲染器"等价 ——
-     * 上面出的是 YUY2，这里编码成 JPEG 并把格式改成 FgVF_MJPEG。 */
+     * 上面出的是 YUY2，交给编码模块编成 JPEG 并把格式改成 FgVF_MJPEG。 */
     if (m_outVideo.eFormat == FgVF_MJPEG) {
-        if (MakeJpeg(pBuffer, iBufferLen, h) != 1) { iBufferLen = 0; return 0; }
+        if (m_mjpeg.MakeEffect(pBuffer, iBufferLen, h) != 1) { iBufferLen = 0; return 0; }
     }
     return 1;
 }
@@ -1075,215 +1009,25 @@ static FgVideoHeader CompHeaderToInternal(const COMP_VIDEO_HEADER* in)
     return h;
 }
 
-/* ==================== 推流（取帧 → 推给摄像头）====================
- *
- * 【本段原样搬自 FilterGraph\Filters\Renderers\UvcSink\UvcSink.cpp / .h】
- * 只去掉插件框架部分：
- *   · IVideoRenderPlugin / SetBitmapInfo / SetFrameCallback / 插件导出 → 不要；
- *   · m_fn/m_pCtx 回调取帧 → 直接调本类的 FillVideo；
- *   · FgVideoHeader / FG_UVC_* / FG_FRAME_FLAG_KEY → 用本库的同义定义。
- * 逻辑一处不改：帧怎么交给驱动决定音画同步，必须与 FilterGraph 完全一致。
+/* ==================== 推流：转发给子模块 ====================
+ * 实现在 CompositeUvcSink.cpp（= UvcSink）。这里只做"源 → 推流模块"的桥接：
+ * 把当前输出格式交给它，再转发挂载 / 起停。
  */
-
-void CCompositeSource::OnHostState(int iState)
-{ m_hostOpen.store(iState == VCAM_CAM_STATE_OPENED, std::memory_order_relaxed); }
-
-void CALLBACK CCompositeSource::CamStateThunk(unsigned long port, VCAM_CAMERA_STATE state, void* ctx)
-{
-    (void)port;
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(ctx);
-    if (s != nullptr) s->OnHostState((int)state);
-}
-
-bool CCompositeSource::IsCompressed() const
-{ return m_outVideo.eFormat == FgVF_H264 || m_outVideo.eFormat == FgVF_H265; }
-
-/* 接入窗口（重复推首个关键帧）：H.264 与 H.265 都需要。
- * 播放器/相机应用打开设备后要在任意时刻接入都能拿到 IDR/IRAP，否则要等到
- * 源片的下一个 GOP 才出图；实测 H.265 只推一次时，Media Foundation 消费端
- * 会错过首帧，报 "PPS id out of range" + 丢参考帧。 */
-bool CCompositeSource::NeedsIdrHold() const
-{ return m_outVideo.eFormat == FgVF_H264 || m_outVideo.eFormat == FgVF_H265; }
-
-void CCompositeSource::ResetWindow()
-{
-    m_needKey    = true;
-    m_holdActive = false;
-    m_firstIdr.clear();
-}
-
-/* 库内格式 → 摄像头库 Format（= CUvcSink::MapFormat） */
-int CCompositeSource::MapFormat(int e)
-{
-    switch (e) {
-    case FgVF_YUY2:  return 0;   /* 描述符 YUY2 */
-    case FgVF_MJPEG: return 1;
-    case FgVF_H264:  return 2;
-    case FgVF_H265:  return 5;
-    default:         return 1;
-    }
-}
-
-/* 推一帧（含背压重试）。对齐旧架构 vcam_source.cpp 的 PushFrame：
- * 驱动 PendingBuffer 满时返回 ERROR_BUSY(170)，sleep 1ms 重试；到点放弃 ——
- * 主机关流后 pending 无人消费会一直 BUSY，不给上限的话本线程永远回不到
- * 状态检查点（表现为停不了推流、摄像头卸不掉）。 */
-bool CCompositeSource::PushWithBackpressure(const uint8_t* p, unsigned long n)
-{
-    if (m_camPort == 0 || p == nullptr || n == 0) return false;
-    /* 尺寸上界按格式区分：YUY2 是原始帧 W*H*2，压缩帧以 W*H 为限
-     * （与 vcam_camera.c 的 VCamCameraPushFrame 一致）。超限整帧丢弃。 */
-    const size_t maxFrame = (m_outVideo.eFormat == FgVF_YUY2)
-        ? (size_t)m_camW * (size_t)m_camH * 2
-        : (size_t)m_camW * (size_t)m_camH;
-    if (n > maxFrame) return false;
-
-    const auto giveUpAt = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(FG_UVC_BUSY_GIVEUP_MS);
-    for (;;) {
-        if (!m_pushRunning.load(std::memory_order_relaxed)) return false;
-        if (!m_hostOpen.load(std::memory_order_relaxed)) return false;
-        const LONG r = VCamCameraPushFrame(m_camPort, p, n);
-        if (r == 0) return true;
-        if (r == 170) {                     /* ERROR_BUSY：驱动 pending 缓冲满 */
-            if (std::chrono::steady_clock::now() >= giveUpAt) return false;
-            /* 用 1ms 而不是 0：sleep(0) 只让给同优先级线程，会退化成占核忙等，
-             * 反而拖慢驱动的工作线程；1ms 对 33ms 的帧周期完全无感。 */
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
-        }
-        return false;                       /* 其它错误：不重试 */
-    }
-}
-
-/* 推一帧；没推成功（背压放弃 / 尺寸超限）就等于这一帧根本没到主机。
- * 压缩流少一帧，参考链就断了 —— 若继续照常推后面的 P/B 帧，主机解码器会一直
- * 解不出图（4K@60 开麦后丢帧 → 长时间黑屏，缺的就是这一步）。
- * 因此失败后必须重新回到"等下一个关键帧"，从 IRAP 重新起链。
- * 未压缩格式每帧独立显示，不需要。 */
-void CCompositeSource::PushOrResync(const uint8_t* p, unsigned long n)
-{
-    if (PushWithBackpressure(p, n)) return;
-    if (IsCompressed()) m_needKey = true;
-}
 
 int CCompositeSource::AttachCamera(const COMP_CAM_DESC* d, int* outPort)
 {
-    if (m_camPort != 0) return -1;
-
-    VCAM_CAMERA_DESC cd;
-    memset(&cd, 0, sizeof(cd));
-    cd.Port   = (d != nullptr && d->Port > 0) ? (ULONG)d->Port : 0;
-    cd.Width  = (ULONG)m_camW;
-    cd.Height = (ULONG)m_camH;
-    cd.Fps    = (ULONG)m_camFps;
-    cd.Format = MapFormat(m_outVideo.eFormat);
-    cd.AutoBar = 0;                         /* 帧由回调供给 —— 纯传输 */
-    cd.StateCallback = CamStateThunk;
-    cd.CbCtx = this;
-    if (d != nullptr && d->Name != nullptr && d->Name[0] != L'\0') cd.Name = d->Name;
-    if (d != nullptr && d->Width  > 0) cd.Width  = (ULONG)d->Width;
-    if (d != nullptr && d->Height > 0) cd.Height = (ULONG)d->Height;
-    if (d != nullptr && d->Fps    > 0) cd.Fps    = (ULONG)d->Fps;
-    if (d != nullptr && d->Usb3) cd.Usb3 = 1;
-
-    LONG r = VCamCameraAdd(&cd, &m_camPort);
-    if (r != 0) { m_camPort = 0; return (int)r; }
-
-    m_camW   = (int)cd.Width;
-    m_camH   = (int)cd.Height;
-    m_camFps = (int)(cd.Fps > 0 ? cd.Fps : 30);
-    /* 帧缓冲：压缩帧上界 W*H，原始 YUY2 为 W*H*2 —— 取大者 */
-    const size_t sz1 = (size_t)m_camW * (size_t)m_camH * 2;
-    const size_t sz2 = (size_t)m_camW * (size_t)m_camH;
-    m_buf.resize(sz1 > sz2 ? sz1 : sz2);
-    m_hostOpen.store(false, std::memory_order_relaxed);
-    ResetWindow();
-    if (outPort != nullptr) *outPort = (int)m_camPort;
-    return 0;
+    m_sink.SetBitmapInfo(m_outVideo);        /* 宽/高/帧率/格式 */
+    return m_sink.Attach(d, outPort);
 }
 
 void CCompositeSource::DetachCamera()
-{
-    StopPush();
-    if (m_camPort != 0) { VCamCameraRemove(m_camPort); m_camPort = 0; }
-    m_hostOpen.store(false, std::memory_order_relaxed);
-}
+{ m_sink.Detach(); }
 
 int CCompositeSource::StartPush()
-{
-    if (m_camPort == 0) return -1;
-    if (m_pushThread.joinable()) return 0;
-    m_pushRunning.store(true);
-    m_pushThread = std::thread(&CCompositeSource::Loop, this);
-    return 0;
-}
+{ return m_sink.Start(); }
 
 void CCompositeSource::StopPush()
-{
-    m_pushRunning.store(false);
-    if (m_pushThread.joinable()) m_pushThread.join();
-}
-
-/* = CUvcSink::Loop（原样，仅把 m_fn 回调取帧换成本类 FillVideo） */
-void CCompositeSource::Loop()
-{
-    const auto period = std::chrono::microseconds(1000000LL / (m_camFps > 0 ? m_camFps : 1));
-    auto next = std::chrono::steady_clock::now();
-    while (m_pushRunning.load(std::memory_order_relaxed)) {
-        if (!m_hostOpen.load(std::memory_order_relaxed)) {
-            /* 主机关流：接入窗口复位 —— 下次开流重新走"首帧必须关键帧 + hold" */
-            ResetWindow();
-        } else {
-            if (m_holdActive) {
-                /* ② 接入窗口：重复推同一个 IDR，覆盖播放器的接入时间。
-                 *    期间不取新帧（与旧架构同语义）—— IDR 会重置 DPB，
-                 *    中间不能插入 P 帧，否则参考链断裂会花屏。 */
-                if (m_firstIdr.empty() || std::chrono::steady_clock::now() >= m_holdEnd)
-                    m_holdActive = false;
-                else
-                    PushWithBackpressure(m_firstIdr.data(), (ULONG)m_firstIdr.size());
-            } else {
-                int len = (int)m_buf.size();
-                FgVideoHeader hdr;
-                memset(&hdr, 0, sizeof(hdr));
-                hdr.iWidth = m_camW; hdr.iHeight = m_camH;
-                hdr.iFps = m_camFps; hdr.eFormat = m_outVideo.eFormat;
-                /* 【注意】UvcSink 里 m_fn 回调的返回值就是字节数；本库直接调
-                 * FillVideo，它返回的是【成功标志(1/0)】，字节数写在 len 里。
-                 * 照搬时把 n 当长度用会每帧只推 1 字节 —— 主机侧 mjpeg 解码器
-                 * 收到 1 字节就报 "No JPEG data found in image"。
-                 * 因此这里用 len 作长度、ok 作是否取到帧。 */
-                const int ok = FillVideo(m_buf.data(), len, hdr);
-                if (ok > 0 && len > 0) {
-                    /* ① 压缩直通：开流后必须先拿到关键帧，之前的非关键帧一律丢弃。
-                     *    播放器可能在任意时刻接入，落在 GOP 中间拿到 P 帧是解不出图的。
-                     *    未压缩（YUY2）每帧都可独立显示，不需要这一步。 */
-                    if (m_needKey && IsCompressed()) {
-                        if ((hdr.iFlags & FG_FRAME_FLAG_KEY) != 0) {
-                            m_firstIdr.assign(m_buf.data(), m_buf.data() + len);
-                            m_needKey = false;
-                            if (NeedsIdrHold()) {
-                                m_holdActive = true;
-                                m_holdEnd    = std::chrono::steady_clock::now() +
-                                               std::chrono::milliseconds(FG_UVC_IDR_HOLD_MS);
-                            }
-                            PushOrResync(m_buf.data(), (ULONG)len);
-                        }
-                        /* 非关键帧：丢弃，等下一个关键帧 */
-                    } else {
-                        m_needKey = false;
-                        PushOrResync(m_buf.data(), (ULONG)len);
-                    }
-                }
-            }
-        }
-        next += period;
-        auto now = std::chrono::steady_clock::now();
-        if (now < next) std::this_thread::sleep_until(next);
-        else            next = now;
-    }
-}
+{ m_sink.Stop(); }
 
 int composite_attach_camera(composite_source_t* p, const COMP_CAM_DESC* d, int* outPort)
 {
