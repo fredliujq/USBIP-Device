@@ -340,11 +340,7 @@ void CompositeDevice::detachAsync()
             // 配置里关掉"清幽灵"：设备已经卸了，到此为止（不碰系统里的设备节点）
             if (!purge)
                 return;
-            for (int i = 0; i < 4; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                if (vcam::DriverManager().PurgeVcamGhosts(hints) == 0)
-                    break;
-            }
+            vcam::DriverManager().PurgeVcamGhostsWithRetry(hints);
         }).detach();
     }
 }

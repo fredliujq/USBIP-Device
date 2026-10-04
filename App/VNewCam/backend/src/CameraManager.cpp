@@ -197,11 +197,7 @@ void CameraManager::Shutdown()
     // 配置里关掉"清幽灵"就到此为止：不碰系统里的任何设备节点（用户自己处理）
     if (!hadLocal || !purgeGhosts)
         return;
-    for (int i = 0; i < 4; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        if (DriverManager().PurgeVcamGhosts(ghostHints) == 0)
-            break;
-    }
+    DriverManager().PurgeVcamGhostsWithRetry(ghostHints);
 }
 
 void CameraManager::SetLogSink(LogSink sink, void* ctx)

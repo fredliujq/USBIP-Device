@@ -1260,6 +1260,23 @@ int DriverManager::PurgeVcamGhosts(const std::vector<std::wstring>& nameHints)
     return ok;
 }
 
+// 见 DriverManager.h 的说明：端点收尾比 USB 节点晚，必须等，不能一删到 0 就走。
+int DriverManager::PurgeVcamGhostsWithRetry(const std::vector<std::wstring>& nameHints)
+{
+    int total = 0;
+    for (int i = 0; i < 8; ++i) {
+        Sleep(500);
+        const int n = PurgeVcamGhosts(nameHints);
+        total += n;
+        if (n > 0)
+            continue;
+        // 至少等满 4 轮（约 2 秒）：端点通常在这之后才变成幽灵
+        if (i >= 3)
+            break;
+    }
+    return total;
+}
+
 bool DriverManager::InstallDriver(const std::string& id, std::string* err)
 {
     LogLine("[Drv] InstallDriver(%s)", id.c_str());

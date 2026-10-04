@@ -63,6 +63,14 @@ public:
     // 返回删除个数（0 = 没有幽灵 或 全部失败；失败原因见日志）。需要管理员权限。
     int PurgeVcamGhosts(const std::vector<std::wstring>& nameHints = {});
 
+    // 同上，但带重试等待。
+    // 【为什么不能"删到 0 就走"】PnP 收尾有先后：USB 设备节点先变幽灵，音频端点
+    // （SWD\MMDEVAPI）要等音频服务更新状态（明显更晚）。第一轮把 USB 节点删完后
+    // 端点往往还是 OK（不算幽灵、不会被收），于是"删到 0"让它提前退出 —— 结果就
+    // 是"卸载了麦克风，声音设置里还留着幽灵麦克风"。
+    // 这里每轮等 500ms，至少等满 4 轮（约 2 秒）才允许判空退出，最多 8 轮。
+    int PurgeVcamGhostsWithRetry(const std::vector<std::wstring>& nameHints = {});
+
 private:
     DriverStatus MakeStatus(const std::string& id, const std::string& name,
                             const std::string& service, const std::string& hwidMatch);
