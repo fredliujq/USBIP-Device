@@ -69,3 +69,6 @@ packages/
 
 # ---- BusDriver 是独立 git 仓库（自带历史），这里只标注不入库 ----
 /BusDriver/
+
+# ---- 第三方依赖（ffmpeg 头文件/导入库等），本地磁盘自带，不入库 ----
+/USBDeviceLib/third_party/
