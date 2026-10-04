@@ -37,6 +37,9 @@ public:
      * 见 composite_start 与 CCompositeSink::Loop 的说明。 */
     int  PreparePlay();
 
+    /* MJPEG 质量 1..100（<=0 忽略）。见 CCompositeMjpeg::SetQuality。 */
+    void SetMjpegQuality(int q) { m_mjpeg.SetQuality(q); }
+
     /* ---- 推流：转发给子模块 CCompositeSink（= UvcSink）----
      * 推流逻辑在 CompositeUvcSink.cpp，不在本文件 —— 与 FilterGraph 的
      * "源 / 渲染器"分工一致。 */

@@ -1075,6 +1075,12 @@ void composite_set_video_out(composite_source_t* p, int w, int h, int fps, int f
     s->SetOutVideoHeader(hd);
 }
 
+void composite_set_mjpeg_quality(composite_source_t* p, int quality)
+{
+    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
+    if (s != nullptr) s->SetMjpegQuality(quality);
+}
+
 void composite_set_audio_out(composite_source_t* p, int rate, int channels)
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);

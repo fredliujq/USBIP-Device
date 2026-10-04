@@ -65,6 +65,12 @@ VCAM_COMPOSITE_API void composite_set_video_out(composite_source_t* s, int w, in
 VCAM_COMPOSITE_API void composite_set_audio_out(composite_source_t* s, int rate, int channels);
 VCAM_COMPOSITE_API void composite_get_video_out(composite_source_t* s, COMP_VIDEO_HEADER* h);
 
+/* MJPEG 编码质量 1..100（越大越清晰、码流越大）；<=0 或 >100 忽略，保持当前值。
+ * 只在输出格式为 MJPEG 时有意义。库内默认 95（与 camera 库的
+ * kDefaultMjpegQuality 一致）。要在 composite_start 之前或之后自便 ——
+ * 改完下一次编码生效（编码器会按新质量重开）。 */
+VCAM_COMPOSITE_API void composite_set_mjpeg_quality(composite_source_t* s, int quality);
+
 /* ---- 播放控制 ----
  * 【打开摄像头才开始播放】composite_start 只做"准备"（记住文件与输出参数），
  * 不打开文件、不起解码线程；真正开播由【主机打开摄像头】驱动，关闭摄像头即
@@ -107,6 +113,12 @@ typedef struct _COMP_CAM_DESC {
     int   Width, Height, Fps;
     int   Usb3;               /* 0=USB2.0 HS，1=USB3.0 SS */
     int   Port;               /* 0 = 由驱动自动分配 */
+    /* UVC 版本号 → 描述符 bcdUVC：0（默认）= 150；100 / 110 / 150 */
+    int   UvcVersion;
+    /* 固定设备 GUID（16 字节，按 GUID 的内存布局：Data1/2/3 小端 + Data4[8]）。
+     * HasDeviceGuid 非 0 时驱动拿它当实例 ID：重插 / 换端口认作同一台设备。 */
+    int           HasDeviceGuid;
+    unsigned char DeviceGuidBytes[16];
 } COMP_CAM_DESC;
 
 /* 挂载虚拟摄像头并返回实际端口。返回 0 成功。 */

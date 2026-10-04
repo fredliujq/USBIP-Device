@@ -96,7 +96,9 @@
            FFmpeg 用 $(FFmpegRoot)（7.0，Debug/Release 同源）。
            【Debug 一律静态 CRT /MTd】——不再依赖 ucrtbased.dll：Win7 上 ucrtbased 会从
            Win8+ 的 api-ms-win-core-synch-l1-2-0 取 Sleep，加载即失败。 -->
-      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;_DEBUG;VCAM_USBIP_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- VCAM_COMPOSITE_SHARED：复合库用 DLL 形态（composite-D.dll），
+           VCAM_COMPOSITE_API 展开为 dllimport，见 vcam_export.h。 -->
+      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;_DEBUG;VCAM_USBIP_SHARED;VCAM_COMPOSITE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(ProjectDir)vendor;$(ProjectDir)src;$(ProjectDir);$(ProjectDir)src\engine\local;$(ProjectDir)src\engine\net;$(ProjectDir)src\engine\shared;$(FFmpegRoot)\include;..\..\..\USBDeviceLib\SDK\Include;..\..\..\USBDeviceLib\Usbip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc11</LanguageStandard_C>
@@ -108,7 +110,8 @@
     </ClCompile>
     <Link>
       <!-- camera-D.lib = CameraDll 的导入库（源码仍在 Camera\，DLL 只是打包层） -->
-      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-D.lib;audio-D.lib;usbip-D.lib;vcam_log-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- composite-D.lib：复合库（engine=composite 时用；源+推流自 FilterGraph 移植） -->
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-D.lib;audio-D.lib;usbip-D.lib;vcam_log-D.lib;composite-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(FFmpegRoot)\lib;..\..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -137,7 +140,7 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <Optimization>MaxSpeed</Optimization>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;NDEBUG;VCAM_USBIP_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;NDEBUG;VCAM_USBIP_SHARED;VCAM_COMPOSITE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(ProjectDir)vendor;$(ProjectDir)src;$(ProjectDir);$(ProjectDir)src\engine\local;$(ProjectDir)src\engine\net;$(ProjectDir)src\engine\shared;$(FFmpegRoot)\include;..\..\..\USBDeviceLib\SDK\Include;..\..\..\USBDeviceLib\Usbip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc11</LanguageStandard_C>
@@ -184,6 +187,10 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
          colorbar / frame_source / VideoDecoder / H264Encoder / MjpegEncoder 等
          源码在 USBDeviceLib\Camera，编成 camera-D/R.dll，此处不编译。 -->
     <ClCompile Include="src\engine\local\vcambus_device.cpp" />
+    <!-- 本地第二条路：复合库后端（engine=composite）+ 两个后端共用的小模块 -->
+    <ClCompile Include="src\engine\local\composite_device.cpp" />
+    <ClCompile Include="src\engine\local\vcam_port_pool.cpp" />
+    <ClCompile Include="src\engine\local\vcam_device_common.cpp" />
     <!-- 应用图标（与 UI 共用 App\VNewCam\ui\app.ico，见 VNewCamBackend.rc） -->
     <ResourceCompile Include="VNewCamBackend.rc" />
   </ItemGroup>
@@ -196,6 +203,9 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\Protocol.h" />
     <ClInclude Include="src\engine\local\vcambus_device.h" />
+    <ClInclude Include="src\engine\local\composite_device.h" />
+    <ClInclude Include="src\engine\local\vcam_port_pool.h" />
+    <ClInclude Include="src\engine\local\vcam_device_common.h" />
     <ClInclude Include="vendor\nlohmann\json.hpp" />
   </ItemGroup>
   <!-- 不要在这里加 ProjectReference 到 CameraDll：UI 是 AnyCPU，平台经

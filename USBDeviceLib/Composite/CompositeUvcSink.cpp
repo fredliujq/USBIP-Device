@@ -109,12 +109,18 @@ int CCompositeSink::Attach(const COMP_CAM_DESC *d, int *outPort)
     cd.AutoBar = 0;                         /* 帧由回调供给 —— 纯传输 */
     cd.StateCallback = CamStateThunk;
     cd.CbCtx = this;
+    cd.UvcVersion = 150;                    /* 0 = 默认 1.5，与加该字段前一致 */
     if (d != nullptr) {
         if (d->Name != nullptr && d->Name[0] != L'\0') cd.Name = d->Name;
         if (d->Width  > 0) { cd.Width  = (ULONG)d->Width;  m_w = d->Width;  }
         if (d->Height > 0) { cd.Height = (ULONG)d->Height; m_h = d->Height; }
         if (d->Fps    > 0) { cd.Fps    = (ULONG)d->Fps;    m_fps = d->Fps;  }
         if (d->Usb3) cd.Usb3 = 1;
+        if (d->UvcVersion > 0) cd.UvcVersion = d->UvcVersion;
+        if (d->HasDeviceGuid) {
+            memcpy(&cd.DeviceGuid, d->DeviceGuidBytes, sizeof(cd.DeviceGuid));
+            cd.HasDeviceGuid = 1;
+        }
     }
 
     LONG r = VCamCameraAdd(&cd, &m_port);

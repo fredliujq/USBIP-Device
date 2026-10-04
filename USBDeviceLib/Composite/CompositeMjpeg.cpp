@@ -24,6 +24,15 @@ int CCompositeMjpeg::SetBitmapInfo(const FgVideoHeader &h)
     return 1;
 }
 
+/* 质量只在 open 时定下（qmin=qmax），所以要改就整块重开：FreeCtx 后下次
+ * MakeEffect 会用新质量重新 OpenCtx。 */
+void CCompositeMjpeg::SetQuality(int q)
+{
+    if (q <= 0 || q > 100 || q == m_iQuality) return;
+    m_iQuality = q;
+    FreeCtx();
+}
+
 int CCompositeMjpeg::MakeEffect(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &header)
 {
     if (header.eFormat != FgVF_YUY2) return 0;     /* 只吃 YUY2 */
@@ -68,7 +77,12 @@ bool CCompositeMjpeg::OpenCtx(const FgVideoHeader &h)
     ctx->width = h.iWidth; ctx->height = h.iHeight;
     ctx->time_base = { 1, FG_JPEG_TIMEBASE };
     ctx->pix_fmt = AV_PIX_FMT_YUVJ422P;
-    ctx->qmin = ctx->qmax = 1 + (100 - m_iQuality) * FG_JPEG_QRANGE / 100;
+    /* 量化值口径与 camera 库完全一致：q = 2 + (100-Q)*9/100，clamp [2,31]。
+     * （滤镜那份是 1 + (100-Q)*30/100，同一个 Q 会明显更糊，见头文件说明。） */
+    int q = FG_JPEG_Q_BASE + (100 - m_iQuality) * FG_JPEG_QRANGE / 100;
+    if (q < FG_JPEG_Q_MIN) q = FG_JPEG_Q_MIN;
+    if (q > FG_JPEG_Q_MAX) q = FG_JPEG_Q_MAX;
+    ctx->qmin = ctx->qmax = q;
     if (avcodec_open2(ctx, c, nullptr) < 0) return false;
     frame = av_frame_alloc();
     if (frame == nullptr) return false;

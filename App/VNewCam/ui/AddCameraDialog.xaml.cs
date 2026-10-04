@@ -254,6 +254,12 @@ namespace VNewCam
         /// 据此区分"自动预填的值"与"用户自己填的值"。</summary>
         private string _autoQuality = "";
 
+        /// <summary>框内那个数值属于哪个量纲（2=MJPEG 1-100 / 3=H.264 CRF 1-51）。
+        /// 帧格式在两种量纲之间切换时必须重填全局值，不能只靠范围判断 ——
+        /// 28 在 1-51 里合法、在 1-100 里也合法，H.264(CRF=28) 改成 MJPEG 时会被
+        /// 当成"MJPEG 质量 28"原样带过去（实测画质明显糊）。</summary>
+        private int _qualityUnitIdx = -1;
+
         // ---- 能做"本地摄像头"的驱动 id（界面侧的唯一真源）----
         // 本地摄像头挂在哪条虚拟总线上，取决于装了哪个驱动；历史上可选项有两个：
         //   vcambus  —— 自研虚拟总线（当前唯一可用）
@@ -319,6 +325,9 @@ namespace VNewCam
                 "h264" or "h264+mjpeg" or "h264+nv12" => cam.H264Crf,
                 _                                => -1,
             });
+            // 框里填的是本摄像头已保存的值，量纲就是当前帧格式的量纲 ——
+            // 不记下来的话，下面第一次 ApplyGlobalQuality 会把它当"跨量纲的旧值"清掉。
+            _qualityUnitIdx = FormatBox.SelectedIndex switch { 2 => 2, 3 => 3, _ => -1 };
             // 设备 GUID：编辑模式【沿用该摄像头已有的】，改配置不变。
             // 旧配置（升级前没有 GUID）为空的，这里补生成一次，随保存落库固定下来。
             _videoGuid = string.IsNullOrEmpty(cam.VideoGuid) ? Guid.NewGuid().ToString() : cam.VideoGuid;
@@ -458,10 +467,20 @@ namespace VNewCam
             int v = mjpeg ? _globalMjpegQuality : _globalH264Crf;
             int hi = mjpeg ? 100 : 51;
 
-            var cur = QualityBox.Text.Trim();
-            if (cur.Length > 0 && cur != _autoQuality &&
-                int.TryParse(cur, out int cv) && cv >= 1 && cv <= hi)
-                return;
+            // 【量纲变了必须重填】例如 H.264(CRF=28) 改成 MJPEG：28 落在 1-100 里也合法，
+            // 若照"值没超范围就保留"的规则，它会被当成 MJPEG 质量 28 存下去 —— 画质明显
+            // 发糊（实测 id=16 就是这么来的）。量纲一换，框里那个数就失去意义，一律重填。
+            // 只需区分"两种量纲"：2 = MJPEG(1-100)，3 = H.264 CRF(1-51)
+            int unit = mjpeg ? 2 : 3;
+            bool unitChanged = (_qualityUnitIdx != -1 && _qualityUnitIdx != unit);
+            _qualityUnitIdx = unit;
+
+            if (!unitChanged) {
+                var cur = QualityBox.Text.Trim();
+                if (cur.Length > 0 && cur != _autoQuality &&
+                    int.TryParse(cur, out int cv) && cv >= 1 && cv <= hi)
+                    return;
+            }
 
             QualityBox.Text = v.ToString(System.Globalization.CultureInfo.InvariantCulture);
             _autoQuality = QualityBox.Text;

@@ -1,0 +1,323 @@
+//
+//  composite_device.cpp
+//  VNewCamBackend - 本地摄像头【复合库】后端（见 composite_device.h 的说明）
+//
+//  与 VcamBusDevice 的对应关系：
+//    VCamCameraAdd            -> composite_attach_camera（库内在做同一件事）
+//    VCamCameraOpenSource     -> composite_open/set_*/start（复合库自己的源）
+//    VCamMicAdd + PcmProvider -> 相同，只把供数方换成 composite_get_audio
+//    VCamCameraRemove 等      -> composite_detach_camera / composite_stop / close
+//  端口分配、GUID 解析、日志出口、幽灵节点清理都复用同一套（vm 共用模块）。
+//
+#include "composite_device.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "../../DriverManager.h"   // vcam::DriverManager（卸载后清理幽灵节点）
+#include "Log.h"                   // vcam::LogLine
+#include "vcam_audio.h"            // 虚拟麦克风库
+#include "vcam_camera.h"           // 摄像头库
+#include "vcam_source.h"           // VCamCameraSourcePlaying（streaming 查询）
+#include "vcam_device_common.h"    // Utf8ToWide / ParseGuidString / VcamLogSink
+#include "vcam_port_pool.h"        // 进程级端口分配器（与 VcamBusDevice 共用）
+
+namespace {
+
+// 麦克风 PCM 回调：从【复合源】取 PCM（与视频同一播放头）。
+// 麦克风库每 1ms 调一次；ctx = composite_source_t*。
+int CALLBACK MicPcmFromComposite(void* ctx, unsigned char* dst, int bytes)
+{
+    composite_source_t* src = (composite_source_t*)ctx;
+    if (src == nullptr || dst == nullptr || bytes <= 0)
+        return 0;
+    return composite_get_audio(src, dst, bytes);
+}
+
+// 配置里的格式串 -> 复合库输出格式（COMP_VF_*）。
+// 复合库只出四类：YUY2 / MJPEG（由库内的 MJPEG 编码模块从 YUY2 编出）/
+// H.264、H.265（源是同名编码时直通）。backend 的 dual / nv12 组合本库没有，
+// 退化成 MJPEG（压缩、兼容性最好）并记日志。
+// 返回 -1 = 不支持（调用方应拒绝挂载，而不是静默推错格式）。
+int FmtStringToCompFmt(const std::string& s, bool* degraded)
+{
+    if (degraded) *degraded = false;
+    if (s == "yuy2")  return COMP_VF_YUY2;
+    if (s == "mjpeg") return COMP_VF_MJPEG;
+    if (s == "h264")  return COMP_VF_H264;
+    if (s == "h265")  return COMP_VF_H265;
+    if (s == "dual" || s == "nv12" || s == "h264+mjpeg" || s == "h265+mjpeg" ||
+        s == "h264+nv12" || s == "h265+nv12") {
+        if (degraded) *degraded = true;
+        return COMP_VF_MJPEG;      /* 退化：压缩帧，兼容性最好 */
+    }
+    return COMP_VF_YUY2;           /* 未识别按 YUY2（与 camera 库一致） */
+}
+
+// UTF-8 -> UTF-8（复合库 composite_open 要 UTF-8 路径，配置里本来就是，这里只做空检查）
+} // namespace
+
+CompositeDevice::CompositeDevice() = default;
+
+CompositeDevice::~CompositeDevice()
+{
+    stop();
+}
+
+bool CompositeDevice::start(const CamConfig& cfg)
+{
+    m_lastError.clear();
+    if (m_running.load())
+        return true;                 // 已挂载
+
+    const int width  = (cfg.width  > 0 ? cfg.width  : 640) & ~1;
+    const int height = (cfg.height > 0 ? cfg.height : 480) & ~1;
+    const int fps    = (cfg.fps    > 0 ? cfg.fps    : 30);
+    m_width = width; m_height = height; m_fps = fps;
+
+    bool degraded = false;
+    const int vfmt = FmtStringToCompFmt(cfg.format, &degraded);
+    if (degraded) {
+        vcam::LogLine("[Composite] 格式 \"%s\" 复合库不支持（只有 yuy2/mjpeg/h264/h265），"
+                      "已按 mjpeg 处理", cfg.format.c_str());
+    }
+
+    // 视频文件：复合库一次只开一个文件（没有播放列表机制），取列表首项。
+    std::string video = cfg.videoPath;
+    if (video.empty() && !cfg.videoPaths.empty())
+        video = cfg.videoPaths.front();
+    if (!cfg.videoPaths.empty() && cfg.videoPaths.size() > 1) {
+        vcam::LogLine("[Composite] 配置有 %zu 个视频文件，复合库暂只播首个：%s",
+                      cfg.videoPaths.size(), video.c_str());
+    }
+    if (video.empty()) {
+        m_lastError = "复合后端需要一个视频文件（彩条源请用 vcambus 后端）";
+        vcam::LogLine("[Composite] %s", m_lastError.c_str());
+        return false;
+    }
+
+    vcam::RegisterLibLogSink();      // 库内日志接到本进程
+
+    // ---- 1) 打开复合源并按输出参数准备（composite_start 只准备，开播等主机）----
+    m_src = composite_open(video.c_str());
+    if (m_src == nullptr) {
+        m_lastError = "复合源打开失败（视频文件可能打不开）：" + video;
+        vcam::LogLine("[Composite] %s", m_lastError.c_str());
+        return false;
+    }
+    composite_set_video_out(m_src, width, height, fps, vfmt);
+    composite_set_audio_out(m_src, cfg.audioRate > 0 ? cfg.audioRate : 48000,
+                            cfg.audioChannels > 0 ? cfg.audioChannels : 1);
+    /* MJPEG 质量：配置里的 mjpegQuality（CodecCfg，-1/0 = 未设置 → 库内默认 95）。
+     * 不传的话库内虽然也是 95，但用户在"设置 → 编解码参数"改的值就白改了。 */
+    if (cfg.mjpegQuality > 0)
+        composite_set_mjpeg_quality(m_src, cfg.mjpegQuality);
+    if (vfmt == COMP_VF_MJPEG)
+        vcam::LogLine("[Composite] MJPEG 质量=%d（0 = 库内默认 95）", cfg.mjpegQuality);
+    if (composite_start(m_src) != 1) {
+        m_lastError = "复合源准备失败：" + video;
+        vcam::LogLine("[Composite] %s", m_lastError.c_str());
+        composite_close(m_src); m_src = nullptr;
+        return false;
+    }
+
+    // ---- 2) 挂摄像头（端口分配 + 重试，与 VcamBusDevice 同一套分配器）----
+    COMP_CAM_DESC cd;
+    std::memset(&cd, 0, sizeof(cd));
+    m_nameW = cfg.name.empty() ? L"VCam Virtual Camera (Composite)" : vcam::Utf8ToWide(cfg.name);
+    if (m_nameW.empty()) m_nameW = L"VCam Virtual Camera (Composite)";
+    cd.Name    = m_nameW.c_str();
+    cd.Width   = width;
+    cd.Height  = height;
+    cd.Fps     = fps;
+    cd.Usb3    = (cfg.usbVersion.find("3") != std::string::npos) ? 1 : 0;
+    cd.UvcVersion = (cfg.uvcVersion == "1.0") ? 100
+                  : (cfg.uvcVersion == "1.1") ? 110 : 150;
+    GUID vguid;
+    if (vcam::ParseGuidString(cfg.videoGuid, &vguid)) {
+        std::memcpy(cd.DeviceGuidBytes, &vguid, sizeof(vguid));
+        cd.HasDeviceGuid = 1;
+    }
+
+    int rc = -1;
+    ULONG camPort = 0;
+    for (int i = 0; i < 16; ++i) {
+        const int p = vcam::PortNextFree();
+        if (p == 0) break;                       // 本进程 16 口全占用
+        cd.Port = p;
+        rc = composite_attach_camera(m_src, &cd, nullptr);
+        if (rc == 0) {
+            camPort = (ULONG)p;
+            vcam::PortMarkBusy(p);
+            break;
+        }
+        if ((ULONG)rc != 0xC0000035) break;      // 非端口占用：换口没意义
+    }
+    if (camPort == 0) {
+        char buf[192];
+        snprintf(buf, sizeof buf,
+                 "复合后端挂载失败：%s（rc=0x%08X）",
+                 (ULONG)rc == 0xC0000035 ? "16 个端口已全部占用" : "驱动未运行或不可用",
+                 (unsigned)rc);
+        m_lastError = buf;
+        vcam::LogLine("[Composite] %s", m_lastError.c_str());
+        composite_stop(m_src); composite_close(m_src); m_src = nullptr;
+        return false;
+    }
+    m_port = camPort;
+
+    // ---- 3) 可选：虚拟麦克风，PCM 由复合源供（与视频同源、同播放头）----
+    if (cfg.audioEnabled) {
+        const int mp = vcam::PortPickExtra(m_port);
+        if (mp == 0) {
+            vcam::LogLine("[Composite] port=%u 音频设备跳过：无空闲端口", m_port);
+        } else {
+            VCAM_MIC_DESC md;
+            std::memset(&md, 0, sizeof(md));
+            md.Port        = (ULONG)mp;
+            md.Usb3        = (ULONG)cd.Usb3;
+            md.SampleRate  = (ULONG)(cfg.audioRate > 0 ? cfg.audioRate : 48000);
+            md.Channels    = (ULONG)(cfg.audioChannels > 0 ? cfg.audioChannels : 1);
+            md.Bits        = 16;
+            md.IsoMode     = VCAM_MIC_ISO_PUSH;
+            md.ToneHz      = 0;                  // 静音；内容由下面的 PCM 回调供给
+            md.TonePercent = 30;
+            m_micNameW = m_nameW + L" 麦克风";
+            md.Name = m_micNameW.c_str();
+            GUID aguid;
+            if (vcam::ParseGuidString(cfg.audioGuid, &aguid)) {
+                md.DeviceGuid = aguid;
+                md.HasDeviceGuid = 1;
+            }
+
+            ULONG realMic = 0;
+            const LONG rm = VCamMicAdd(&md, &realMic);
+            if (rm == 0) {
+                m_micPort = (realMic != 0) ? realMic : (ULONG)mp;
+                vcam::PortMarkBusy((int)m_micPort);
+                const LONG rp = VCamMicSetPcmProvider(m_micPort, &MicPcmFromComposite, m_src);
+                if (rp != 0)
+                    vcam::LogLine("[Composite] port=%u 麦克风 PCM 回调注册失败 rc=0x%08lX",
+                                  m_port, (unsigned long)rp);
+                if (cfg.audioVolume != 100)
+                    VCamMicSetVolume(m_micPort, cfg.audioVolume);
+                vcam::LogLine("[Composite] port=%u 已挂载虚拟麦克风 %luHz/%luch（mic port=%lu）",
+                              m_port, md.SampleRate, md.Channels, (unsigned long)m_micPort);
+            } else {
+                vcam::LogLine("[Composite] port=%u 麦克风挂载失败 rc=0x%08lX",
+                              m_port, (unsigned long)rm);
+                m_micPort = 0;
+            }
+        }
+    }
+
+    // ---- 4) 起推流线程（开流判断 / 接入窗口 / 背压在库内）----
+    // 此刻主机还没打开摄像头，库内推流线程会等开流事件，然后才开文件、起解码
+    //（= "打开摄像头才开始播放"）。
+    if (composite_start_push(m_src) != 0) {
+        m_lastError = "复合推流启动失败";
+        vcam::LogLine("[Composite] %s", m_lastError.c_str());
+        RemoveMicSync();
+        composite_detach_camera(m_src);
+        vcam::PortRelease((int)m_port);
+        m_port = 0;
+        composite_stop(m_src); composite_close(m_src); m_src = nullptr;
+        return false;
+    }
+
+    m_running.store(true);
+    vcam::LogLine("[Composite] port=%u 摄像头已挂载 %dx%d@%d fmt=%d %s，等待外部应用播放",
+                  m_port, width, height, fps, vfmt, video.c_str());
+    return true;
+}
+
+void CompositeDevice::stop()
+{
+    if (m_src == nullptr && m_port == 0 && m_micPort == 0) {
+        m_running.store(false);
+        return;
+    }
+    if (m_src != nullptr)
+        composite_stop_push(m_src);      // 先停推流线程（它会 join 解码线程）
+    RemoveMicSync();
+    if (m_src != nullptr) {
+        composite_detach_camera(m_src);  // 摘摄像头（内部会先 StopPush，幂等）
+        composite_stop(m_src);           // 停源（关文件 + 停解码）
+        composite_close(m_src);
+        m_src = nullptr;
+    }
+    if (m_port != 0) {
+        vcam::PortRelease((int)m_port);
+        m_port = 0;
+    }
+    m_running.store(false);
+}
+
+void CompositeDevice::RemoveMicSync()
+{
+    const ULONG mp = m_micPort;
+    m_micPort = 0;
+    if (mp == 0)
+        return;
+    VCamMicRemove(mp);
+    vcam::PortRelease((int)mp);
+}
+
+void CompositeDevice::detachAsync()
+{
+    // 与 VcamBusDevice 同策略：先同步停源（推流线程已经在上面的 stop 里 join），
+    // 设备移除放独立线程；端口位【在设备真正移除之后】才归还 —— 提前归还的话，
+    // 期间新挂载可能拿到同一个口，随后被这个线程里的移除动作摘掉。
+    const ULONG port = m_port;
+    const ULONG micPort = m_micPort;
+    m_micPort = 0;
+
+    if (m_src != nullptr) {
+        composite_stop_push(m_src);
+    }
+    if (m_src != nullptr) {
+        composite_detach_camera(m_src);   // 内含 VCamCameraRemove（同步）
+        composite_stop(m_src);
+        composite_close(m_src);
+        m_src = nullptr;
+    }
+    m_port = 0;
+    m_running.store(false);
+
+    if (port != 0 || micPort != 0) {
+        std::thread([port, micPort]() {
+            if (micPort != 0) {
+                VCamMicRemove(micPort);
+                vcam::PortRelease((int)micPort);
+            }
+            if (port == 0)
+                return;
+            vcam::PortRelease((int)port);
+            for (int i = 0; i < 4; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (vcam::DriverManager().PurgeVcamGhosts() == 0)
+                    break;
+            }
+        }).detach();
+    }
+}
+
+bool CompositeDevice::streaming() const
+{
+    if (!m_running.load() || m_port == 0)
+        return false;
+    // 与 VcamBusDevice 同一判定：外部相机应用是否在播本虚拟摄像头。
+    // 复合库没有查询接口，端口与 camera 库共用同一驱动，直接问库即可。
+    return VCamCameraSourcePlaying(m_port) > 0;
+}
+
+bool CompositeDevice::setMicVolume(int percent)
+{
+    if (m_micPort == 0)
+        return false;     // 未挂载麦克风：CameraManager 已把值存进配置，重挂后生效
+    return VCamMicSetVolume(m_micPort, percent) == 0;
+}

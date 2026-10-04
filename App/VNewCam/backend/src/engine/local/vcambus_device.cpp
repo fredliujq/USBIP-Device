@@ -27,6 +27,8 @@
 
 #include "../../DriverManager.h"  // vcam::DriverManager（卸载后清理幽灵节点）
 #include "Log.h"             // vcam::LogLine（%ProgramData%\VNewCam\logs）
+#include "vcam_port_pool.h"      // 进程级端口分配器（与 CompositeDevice 共用）
+#include "vcam_device_common.h"  // Utf8ToWide / ParseGuidString / VcamLogSink（两后端共用）
 #include "vcam_camera.h"     // VCamBus SDK（CameraDll：camera-D.dll / camera-R.dll）
 #include "vcam_audio.h"      // 虚拟麦克风库（AudioDll：audio-D.dll / audio-R.dll）
 #include "vcam_source.h"     // 摄像头源引擎（同上，DLL 形态）
@@ -42,28 +44,6 @@ void CALLBACK VcamOnCamState(ULONG port, VCAM_CAMERA_STATE state, void* ctx)
     (void)ctx;
     vcam::LogLine("[VCamBus] port=%u 播放状态 = %s",
                   port, state == VCAM_CAM_STATE_OPENED ? "OPENED" : "CLOSED");
-}
-
-// 把库内日志（frame_source / vcam_source …）接到 backend 的日志体系。
-// 不注册时库会走 OutputDebugStringA，日志就丢在 backend 之外了。
-void CALLBACK VcamLogSink(const char* msgUtf8, void* ctx)
-{
-    (void)ctx;
-    if (msgUtf8 != nullptr)
-        vcam::LogLine("%s", msgUtf8);
-}
-
-// UTF-8 -> UTF-16（摄像头名，VCAM_CAMERA_DESC.Name 为 wchar_t*）
-std::wstring Utf8ToWide(const std::string& s)
-{
-    if (s.empty())
-        return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-    if (n <= 0)
-        return {};
-    std::wstring w(n, 0);
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
-    return w;
 }
 
 // 配置里的格式串 -> SDK desc.Format
@@ -90,117 +70,17 @@ int FmtStringToCode(const std::string& s)
     return 0;                     // yuy2
 }
 
-// ---- vcambus 端口分配器（进程级，跨 VcamBusDevice 实例共享）----
-// 这套状态原先在 CameraManager 里（m_vcamPortBusy / m_vcamNextPort），但"端口"
-// 是本地 vcambus 才有的概念：控制器不该知道它，故内聚到本实现内部。
-//
-// 驱动在 REMOVE 后就认为端口可复用，但 PnP 仍在收尾，立即复用同一口会 Code10。
-// 因此记住本进程已占用的口，挂载时从环形游标起挑一个空闲口；该口若被其它进程
-// / 清理中的设备占用（VCamCameraAdd 返回 0xC0000035）就换下一个。
-std::mutex  g_portMx;
-uint32_t   g_portBusy   = 0;   // bit(n-1)=1：port n 已被本进程占用
-int        g_portCursor = 1;   // 环形游标（1..16，卸载后不回退）
-
-// 取下一个"本进程未占用"的口号（不标记占用）。须持有 g_portMx。
-int NextFreePortLocked()
-{
-    for (int i = 0; i < 16; ++i) {
-        const int p = g_portCursor;
-        g_portCursor = (g_portCursor % 16) + 1;
-        if ((g_portBusy & (1u << (p - 1))) == 0)
-            return p;
-    }
-    return 0;   // 16 口全被本进程占用
-}
-
-// 标记端口占用并把游标推到它之后：卸载后不立即复用，避开 PnP 收尾期。
-void MarkBusyLocked(int port)
-{
-    if (port >= 1 && port <= 16) {
-        g_portBusy |= (1u << (port - 1));
-        g_portCursor = (port % 16) + 1;
-    }
-}
-
-void ReleasePortLocked(int port)
-{
-    if (port >= 1 && port <= 16)
-        g_portBusy &= ~(1u << (port - 1));
-}
-
-// 从共享分配器再取一个空闲口（同一摄像头的音频设备用），保证 != camPort。
-// 相机口在 start() 里是 startWithPort 返回后才标记占用的，那时本函数已跑完，
-// 所以必须显式排除 camPort，否则可能选到相机自己的口。
-int PickExtraPort(ULONG camPort)
-{
-    std::lock_guard<std::mutex> lk(g_portMx);
-    for (int i = 0; i < 16; ++i) {
-        const int p = NextFreePortLocked();
-        if (p == 0)
-            return 0;
-        if ((ULONG)p != camPort)
-            return p;
-    }
-    return 0;
-}
-
-// ---- 设备 GUID：字符串 -> GUID（驱动拿它当实例 ID）----
-int HexNibble(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-// 解析 "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"（允许花括号）。成功且非全零返回 true。
-//
-// 【字节序】GUID 结构体的 Data1/Data2/Data3 是【数值】字段，字符串里的前三段就是
-// 它们的十六进制数值本身（不是小端字节流）—— 所以这里必须按"数值"解析，绝不能把
-// 前 8 个十六进制数字当成 4 个小端字节去拼（那样 Data1 会被字节反转，例如
-// 6b91c7bb-… 会被搞成 bbc7916b-…，注册表实例名就和配置字符串对不上）。
-// 只有最后的 Data4[8] 是"8 个字节按顺序"。
-bool ParseGuidString(const std::string& s, GUID* out)
-{
-    if (s.empty() || out == nullptr)
-        return false;
-    unsigned char hex[32];
-    int n = 0;
-    for (char ch : s) {
-        if (ch == '-' || ch == '{' || ch == '}')
-            continue;
-        const int v = HexNibble(ch);
-        if (v < 0 || n >= 32)
-            return false;
-        hex[n++] = (unsigned char)v;
-    }
-    if (n != 32)
-        return false;
-
-    auto num = [&](int from, int len) -> unsigned long {
-        unsigned long x = 0;
-        for (int i = 0; i < len; ++i)
-            x = (x << 4) | (unsigned long)hex[from + i];
-        return x;
-    };
-
-    GUID g;
-    g.Data1 = (unsigned long)num(0, 8);      // 前三段按数值解析（不反转）
-    g.Data2 = (unsigned short)num(8, 4);
-    g.Data3 = (unsigned short)num(12, 4);
-    for (int i = 0; i < 8; ++i)              // 后 16 位 = Data4[0..7]，按顺序
-        g.Data4[i] = (unsigned char)((hex[16 + i * 2] << 4) | hex[16 + i * 2 + 1]);
-
-    if (g.Data1 == 0 && g.Data2 == 0 && g.Data3 == 0) {
-        bool allZero = true;
-        for (int i = 0; i < 8; ++i)
-            if (g.Data4[i] != 0) { allZero = false; break; }
-        if (allZero)
-            return false;   // 全零 = 未提供，退回随机实例 ID
-    }
-    *out = g;
-    return true;
-}
+// ---- vcambus 端口分配器：已抽到 vcam_port_pool.h/.cpp ----
+// 与复合后端（CompositeDevice）共用同一份进程级端口位图 —— "哪些口本进程已占用"
+// 必须全局唯一，否则两个后端会各自把同一个口分出去。
+using vcam::PortNextFree;
+using vcam::PortMarkBusy;
+using vcam::PortRelease;
+using vcam::PortPickExtra;
+// 共用的小工具（vcam_device_common.h）
+using vcam::Utf8ToWide;
+using vcam::ParseGuidString;
+using vcam::VcamLogSink;
 
 // 麦克风 PCM 回调：音源改由【摄像头源引擎统一解码】（同一文件、同一播放头），
 // 麦克风推流线程每 1ms 调用一次。ctx = 该摄像头的 VCamBus 端口。
@@ -230,21 +110,14 @@ bool VcamBusDevice::start(const CamConfig& cfg)
     // 保证新增摄像头落在空端口上，避免第二个摄像头 Code10（黄色感叹号）。
     int rc = 0xC0000001;                 // 仅占位；最终失败码用于日志
     for (int i = 0; i < 16; ++i) {
-        int p = 0;
-        {
-            std::lock_guard<std::mutex> lk(g_portMx);
-            p = NextFreePortLocked();
-        }
+        const int p = PortNextFree();
         if (p == 0)
             break;                       // 本进程 16 口全被占用
 
         rc = startWithPort(cfg, p);
         if (rc == 0) {
             const int realPort = attachInfo();
-            {
-                std::lock_guard<std::mutex> lk(g_portMx);
-                MarkBusyLocked(realPort);
-            }
+            PortMarkBusy(realPort);
             return true;
         }
         if (rc != 0xC0000035)
@@ -426,7 +299,7 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
     // mp4/mkv 等容器亦可）。无视频文件（彩条）时不设文件，保持库内合成音 / 静音。
     // 音频设备失败不影响摄像头本身（只是没有麦克风），只记日志。
     if (cfg.audioEnabled) {
-        const int mp = PickExtraPort((ULONG)vcamPort);
+        const int mp = PortPickExtra((ULONG)vcamPort);
         if (mp == 0) {
             vcam::LogLine("[VCamBus] port=%u 音频设备跳过：无空闲端口", m_port);
         } else {
@@ -451,10 +324,7 @@ int VcamBusDevice::startWithPort(const CamConfig& cfg, int vcamPort)
             const LONG rm = VCamMicAdd(&md, &realMic);
             if (rm == 0) {
                 m_micPort = (realMic != 0) ? realMic : (ULONG)mp;
-                {
-                    std::lock_guard<std::mutex> lk(g_portMx);
-                    MarkBusyLocked((int)m_micPort);
-                }
+                PortMarkBusy((int)m_micPort);
                 // 音源 = 摄像头源引擎统一解码的音频（同一文件、同一播放头）：
                 // 注册回调，麦克风每 1ms 从它取与视频对齐的 PCM。ctx 传摄像头端口。
                 // 【不再】用 VCamMicSetFile 让麦克风自己解文件 —— 那是两个独立
@@ -538,8 +408,7 @@ void VcamBusDevice::stop()
     if (m_port != 0) {
         VCamCameraCloseSource(m_port);   // 停推流线程 + 关视频文件
         VCamCameraRemove(m_port);        // 停彩条线程 + REMOVE_DEVICE（失败回退 VcamDetach）
-        std::lock_guard<std::mutex> lk(g_portMx);
-        ReleasePortLocked((int)m_port);
+        PortRelease((int)m_port);
     }
     m_port = 0;
     m_running.store(false);
@@ -553,8 +422,7 @@ void VcamBusDevice::RemoveMicSync()
     if (mp == 0)
         return;
     VCamMicRemove(mp);
-    std::lock_guard<std::mutex> lk(g_portMx);
-    ReleasePortLocked((int)mp);
+    PortRelease((int)mp);
 }
 
 void VcamBusDevice::detachAsync()
@@ -586,20 +454,14 @@ void VcamBusDevice::detachAsync()
             // 先卸麦克风（独立设备，独立端口）
             if (micPort != 0) {
                 VCamMicRemove(micPort);
-                {
-                    std::lock_guard<std::mutex> lk(g_portMx);
-                    ReleasePortLocked((int)micPort);
-                }
+                PortRelease((int)micPort);
             }
             if (port == 0)
                 return;
             VCamCameraRemove(port);
             // 设备真正移除之后才归还端口位：在此之前这个口仍被驱动视为占用，
             // 提前归还会让新挂载撞上同一个口（见 detachAsync 开头注释）。
-            {
-                std::lock_guard<std::mutex> lk(g_portMx);
-                ReleasePortLocked((int)port);
-            }
+            PortRelease((int)port);
             for (int i = 0; i < 4; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 if (vcam::DriverManager().PurgeVcamGhosts() == 0)

@@ -38,6 +38,7 @@ struct Cam {
     std::string uvcVersion;
     std::string usbVersion;
     std::string driver;      // 本地挂载用驱动："auto" / "vcambus"（空 = auto）
+    std::string engine;      // 本地媒体源引擎："vcambus"（默认）/ "composite"（复合库）
     std::string status;      // idle / attached / streaming / error
     CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
 

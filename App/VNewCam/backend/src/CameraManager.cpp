@@ -10,6 +10,7 @@
 
 #include "DriverManager.h"
 #include "Log.h"
+#include "engine/local/composite_device.h"   // 复合库后端（engine=composite）
 
 namespace vcam {
 
@@ -237,6 +238,7 @@ void CameraManager::LoadFromConfig(const std::vector<CameraCfg>& cfgs)
         cam.uvcVersion = c.uvcVersion;
         cam.usbVersion = c.usbVersion;
         cam.driver     = c.driver.empty() ? "auto" : c.driver;
+        cam.engine     = c.engine.empty() ? "vcambus" : c.engine;
         cam.codec      = c.codec;
         cam.audioEnabled  = c.audioEnabled;
         cam.audioRate     = c.audioRate > 0 ? c.audioRate : 48000;
@@ -271,6 +273,7 @@ void CameraManager::FillConfig(std::vector<CameraCfg>& out) const
         cfg.uvcVersion = c.uvcVersion;
         cfg.usbVersion = c.usbVersion;
         cfg.driver     = c.driver;
+        cfg.engine     = c.engine;
         cfg.codec      = c.codec;
         cfg.audioEnabled  = c.audioEnabled;
         cfg.audioRate     = c.audioRate;
@@ -299,6 +302,7 @@ int CameraManager::Add(const CameraCfg& cfg)
     cam.uvcVersion = cfg.uvcVersion;
     cam.usbVersion = cfg.usbVersion;
     cam.driver     = cfg.driver.empty() ? "auto" : cfg.driver;
+    cam.engine     = cfg.engine.empty() ? "vcambus" : cfg.engine;
     cam.codec      = cfg.codec;
     cam.audioEnabled  = cfg.audioEnabled;
     cam.audioRate     = cfg.audioRate > 0 ? cfg.audioRate : 48000;
@@ -375,6 +379,7 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
     cam->uvcVersion = cfg.uvcVersion;
     cam->usbVersion = cfg.usbVersion;
     cam->driver   = cfg.driver.empty() ? "auto" : cfg.driver;
+    cam->engine   = cfg.engine.empty() ? "vcambus" : cfg.engine;
     cam->codec    = cfg.codec;
     // 虚拟麦克风（UAC）
     cam->audioEnabled  = cfg.audioEnabled;
@@ -493,6 +498,7 @@ json CameraManager::ListJson() const
             // 播放列表（顺序即播放顺序）+ videoPath 兼容镜像（= 首项）
             {"videoPaths", r.cam.videoPaths},
             {"videoPath", FirstVideoPath(r.cam.videoPaths)},
+            {"engine", r.cam.engine.empty() ? "vcambus" : r.cam.engine},
             {"vid", r.cam.vid}, {"pid", r.cam.pid},
             {"uvcVersion", r.cam.uvcVersion}, {"usbVersion", r.cam.usbVersion},
             {"driver", r.cam.driver},
@@ -530,6 +536,7 @@ bool CameraManager::Attach(int id, std::string* err)
     // —— 表现为"点挂载后界面卡住、状态列不刷新"。
     CamConfig cfg;
     std::string type;
+    std::string engine;                  // 本地媒体源引擎："vcambus" / "composite"
     std::shared_ptr<UsbipServer> server;
     {
         std::lock_guard<std::mutex> lock(m_mx);
@@ -546,7 +553,8 @@ bool CameraManager::Attach(int id, std::string* err)
         if (!m_attaching.insert(id).second)
             return true;   // 已有一次挂载在进行，交给它
 
-        type = cam->type;
+        type   = cam->type;
+        engine = cam->engine.empty() ? "vcambus" : cam->engine;
         cfg  = (type == "net") ? ToNetCamConfig(*cam, m_codec)
                                : ToLocalConfig(*cam, m_codec, m_isoMode);
         // 网络摄像头共用一台服务器：取 shared_ptr 副本，锁外使用期间不会被
@@ -578,8 +586,8 @@ bool CameraManager::Attach(int id, std::string* err)
         }
         dev = std::make_shared<UsbipCameraDevice>(server);
     } else {
-        // local：本地挂载，只有 vcambus 一条路
-        // （usbip-win2 的本地 vhci 模式已移除，它只用于网络摄像头）
+        // local：本地挂载（usbip-win2 的本地 vhci 模式已移除，它只用于网络摄像头）
+        // 媒体源两选一：camera 库自带源引擎 / 复合库（源+推流自 FilterGraph 移植）
         DriverManager drv;
         if (!drv.Detect("vcambus").installed) {
             why = "本地挂载失败：vcambus 驱动未安装（设置 → 驱动管理）";
@@ -588,13 +596,18 @@ bool CameraManager::Attach(int id, std::string* err)
             FinishAttaching(id, nullptr, "error");
             return false;
         }
-        dev = std::make_shared<VcamBusDevice>();
+        if (engine == "composite")
+            dev = std::make_shared<CompositeDevice>();
+        else
+            dev = std::make_shared<VcamBusDevice>();
     }
 
     if (!dev->start(cfg)) {
         if (why.empty()) {
             if (auto* local = dynamic_cast<VcamBusDevice*>(dev.get()))
                 why = local->lastError();
+            else if (auto* comp = dynamic_cast<CompositeDevice*>(dev.get()))
+                why = comp->lastError();
         }
         if (why.empty()) {
             why = (type == "net") ? "网络摄像头注册失败（详见 [Net] 日志）"

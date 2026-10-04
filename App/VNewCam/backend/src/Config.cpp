@@ -71,6 +71,8 @@ bool Config::Load()
                 cfg.uvcVersion  = c.value("uvcVersion", std::string());
                 cfg.usbVersion  = c.value("usbVersion", std::string());
                 cfg.driver      = c.value("driver", std::string("auto"));
+                // 本地媒体源引擎："vcambus"（默认）/ "composite"
+                cfg.engine      = c.value("engine", std::string("vcambus"));
                 // 虚拟麦克风（UAC）+ 设备 GUID（缺省 = 未启用 / 未提供）
                 cfg.audioEnabled  = c.value("audioEnabled", false);
                 cfg.audioRate     = c.value("audioRate", 48000);
@@ -210,6 +212,7 @@ bool Config::Save() const
                 {"vid", c.vid}, {"pid", c.pid},
                 {"uvcVersion", c.uvcVersion}, {"usbVersion", c.usbVersion},
                 {"driver", c.driver.empty() ? "auto" : c.driver},
+                {"engine", c.engine.empty() ? "vcambus" : c.engine},
                 // 虚拟麦克风（UAC）+ 设备 GUID（添加配置时生成、之后不变）
                 {"audioEnabled", c.audioEnabled},
                 {"audioRate", c.audioRate},
