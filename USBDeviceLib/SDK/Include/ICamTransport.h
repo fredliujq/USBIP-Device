@@ -52,10 +52,15 @@ struct CamConfig {
     std::vector<std::string> videoPaths;
     std::string videoPath = "";
     std::string usbVersion = "USB2.0"; // "USB2.0" / "USB3.0"（决定 bcdUSB 与带宽）
-    // UVC 版本号 → 描述符 VC Header 的 bcdUVC。
-    // "1.5"（默认）/ "1.1" / "1.0"；帧基格式（H.264 / H.265）只在 1.5 下有意义。
-    // Win7 的 USB 视频栈只认到 1.1 —— 上层应按系统版本限制取值。
+    // UVC 版本号 → 描述符 VC Header 的 bcdUVC："1.5"（默认）/ "1.1" / "1.0"。
+    // 帧基格式（H.264 / H.265）与版本无关：1.0 / 1.1 下实测同样可用（见
+    // vcam_camera.h 的 UvcVersion 说明）。Win7 的 USB 视频栈只认到 1.1 ——
+    // 按系统版本限制的是【可用版本上限】，不是帧格式。
     std::string uvcVersion = "1.5";
+
+    // 设备卸载后是否清理幽灵节点（PnP 里已移除、实例键还留着的历史设备）。
+    // 由 backend 从配置（Config::purgeGhosts）填入。false = 卸载后不做任何清理。
+    bool purgeGhosts = true;
 
     // MJPEG 质量 1..100。0 = 交给库内自动决定（按分辨率分档：分辨率越大越保守，
     // 以保证单帧塞得进一个 ISO URB）。>0 则直接用该值，分档不再生效。
@@ -77,6 +82,10 @@ struct CamConfig {
     // 预留：库内当前恒按 0 处理（预读要求文件句柄随挂载常驻，与"文件随播放
     // 启停"的既有行为冲突）。保留字段以便后续需要零开流延迟时补齐。
     int prebufferFrames = 0;
+
+    // 纯麦克风设备（MicDevice 库）用的测试音频率：>0 = 库内正弦音（默认 440Hz），
+    // 0 = 静音。只对"只挂麦克风"的设备类型（type=mic）有意义。
+    int  micToneHz = 440;
 
     // ---- 虚拟麦克风（UAC，可选）----
     // 仅本地（复合设备）使用：audioEnabled=1 时额外挂一台 CC20 音频设备，

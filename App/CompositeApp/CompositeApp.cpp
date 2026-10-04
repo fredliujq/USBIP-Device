@@ -7,6 +7,8 @@
  * CLI 用法：
  *   CompositeApp <video-file> [w=1920] [h=1080] [fps=30] [uvc=h264|h265|yuy2]
  *                [rate=48000] [ch=2] [seconds=60] [cam=名字] [mic=名字]
+ *                [usb=2|3] [uvcv=1.5|1.1|1.0]
+ *   usb  = USB 总线版本（2.0 / 3.0）；uvcv = 描述符 UVC 版本。GUI 里同样有这两项。
  *
  * 与 MicApp 同一套路：
  *   摄像头与推流都由【复合库】负责（composite_attach_camera / start_push），
@@ -95,7 +97,8 @@ static void PortRelease(int p)
 }
 
 /* 挂摄像头：挑口 + 撞口换口重试。返回 0 成功（*outPort 收实端口），否则返回失败码。 */
-static int AttachCameraEx(int w, int h, int fps, const wchar_t* name, int* outPort)
+static int AttachCameraEx(int w, int h, int fps, const wchar_t* name,
+                          int usb3, int uvcVer, int* outPort)
 {
     int lastRc = -1;
     for (int i = 0; i < 16; ++i) {
@@ -105,7 +108,11 @@ static int AttachCameraEx(int w, int h, int fps, const wchar_t* name, int* outPo
         COMP_CAM_DESC cd{};
         cd.Name  = name;
         cd.Width = w; cd.Height = h; cd.Fps = fps;
-        cd.Usb3  = (w >= 3000) ? 1 : 0;
+        /* USB 与 UVC 版本一律按调用方显式给的值（不再按宽度猜 USB3）：
+         * Usb3 决定 bcdUSB 与带宽档位，UvcVersion 决定描述符 VC Header 的 bcdUVC
+         * （0 = 库内默认 1.5，100/110/150 对应 UVC 1.0 / 1.1 / 1.5）。 */
+        cd.Usb3       = usb3;
+        cd.UvcVersion = uvcVer;
         cd.Port  = p;                            /* 指名要这一口，不用驱动的自动分配 */
         int real = 0;
         const int rc = composite_attach_camera(g_src, &cd, &real);
@@ -236,6 +243,11 @@ struct Params {
     int fmt = COMP_VF_H264;
     int rate = 48000, ch = 2;
     int secs = 0;                 /* 0 = 不限时，直到点"停止" */
+    /* 设备描述符版本：USB 总线版本决定 bcdUSB 与带宽档位；UVC 版本决定 VC Header
+     * 的 bcdUVC。两者都必须【显式配置】—— 以前 Usb3 是按宽度猜（w>=3000 才算
+     * USB3），UVC 版本根本没得选。与后台的 usbVersion / uvcVersion 对齐。 */
+    int usb3   = 0;               /* 0 = USB2.0 HS，1 = USB3.0 SS */
+    int uvcVer = 150;             /* 150 / 110 / 100（UVC 1.5 / 1.1 / 1.0） */
 };
 
 /* 推流主循环。与 FilterGraph 的 UvcSink::Loop 一一对应，三件事缺一不可 ——
@@ -282,7 +294,9 @@ static int CliMain(int argc, wchar_t** argv)
 {
     if (argc < 2) {
         wprintf(L"usage: CompositeApp <video-file> [w=1920] [h=1080] [fps=30] "
-                L"[uvc=h264|h265|mjpeg|yuy2] [rate=48000] [ch=2] [seconds=60]\n");
+                L"[uvc=h264|h265|mjpeg|yuy2] [rate=48000] [ch=2] [seconds=60]\n"
+                L"       [usb=2|3] [uvcv=1.5|1.1|1.0] [cam=名字] [mic=名字]\n"
+                L"       uvc = 输出格式；uvcv = 描述符 UVC 版本（帧基格式 H.264/H.265 在 1.0/1.1 下也可用）\n");
         return 1;
     }
 
@@ -303,6 +317,11 @@ static int CliMain(int argc, wchar_t** argv)
     int  rate = _wtoi(Arg(L"rate", L"48000").c_str());
     int  ch   = _wtoi(Arg(L"ch",  L"2").c_str());
     int  secs = _wtoi(Arg(L"seconds", L"60").c_str());
+    /* 设备描述符版本：usb=2|3（USB 2.0 / 3.0）、uvcv=1.5|1.1|1.0（UVC 版本）。
+     * 注意 uvc= 是【输出格式】（h264/h265/mjpeg/yuy2），别与 uvcv 混。 */
+    const int usb3 = (Arg(L"usb", L"2") == L"3") ? 1 : 0;
+    const std::wstring uvcv = Arg(L"uvcv", L"1.5");
+    const int uvcVer = (uvcv == L"1.0") ? 100 : ((uvcv == L"1.1") ? 110 : 150);
     std::wstring uvc = Arg(L"uvc", L"h264");
     std::wstring camName = Arg(L"cam", L"复合测试摄像头");
     std::wstring micName = Arg(L"mic", L"复合测试麦克风");
@@ -326,7 +345,7 @@ static int CliMain(int argc, wchar_t** argv)
     /* ---- 挂摄像头（推流也由库负责：见 composite_attach_camera 的说明）----
      * 端口由本程序挑（挑口 + 撞口换口重试），不传 0 —— 原因见上面端口分配那一段。 */
     int camPort = 0;
-    const int rc = AttachCameraEx(w, h, fps, camName.c_str(), &camPort);
+    const int rc = AttachCameraEx(w, h, fps, camName.c_str(), usb3, uvcVer, &camPort);
     if (rc != 0 || camPort == 0) {
         wprintf(L"[ERR] attach_camera failed: 0x%08X\n", (unsigned)rc);
         StopAll();
@@ -373,6 +392,9 @@ static int CliMain(int argc, wchar_t** argv)
 #define IDC_STOP_BTN     1013
 #define IDC_STATUS       1014
 #define IDC_LOG_EDIT     1015
+#define IDC_USB2_RADIO   1016
+#define IDC_USB3_RADIO   1017
+#define IDC_UVCV_CMB     1018
 
 /* 格式组合框：与 FilterGraph 的链路一致 ——
  *   H.264 / H.265：源是同名编码时【直通】（不解码，画质无损、CPU 最省）；
@@ -381,6 +403,12 @@ static int CliMain(int argc, wchar_t** argv)
 static const wchar_t* const kFmtItems[] = { L"H.264", L"H.265", L"MJPEG", L"YUY2" };
 static const int            kFmtCode[]  = { COMP_VF_H264, COMP_VF_H265, COMP_VF_MJPEG, COMP_VF_YUY2 };
 #define FMT_ITEM_COUNT ((int)(sizeof(kFmtItems) / sizeof(kFmtItems[0])))
+
+/* UVC 版本（描述符 bcdUVC）。与库里的取值一致：150 / 110 / 100。
+ * 帧基格式（H.264 / H.265）与版本无关 —— 1.0 / 1.1 下实测同样可用。 */
+static const wchar_t* const kUvcItems[] = { L"1.5（默认）", L"1.1", L"1.0" };
+static const int            kUvcCode[]  = { 150, 110, 100 };
+#define UVC_ITEM_COUNT ((int)(sizeof(kUvcItems) / sizeof(kUvcItems[0])))
 
 static HWND MkCtl(HWND hParent, const wchar_t* cls, const wchar_t* text,
                   DWORD style, int x, int y, int w, int h, int id)
@@ -504,7 +532,8 @@ static void PushThread(Params p)
      * 见 SDK 头 composite_attach_camera 的说明；交给驱动的格式由库按输出格式映射）。
      * 端口由本程序挑（挑口 + 撞口换口重试），不传 0 —— 原因见上面端口分配那一段。 */
     int camPort = 0;
-    const int rc = AttachCameraEx(p.w, p.h, p.fps, p.camName.c_str(), &camPort);
+    const int rc = AttachCameraEx(p.w, p.h, p.fps, p.camName.c_str(),
+                                  p.usb3, p.uvcVer, &camPort);
     if (rc != 0 || camPort == 0) { fail(L"挂载摄像头", (unsigned long)rc); return; }
     g_camPort = camPort;
     Log(L"摄像头已挂载 port=%d 名称=%ls", camPort, p.camName.c_str());
@@ -547,6 +576,12 @@ static void OnStart(HWND hwnd)
     p.rate = _wtoi(GetText(hwnd, IDC_RATE_EDIT).c_str());
     p.ch   = _wtoi(GetText(hwnd, IDC_CH_EDIT).c_str());
     p.secs = _wtoi(GetText(hwnd, IDC_SEC_EDIT).c_str());
+    /* 设备描述符版本：USB 总线版本 + UVC 版本 */
+    p.usb3 = (IsDlgButtonChecked(hwnd, IDC_USB3_RADIO) == BST_CHECKED) ? 1 : 0;
+    {
+        const int s = (int)SendMessageW(GetDlgItem(hwnd, IDC_UVCV_CMB), CB_GETCURSEL, 0, 0);
+        p.uvcVer = (s >= 0 && s < UVC_ITEM_COUNT) ? kUvcCode[s] : 150;
+    }
     if (p.w <= 0) p.w = 1920;
     if (p.h <= 0) p.h = 1080;
     if (p.fps <= 0) p.fps = 30;
@@ -644,8 +679,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         MkCtl(hwnd, L"STATIC", L"麦克风名:", 0, 286, 124, 66, 18, 0);
         MkCtl(hwnd, L"EDIT", L"复合测试麦克风", WS_BORDER, 354, 121, 176, 21, IDC_MIC_EDIT);
 
-        MkCtl(hwnd, L"STATIC", L"音视频同源：一个文件、一个解码循环，主时钟 = 音频已播位置",
-              0, 24, 152, 500, 18, 0);
+        /* 设备描述符版本：USB 总线版本 + UVC 版本（以前只能靠宽度猜 USB3、
+         * UVC 版本没得选）。两者都随这次挂载提交给驱动。 */
+        MkCtl(hwnd, L"STATIC", L"USB 版本:", 0, 24, 155, 62, 18, 0);
+        MkCtl(hwnd, L"BUTTON", L"USB 2.0", BS_AUTORADIOBUTTON | WS_GROUP,
+              92, 153, 76, 20, IDC_USB2_RADIO);
+        MkCtl(hwnd, L"BUTTON", L"USB 3.0", BS_AUTORADIOBUTTON,
+              172, 153, 80, 20, IDC_USB3_RADIO);
+        CheckRadioButton(hwnd, IDC_USB2_RADIO, IDC_USB3_RADIO, IDC_USB2_RADIO);
+        MkCtl(hwnd, L"STATIC", L"UVC 版本:", 0, 268, 155, 64, 18, 0);
+        {
+            HWND hUvc = MkCtl(hwnd, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+                              336, 151, 120, 130, IDC_UVCV_CMB);
+            for (int i = 0; i < UVC_ITEM_COUNT; i++)
+                SendMessageW(hUvc, CB_ADDSTRING, 0, (LPARAM)kUvcItems[i]);
+            SendMessageW(hUvc, CB_SETCURSEL, 0, 0);            /* 默认 UVC 1.5 */
+        }
+        MkCtl(hwnd, L"STATIC", L"（H.264/H.265 在 UVC 1.0/1.1 下也可用；Win7 的视频栈只认到 1.1）",
+              0, 24, 175, 500, 18, 0);
 
         MkCtl(hwnd, L"BUTTON", L"开始推流", BS_PUSHBUTTON, 10, 206, 120, 30, IDC_START_BTN);
         MkCtl(hwnd, L"BUTTON", L"停止", BS_PUSHBUTTON, 140, 206, 120, 30, IDC_STOP_BTN);

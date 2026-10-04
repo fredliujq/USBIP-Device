@@ -107,6 +107,9 @@ bool Config::Load()
 
         isoMode = SanitizeIsoMode(j.value("isoMode", std::string(kIsoModePush)));
 
+        // 卸载后是否清幽灵节点：默认 true（与加这个键之前的行为一致）
+        purgeGhosts = j.value("purgeGhosts", true);
+
         // 编解码参数：缺失/为 null 一律回到 -1（未设置）。用 -1 而不是 0 作默认，
         // 是因为 0 在多项上是有意义的显式值（VbvKbps=0 关闭上限、IdrHoldMs=0 关闭 hold）。
         codec = CodecCfg{};
@@ -188,6 +191,7 @@ bool Config::Save() const
         j["driverPromptRemembered"] = driverPromptRemembered;
         j["usbipPort"]             = usbipPort;
         j["isoMode"]               = isoMode;
+        j["purgeGhosts"]           = purgeGhosts;
         j["codec"] = {
             {"h264KeyInt",    codec.h264KeyInt},
             {"h264Crf",       codec.h264Crf},

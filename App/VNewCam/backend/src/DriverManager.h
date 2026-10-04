@@ -45,14 +45,23 @@ public:
     bool InstallDriver(const std::string& id, std::string* err);
     bool UninstallDriver(const std::string& id, std::string* err);
 
-    // 清理 VCamBus 虚拟摄像头卸载后留下的幽灵设备节点（Windows 保留的"非存在
+    // 清理 VCamBus 虚拟设备卸载后留下的幽灵设备节点（Windows 保留的"非存在
     // 设备"，设备管理器 -> 显示隐藏设备 里灰色显示）。
-    //   范围只限摄像头本身：功能接口 MI_00 + 复合设备父节点；
+    //   ① USB 节点：摄像头 / 麦克风各自的功能接口 MI_00 + 复合设备父节点；
+    //   ② 音频端点：SWD\MMDEVAPI\... 的采集端点 —— 就是「声音设置 → 输入」里
+    //      那串同名的"麦克风 (N- XXX)"。这类节点【不带任何底层设备线索】
+    //      （父设备 HTREE\ROOT、ContainerId 被清成 FFFF 哨兵、HardwareIds 固定
+    //      为 MMDEVAPI\AudioEndpoints），设备移走后也认不出归属，只能按
+    //      FriendlyName 里的设备名认领 —— 见 nameHints。
     //   虚拟 Hub / 虚拟控制器是总线驱动的基础设施，不碰。
     //   只删 Status != OK 的节点（正在使用的 Status=OK 一律保留）；
     //   按 子 -> 父 顺序删，否则父节点带着子节点删会失败。
+    // nameHints：端点认领用的设备名（子串、大小写不敏感）。端点名字形态是
+    //   "麦克风 (<设备名>)"，把调用方给设备起的名字传进来即可；内置 "VCam"
+    //   覆盖库内默认名（"VCam Virtual Mic (44100Hz 2ch)" 这类）。传空 = 只清
+    //   USB 节点，不动端点。
     // 返回删除个数（0 = 没有幽灵 或 全部失败；失败原因见日志）。需要管理员权限。
-    int PurgeVcamGhosts();
+    int PurgeVcamGhosts(const std::vector<std::wstring>& nameHints = {});
 
 private:
     DriverStatus MakeStatus(const std::string& id, const std::string& name,

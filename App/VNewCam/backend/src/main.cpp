@@ -115,6 +115,9 @@ int RunBackend()
     g_cams.SetCodec(g_config.codec);
     // 等时数据传输模式（push / pull）：同上面一套链路，挂载时下发到本地引擎。
     g_cams.SetIsoMode(g_config.isoMode);
+    // 卸载后是否清理幽灵节点（全局）：同 SetIsoMode，挂载时经 CamConfig 下发，
+    // 后台退出 / 删除摄像头两条清理路径都看它。
+    g_cams.SetPurgeGhosts(g_config.purgeGhosts);
 
     // 注册命令 + 启动管道
     vcam::RegisterHandlers(g_ipc, g_config, g_cams, g_drivers);

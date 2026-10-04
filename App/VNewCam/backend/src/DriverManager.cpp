@@ -722,7 +722,7 @@ int RemoveAllUsbipWin2Devices()
 }
 
 // ---------------------------------------------------------------------------
-// 幽灵（非存在）设备节点清理：只清理"摄像头"这一类
+// 幽灵（非存在）设备节点清理：只清理【本项目的虚拟设备】（摄像头 + 麦克风）这一类
 //
 // 摄像头卸载（IOCTL_VCAM_REMOVE_DEVICE）后，Windows 会把设备节点保留成"非存在
 // 设备"，在「设备管理器 -> 显示隐藏设备」里灰显。这本是 Windows 的设计（便于
@@ -732,16 +732,21 @@ int RemoveAllUsbipWin2Devices()
 // 于是每卸载一次就多留一个灰节点、名字还完全一样。堆积后 dshow/MF 可能枚举到
 // 残留实例（播放器黑屏/花屏），排查结论会被污染。
 //
-// 清理范围【只限摄像头本身】：摄像头功能接口(MI_00) + 它的复合设备父节点。
+// 清理范围【只限本项目的虚拟设备】：摄像头与麦克风各自的功能接口(MI_00) +
+// 它所在的复合设备父节点。麦克风同理会堆 —— 它在「声音设置 -> 输入」里表现为
+// 一串同名的"麦克风 (N- VCam Virtual Mic)"，端点一多就很难分辨当前在用的那台。
 // 虚拟 Hub（ROOT_VHUB20/30）与虚拟控制器（VCAMBUS\VEHCI/VXHCI）是总线驱动
-// 安装时建立的基础设施，删掉就再也挂不上摄像头，绝不清理。
+// 安装时建立的基础设施，删掉就再也挂不上设备，绝不清理。
 // 且只删 Status != OK 的节点（正在使用的 Status=OK 一律保留），按 子 -> 父
 // 顺序删（先删子节点，否则父节点带着子节点删会失败）。
 // ---------------------------------------------------------------------------
-// 数组顺序 = 删除顺序：摄像头功能接口 -> 复合设备父节点
+// 数组顺序 = 删除顺序：功能接口 -> 复合设备父节点（两组之间没有父子关系，
+// 先后不影响；组内必须先接口后父节点）
 const wchar_t* const kGhostPatterns[] = {
     L"USB\\VID_BB10&PID_CC10&MI_00\\",   // 摄像头功能接口（"照相机"下）
-    L"USB\\VID_BB10&PID_CC10\\"          // USB Composite Device 父节点
+    L"USB\\VID_BB10&PID_CC10\\",         // 摄像头所在的 USB Composite Device 父节点
+    L"USB\\VID_BB10&PID_CC20&MI_00\\",   // 麦克风功能接口（"音频输入和输出"下）
+    L"USB\\VID_BB10&PID_CC20\\"          // 麦克风所在的 USB Composite Device 父节点
 };
 const size_t kGhostPatternCount = sizeof(kGhostPatterns) / sizeof(kGhostPatterns[0]);
 
@@ -804,6 +809,76 @@ std::vector<GhostNode> CollectGhostNodes()
             continue;
         GhostNode g;
         g.id = id; g.order = order; g.status = st; g.problem = pb;
+        out.push_back(std::move(g));
+    }
+    SetupDiDestroyDeviceInfoList(devs);
+    return out;
+}
+
+// ---- 音频端点（SWD\MMDEVAPI）：只能按 FriendlyName 认领 ----------------------
+// 实测这些节点不带底层设备线索：DEVPKEY_Device_Parent = HTREE\ROOT\0，
+// ContainerId = {0000...FFFF}（设备移除时被清空），HardwareIds 恒为
+// "MMDEVAPI\AudioEndpoints"。唯一带信息的是 FriendlyName："麦克风 (<设备名>)"，
+// 其中 <设备名> 就是挂载时调用方给的名字。所以按"名字里含调用方给的名字"认领。
+const wchar_t* const kAudioEndpointPrefix = L"SWD\\MMDEVAPI\\";
+
+// 大小写不敏感的子串查找（wcsstr 是大小写敏感的，设备名大小写不该影响清理）
+bool ContainsNoCase(const wchar_t* hay, const wchar_t* needle)
+{
+    if (hay == nullptr || needle == nullptr || needle[0] == L'\0')
+        return false;
+    const size_t nl = wcslen(needle);
+    for (const wchar_t* p = hay; *p != L'\0'; ++p)
+        if (_wcsnicmp(p, needle, nl) == 0)
+            return true;
+    return false;
+}
+
+std::vector<GhostNode> CollectGhostEndpoints(const std::vector<std::wstring>& hints)
+{
+    std::vector<GhostNode> out;
+    if (hints.empty())
+        return out;
+
+    // 不加 DIGCF_PRESENT：只有这样才能枚举到非存在（幽灵）节点
+    HDEVINFO devs = SetupDiGetClassDevs(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES);
+    if (devs == INVALID_HANDLE_VALUE)
+        return out;
+
+    for (DWORD i = 0;; ++i) {
+        SP_DEVINFO_DATA did{};
+        did.cbSize = sizeof(did);
+        if (!SetupDiEnumDeviceInfo(devs, i, &did))
+            break;
+        wchar_t id[MAX_DEVICE_ID_LEN] = {};
+        if (!SetupDiGetDeviceInstanceIdW(devs, &did, id, MAX_DEVICE_ID_LEN, nullptr))
+            continue;
+        if (_wcsnicmp(id, kAudioEndpointPrefix, wcslen(kAudioEndpointPrefix)) != 0)
+            continue;
+
+        ULONG st = 0, pb = 0;
+        if (!IsGhostDevNode(did.DevInst, &st, &pb))
+            continue;                        // 在场（Status=OK）的端点一律不动
+
+        wchar_t name[512] = {};
+        if (!SetupDiGetDeviceRegistryPropertyW(devs, &did, SPDRP_FRIENDLYNAME,
+                                               nullptr, (PBYTE)name, sizeof(name), nullptr))
+            continue;
+
+        bool hit = false;
+        for (const std::wstring& h : hints) {
+            if (ContainsNoCase(name, h.c_str())) { hit = true; break; }
+        }
+        if (!hit)
+            continue;
+
+        GhostNode g;
+        g.id = id;
+        // order 取 pattern 数（最大）= 排在所有 USB 节点之后删：先摘 USB 设备、
+        // 再清端点，日志里顺序也和现象一致。
+        g.order = (int)kGhostPatternCount;
+        g.status = st;
+        g.problem = pb;
         out.push_back(std::move(g));
     }
     SetupDiDestroyDeviceInfoList(devs);
@@ -1124,9 +1199,20 @@ bool CheckDriverFiles(const std::string& dir,
 } // namespace
 
 // 见上方 CollectGhostNodes / IsGhostDevNode（匿名命名空间内）
-int DriverManager::PurgeVcamGhosts()
+int DriverManager::PurgeVcamGhosts(const std::vector<std::wstring>& nameHints)
 {
     std::vector<GhostNode> ghosts = CollectGhostNodes();
+
+    // 音频端点（"声音设置"里那串同名麦克风）：内置 "VCam" 覆盖库内默认设备名，
+    // 再并入调用方给的设备名。认领规则见 CollectGhostEndpoints 的说明。
+    std::vector<std::wstring> hints;
+    hints.push_back(L"VCam");
+    for (const std::wstring& h : nameHints)
+        if (!h.empty())
+            hints.push_back(h);
+    std::vector<GhostNode> eps = CollectGhostEndpoints(hints);
+    ghosts.insert(ghosts.end(), eps.begin(), eps.end());
+
     if (ghosts.empty())
         return 0;
 

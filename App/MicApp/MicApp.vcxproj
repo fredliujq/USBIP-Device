@@ -68,8 +68,10 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <!-- vcam_log：把库内日志收到本进程打印；winmm：库内 1ms 节拍 -->
-      <AdditionalDependencies>audio-D.lib;vcam_log-D.lib;winmm.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- vcam_log：把库内日志收到本进程打印；winmm：库内 1ms 节拍。
+           micdev-D.lib：虚拟麦克风【设备库】（VCamMicDev*）—— 本程序已从
+           audio 库切到它（源码是 audio 库的独立副本，两者可并存）。 -->
+      <AdditionalDependencies>micdev-D.lib;vcam_log-D.lib;winmm.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <!-- VCamBus 挂载需要管理员权限（与 CameraApp 一致） -->
     <Link>
@@ -78,6 +80,9 @@
     <PostBuildEvent>
       <Command>if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
 xcopy /Y "$(OutDir)MicApp.exe" "..\..\RunFiles\$(Configuration)\"
+rem 本程序现在链的是 micdev 库，运行期要它的 DLL 在同目录
+if exist "..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll" "..\..\RunFiles\$(Configuration)\"
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -100,12 +105,15 @@ xcopy /Y "$(OutDir)MicApp.exe" "..\..\RunFiles\$(Configuration)\"
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>audio-R.lib;vcam_log-R.lib;winmm.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>micdev-R.lib;vcam_log-R.lib;winmm.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
     </Link>
     <PostBuildEvent>
       <Command>if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
 xcopy /Y "$(OutDir)MicApp.exe" "..\..\RunFiles\$(Configuration)\"
+rem 本程序现在链的是 micdev 库，运行期要它的 DLL 在同目录
+if exist "..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll" "..\..\RunFiles\$(Configuration)\"
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>

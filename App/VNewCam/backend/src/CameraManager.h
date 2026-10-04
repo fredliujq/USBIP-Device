@@ -113,6 +113,15 @@ public:
         m_isoMode = (mode == "pull") ? "pull" : "push";
     }
 
+    // 卸载设备后是否清理幽灵节点（全局，启动时从 Config 注入 + setConfig 后再次注入）。
+    // 同 SetIsoMode：挂载时经 CamConfig 下发到本地引擎；后台退出 / 删除摄像头 /
+    // 驱动卸载这三条清理路径都看它。false = 完全不做设备删除。
+    void SetPurgeGhosts(bool on)
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        m_purgeGhosts = on;
+    }
+
     // ---- 引擎操作 ----
     // err：可选的失败原因出参。命令层把它原样回给 UI —— 旧版只有"挂载失败
     // （本地引擎 M3 开发中）"这类开发期文案，与实际原因（驱动未安装 /
@@ -164,6 +173,7 @@ private:
     int m_usbipPort = 3240;
     CodecCfg m_codec;                     // 编解码参数（由 SetCodec 注入）
     std::string m_isoMode = "push";       // 等时传输模式（由 SetIsoMode 注入）
+    bool m_purgeGhosts = true;            // 卸载后清幽灵节点（由 SetPurgeGhosts 注入）
 
     // 已挂载设备：cam id -> ICamTransport 实现（本地 CompositeDevice /
     // 网络 UsbipCameraDevice）。控制器只按接口操作，不感知具体类型。

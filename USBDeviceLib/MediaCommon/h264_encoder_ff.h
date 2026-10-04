@@ -1,6 +1,6 @@
 /* h264_encoder_ff.h —— FFmpeg libavcodec H.264 编码器（C 接口包装）
  *
- * 用途：给 UVC 摄像头提供 H.264（UVC 1.5 Frame-Based，guidFormat=H264）码流。
+ * 用途：给 UVC 摄像头提供 H.264（Frame-Based，guidFormat=H264）码流。
  * 输出为 **Annex B 字节流**（每个 NAL 前带 00 00 00 01 / 00 00 01 起始码），
  * 且每个 IDR 前内联 SPS/PPS —— 这是 UVC H.264 Payload 规范要求的负载形态
  * （实测真实 H.264 UVC 摄像头每包负载首字节即 00 00 00 01）。

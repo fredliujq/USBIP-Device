@@ -324,6 +324,7 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
         return {{"driverPromptRemembered", cfg.driverPromptRemembered},
                 {"usbipPort", cfg.usbipPort},
                 {"isoMode", cfg.isoMode},
+                {"purgeGhosts", cfg.purgeGhosts},
                 {"pendingInstall", pi},
                 // 编解码参数：-1 表示"未设置"（沿用库内默认/环境变量），UI 显示为空
                 {"codec", {
@@ -366,6 +367,10 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
                 p["isoMode"].get<std::string>());
         }
 
+        // 卸载后是否清幽灵节点（全局）。缺省不动（保持配置文件里的值）。
+        if (p.contains("purgeGhosts") && p["purgeGhosts"].is_boolean())
+            cfg.purgeGhosts = p["purgeGhosts"].get<bool>();
+
         if (p.contains("codec") && p["codec"].is_object()) {
             const auto& c = p["codec"];
             if (c.contains("h264KeyInt"))    cfg.codec.h264KeyInt    = c["h264KeyInt"].get<int>();
@@ -384,6 +389,8 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
         // 等时传输模式立即下发：同 SetCodec，挂载时才被读取，改完对下一次
         // 挂载生效（已在跑的摄像头要重新挂载才会换模式）。
         cams.SetIsoMode(cfg.isoMode);
+        // 卸载后是否清幽灵节点：同 SetIsoMode，改完立即生效（卸载路径读它）
+        cams.SetPurgeGhosts(cfg.purgeGhosts);
         // 立即下发到控制器：挂载时经 CamConfig 传给引擎（唯一通路，不再有
         // 环境变量）。参数在"挂载/开始播放"时才被读取，所以改完对下一次
         // 挂载生效，不必重启后台。

@@ -2,7 +2,7 @@
  * H265Encoder.h
  *
  * Encodes YUY2 frames into H.265/HEVC access units (Annex B byte stream) using
- * the FFmpeg SDK (libavcodec/libx265 + libswscale). 主要用于 UVC 1.5 帧基格式
+ * the FFmpeg SDK (libavcodec/libx265 + libswscale). 主要用于 UVC 帧基格式
  * VS_FORMAT_FRAME_BASED + guidFormat=H265 下的**彩条**：源文件本身是 HEVC 时
  * 走直通（不经过本编码器），没配视频文件（彩条源）时才需要它现场编码。
  *

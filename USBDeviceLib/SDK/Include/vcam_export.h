@@ -73,4 +73,19 @@
 #  define VCAM_COMPOSITE_API
 #endif
 
+/* MicDevice 库（micdev_static-D/R.lib、micdev-D/R.dll）—— 麦克风设备库，是 Audio
+ * 库的独立副本（API 前缀 VCamMicDev*）。与 Audio 同一套机制：MicDevice 静态库
+ * 工程同时定义 VCAM_MICDEV_SHARED 与 VCAM_MICDEV_BUILD（dllexport）；MicDeviceDll
+ * 链接该静态库时这些符号进入 DLL 导出表；调用方只定义 VCAM_MICDEV_SHARED 则为
+ * dllimport，都不定义则为空（静态链接）。 */
+#if defined(_WIN32) && defined(VCAM_MICDEV_SHARED)
+#  if defined(VCAM_MICDEV_BUILD)
+#    define VCAM_MICDEV_API __declspec(dllexport)
+#  else
+#    define VCAM_MICDEV_API __declspec(dllimport)
+#  endif
+#else
+#  define VCAM_MICDEV_API
+#endif
+
 #endif /* VCAM_EXPORT_H */

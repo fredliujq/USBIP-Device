@@ -2,7 +2,7 @@
  * H264Encoder.h
  *
  * Encodes YUY2 frames into H.264 access units (Annex B byte stream) using the
- * FFmpeg SDK (libavcodec/libx264 + libswscale). Produced for the UVC 1.5
+ * FFmpeg SDK (libavcodec/libx264 + libswscale). Produced for the UVC
  * frame-based format (VS_FORMAT_FRAME_BASED + guidFormat=H264) which requires
  * Annex B payloads with SPS/PPS inlined before every IDR, so that a host can
  * start decoding at any moment (a virtual camera is opened/closed repeatedly).

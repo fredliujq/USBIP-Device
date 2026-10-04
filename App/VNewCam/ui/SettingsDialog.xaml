@@ -206,6 +206,18 @@
 
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
+                                <TextBlock Text="设备节点清理" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimary}"/>
+                                <CheckBox x:Name="PurgeGhostBox" Margin="0,6,0,4"
+                                          Content="卸载设备后清理幽灵节点（默认勾选）"/>
+                                <TextBlock TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextSecondary}"
+                                           Text="幽灵节点 = 设备已卸载、但实例键还留在 PnP 里的历史设备（设备管理器「显示隐藏设备」里的灰色节点，声音设置里那些同名的“N- 麦克风”端点也是这么来的）。勾选：卸载摄像头/麦克风、后台退出时顺手删掉它们，列表保持干净（需要管理员，后台以管理员运行）。不勾选：完全不动系统里的设备节点，自己用设备管理器处理。"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
                                 <TextBlock Text="首次启动提示" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimary}"/>
                                 <CheckBox x:Name="RememberPromptBox" Margin="0,6,0,4"

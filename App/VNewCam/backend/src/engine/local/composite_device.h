@@ -57,6 +57,8 @@ private:
     ULONG m_port    = 0;                   // 摄像头端口（复合库 attach 后回报）
     ULONG m_micPort = 0;                   // 虚拟麦克风端口（0 = 未挂载）
     std::atomic<bool> m_running{ false };
+    // 设备移除后是否清理幽灵节点（来自 CamConfig::purgeGhosts，挂载时记录）
+    bool m_purgeGhosts = true;
     std::wstring m_nameW;
     std::wstring m_micNameW;
     int m_width  = 640;

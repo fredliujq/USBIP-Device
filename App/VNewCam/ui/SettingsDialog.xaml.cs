@@ -212,6 +212,8 @@ namespace VNewCam
             RememberPromptBox.IsChecked = cfg["driverPromptRemembered"]?.GetValue<bool>() ?? false;
             // 缺字段 / 非法值都按 PUSH 显示（后端也会把非法值回落成 push）
             IsoModeBox.SelectedIndex = (cfg["isoMode"]?.GetValue<string>() == "pull") ? 1 : 0;
+            // 缺字段按默认（勾选）——与后端 Config 的默认值一致
+            PurgeGhostBox.IsChecked = cfg["purgeGhosts"]?.GetValue<bool>() ?? true;
 
             if (cfg["codec"] is JsonObject codec)
             {
@@ -271,6 +273,7 @@ namespace VNewCam
                 ["usbipPort"] = port,
                 ["driverPromptRemembered"] = RememberPromptBox.IsChecked == true,
                 ["isoMode"] = IsoModeBox.SelectedIndex == 1 ? "pull" : "push",
+                ["purgeGhosts"] = PurgeGhostBox.IsChecked == true,
                 ["codec"] = codec,
             };
 

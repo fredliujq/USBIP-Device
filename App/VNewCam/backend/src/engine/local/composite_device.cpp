@@ -85,6 +85,9 @@ bool CompositeDevice::start(const CamConfig& cfg)
     if (m_running.load())
         return true;                 // 已挂载
 
+    // 卸载后是否清幽灵节点：挂载时记下来，detachAsync 的清理线程用它
+    m_purgeGhosts = cfg.purgeGhosts;
+
     const int width  = (cfg.width  > 0 ? cfg.width  : 640) & ~1;
     const int height = (cfg.height > 0 ? cfg.height : 480) & ~1;
     const int fps    = (cfg.fps    > 0 ? cfg.fps    : 30);
@@ -316,7 +319,17 @@ void CompositeDevice::detachAsync()
     m_running.store(false);
 
     if (port != 0 || micPort != 0) {
-        std::thread([port, micPort]() {
+        const bool purge = m_purgeGhosts;
+        // 清幽灵时认领音频端点用的名字（端点节点不带设备线索，只能按名字匹配）：
+        // 视频设备名、麦克风名（库内约定 "<设备名> 麦克风"）。
+        std::vector<std::wstring> hints;
+        if (!m_nameW.empty()) {
+            hints.push_back(m_nameW);
+            hints.push_back(m_nameW + L" 麦克风");
+        }
+        if (!m_micNameW.empty())
+            hints.push_back(m_micNameW);
+        std::thread([port, micPort, purge, hints]() {
             if (micPort != 0) {
                 VCamMicRemove(micPort);
                 vcam::PortRelease((int)micPort);
@@ -324,9 +337,12 @@ void CompositeDevice::detachAsync()
             if (port == 0)
                 return;
             vcam::PortRelease((int)port);
+            // 配置里关掉"清幽灵"：设备已经卸了，到此为止（不碰系统里的设备节点）
+            if (!purge)
+                return;
             for (int i = 0; i < 4; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                if (vcam::DriverManager().PurgeVcamGhosts() == 0)
+                if (vcam::DriverManager().PurgeVcamGhosts(hints) == 0)
                     break;
             }
         }).detach();

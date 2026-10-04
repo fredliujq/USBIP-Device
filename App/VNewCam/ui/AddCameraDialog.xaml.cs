@@ -127,7 +127,8 @@ namespace VNewCam
         public string UsbVersion => UsbBox.SelectedIndex == 1 ? "3.0" : "2.0";
         /// <summary>UVC 版本号（描述符 bcdUVC）："1.0" / "1.1" / "1.5"，默认 1.5。
         /// TODO：以后按系统版本判断 —— Windows 7 的 USB 视频栈只认到 UVC 1.1，
-        /// 那时应把可选项限制为 1.0 / 1.1 并默认 1.1（且不允许帧基格式 H.264/H.265）。</summary>
+        /// 那时应把可选项限制为 1.0 / 1.1 并默认 1.1。
+        /// 注：帧基格式 H.264/H.265 在 1.0/1.1 下同样可用，不受版本限制。</summary>
         public string UvcVersion => UvcBox.SelectedIndex switch
         {
             0 => "1.0",

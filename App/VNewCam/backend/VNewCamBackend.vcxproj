@@ -111,7 +111,7 @@
     <Link>
       <!-- camera-D.lib = CameraDll 的导入库（源码仍在 Camera\，DLL 只是打包层） -->
       <!-- composite-D.lib：复合库（engine=composite 时用；源+推流自 FilterGraph 移植） -->
-      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-D.lib;audio-D.lib;usbip-D.lib;vcam_log-D.lib;composite-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-D.lib;audio-D.lib;usbip-D.lib;vcam_log-D.lib;composite-D.lib;micdev-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(FFmpegRoot)\lib;..\..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -123,12 +123,13 @@
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + camera-D.dll + audio-D.dll + composite-D.dll to backend output</Message>
+      <Message>Copying FFmpeg runtime DLLs + camera-D.dll + audio-D.dll + composite-D.dll + micdev-D.dll to backend output</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\audio-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll ..\..\..\RunFiles\Debug\
 if exist "..\..\..\USBDeviceLib\SDK\Lib\composite-D.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\composite-D.dll" ..\..\..\RunFiles\Debug\
+if exist "..\..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" ..\..\..\RunFiles\Debug\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Debug\
 xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
 </Command>
@@ -151,7 +152,7 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-R.lib;audio-R.lib;usbip-R.lib;vcam_log-R.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-R.lib;audio-R.lib;usbip-R.lib;vcam_log-R.lib;composite-R.lib;micdev-R.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(FFmpegRoot)\lib;..\..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -164,12 +165,13 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + camera-R.dll + audio-R.dll + composite-R.dll to backend output</Message>
+      <Message>Copying FFmpeg runtime DLLs + camera-R.dll + audio-R.dll + composite-R.dll + micdev-R.dll to backend output</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\audio-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll ..\..\..\RunFiles\Release\
 if exist "..\..\..\USBDeviceLib\SDK\Lib\composite-R.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\composite-R.dll" ..\..\..\RunFiles\Release\
+if exist "..\..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" ..\..\..\RunFiles\Release\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Release\
 xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
 </Command>
@@ -187,6 +189,8 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
          usbip-win 本地 vhci 模式、urb_handler/core_bridge/uvc_desc_dyn 也已移除
          （本地只留复合设备，网络只留 USB/IP）。 -->
     <ClCompile Include="src\engine\local\composite_device.cpp" />
+    <!-- 纯麦克风设备（type=mic）：只挂一台 UAC 麦克风，用 MicDevice 库 -->
+    <ClCompile Include="src\engine\local\mic_device.cpp" />
     <ClCompile Include="src\engine\local\vcam_port_pool.cpp" />
     <ClCompile Include="src\engine\local\vcam_device_common.cpp" />
     <!-- 应用图标（与 UI 共用 App\VNewCam\ui\app.ico，见 VNewCamBackend.rc） -->
@@ -201,6 +205,7 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\Protocol.h" />
     <ClInclude Include="src\engine\local\composite_device.h" />
+    <ClInclude Include="src\engine\local\mic_device.h" />
     <ClInclude Include="src\engine\local\vcam_port_pool.h" />
     <ClInclude Include="src\engine\local\vcam_device_common.h" />
     <ClInclude Include="vendor\nlohmann\json.hpp" />
