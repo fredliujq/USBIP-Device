@@ -57,9 +57,6 @@ struct IVideoRenderPlugin : public IFgPluginBase {
     virtual void SetFrameCallback(FG_VIDEO_CALLBACK_FN fn, void *pParam) = 0;
     virtual int Start() = 0;
     virtual int Stop() = 0;
-    /* 主机是否正在取流（UVC SET_INTERFACE alt>=1）：1=是 0=否 -1=本渲染器不支持。
-     * 供宿主程序做成"主机打开摄像头才开始推流、关闭就停"的启停策略。 */
-    virtual int IsHostOpen() { return -1; }
 };
 struct IAudioSourcePlugin : public IFgPluginBase {
     virtual int GetMediaPara(int &iSamples, int &iChannels, int &iBits) = 0;
@@ -104,11 +101,6 @@ struct IFgMain {
     virtual int SetAudioDevice(int iSamples, int iChannels, int iBits, int iVolume, const wchar_t *strName) = 0;
     virtual int Start() = 0;
     virtual int Stop() = 0;
-    /* ---- 按"主机是否打开摄像头"启停（仿真实产品：连上才推流、断开就关流关文件）----
-     * 摄像头/麦克风设备由 Start() 挂载；源（文件）的开关单独控制，这样设备一直在，
-     * 主机下次打开还能被检测到。 */
-    virtual int IsVideoHostOpen() { return -1; }   /* 1=主机在取视频 0=没取 -1=未知 */
-    virtual int StopSource()      { return 0;  }   /* 只关文件、停解码，渲染器/设备保持挂载 */
 };
 
 /* ---- 框架导出 ---- */

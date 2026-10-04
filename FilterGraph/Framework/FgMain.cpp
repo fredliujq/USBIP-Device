@@ -175,20 +175,6 @@ int CFgMain::Start()
     return 1;
 }
 
-/* 主机是否正在取视频流（摄像头被播放器打开）—— 由视频渲染器回答 */
-int CFgMain::IsVideoHostOpen()
-{ return (m_pVR != nullptr) ? m_pVR->IsHostOpen() : -1; }
-
-/* 只停【源】：关文件 + 停解码线程，渲染器与摄像头/麦克风设备保持挂载。
- * 这样设备一直在，主机下一次打开还能被 IsVideoHostOpen() 检测到，
- * 宿主程序才能做成"连上才推流、断开就关流关文件"（关麦克风不影响）。 */
-int CFgMain::StopSource()
-{
-    if (m_pPlayFile != nullptr) m_pPlayFile->StopPlay();
-    m_Run.ClearAll();                       /* 摘链：渲染器取不到帧，等于关流 */
-    return 1;                               /* 实例保留，下次 SetSource 复用 */
-}
-
 int CFgMain::Stop()
 {
     if (m_pVR != nullptr) { m_pVR->Stop(); m_pVR->SetFrameCallback(nullptr, nullptr); m_pVR = nullptr; }

@@ -31,8 +31,6 @@ public:
     int SetAudioDevice(int iSamples, int iChannels, int iBits, int iVolume, const wchar_t *strName) override;
     int Start() override;
     int Stop() override;
-    int IsVideoHostOpen() override;
-    int StopSource() override;
 
 private:
     size_t FindIndexOf(const GUID &pluginID);
