@@ -85,6 +85,10 @@ int CUvcSink::Start()
     return 1;
 }
 
+/* 主机是否正在取流。宿主程序据此做"打开摄像头才推流、关闭就关流关文件"。 */
+int CUvcSink::IsHostOpen()
+{ return hostOpen.load(std::memory_order_relaxed) ? 1 : 0; }
+
 int CUvcSink::Stop()
 {
     running = false;

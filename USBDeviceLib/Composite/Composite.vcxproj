@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion>
+    <ProjectGuid>{B8241A4D-4BDC-4466-92F4-066B6522F87F}</ProjectGuid>
+    <RootNamespace>MediaCommon</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <!-- 输出目录（OutDir/IntDir，见下）为【工程相对】：统一落到 USBDeviceLib 下的
+       Build\{bin,obj}\$(Platform)\$(Configuration)，与用哪个 sln 编译无关。 -->
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v142</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v142</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <OutDir>$(ProjectDir)..\Build\bin\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>composite_static-D</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(ProjectDir)..\Build\bin\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>composite_static-R</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>VCAM_COMPOSITE_SHARED;VCAM_COMPOSITE_BUILD;_DEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;VCAM_CAMERA_SHARED;VCAM_CAMERA_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+    <!-- 生成前事件：先把"生成后事件要拷进去"的目标目录建出来。
+         各工程（Camera / Usbip / 后端）的生成后事件是直接 copy / xcopy 到
+         SDK\Lib 与 RunFiles\<配置>，目录不存在时 copy 直接失败、整个生成报错
+         （全新克隆、或清空过产物目录后必现）。MediaCommon 是这些工程最底层的
+         依赖，由它最先执行，能保证后面所有工程拷贝时目录都已就绪。
+         用 $(Configuration) 而不是写死 Debug：Release 同样需要 RunFiles\Release。 -->
+    <PreBuildEvent>
+      <Message>建立 SDK\Lib 与 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib"
+if not exist "$(ProjectDir)..\..\RunFiles\$(Configuration)" mkdir "$(ProjectDir)..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
+    <PostBuildEvent>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib" &gt;nul
+copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>VCAM_COMPOSITE_SHARED;VCAM_COMPOSITE_BUILD;NDEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;VCAM_CAMERA_SHARED;VCAM_CAMERA_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <!-- 生成前事件：同 Debug 配置，见上面的说明 -->
+    <PreBuildEvent>
+      <Message>建立 SDK\Lib 与 RunFiles\$(Configuration) 目录</Message>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib"
+if not exist "$(ProjectDir)..\..\RunFiles\$(Configuration)" mkdir "$(ProjectDir)..\..\RunFiles\$(Configuration)"</Command>
+    </PreBuildEvent>
+    <PostBuildEvent>
+      <Command>if not exist "$(ProjectDir)..\SDK\Lib" mkdir "$(ProjectDir)..\SDK\Lib" &gt;nul
+copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <!--
+    共用库（MediaCommon）：与传输方式无关的媒体件 —— 解码、MJPEG / H.264 编码、
+    彩条。本地摄像头库（Camera）与网络摄像头库（Usbip）都依赖它，避免两边各
+    维护一份编解码实现。
+    依赖：avformat / avcodec / avutil / swscale（静态库不链接，由宿主链接）。
+    注：vcam_log 暂留在 Camera（若静态链进两个 DLL 会出现两份日志状态），
+        待日志方案确定后再迁。
+  -->
+  <ItemGroup>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+  <ItemGroup>
+    <ClCompile Include="CompositeSource.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CompositeSource.h" />
+    <ClInclude Include="..\SDK\Include\composite_source.h" />
+  </ItemGroup>
+</Project>

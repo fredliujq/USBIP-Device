@@ -38,6 +38,13 @@ static const long long FG_VIDEO_STALE_US  = 80000;     /* 视频帧落后音频�
  * 落后帧丢掉（264/265 直通丢一帧就断参考链，要一路丢到下一个 IDR → 黑屏数秒）。
  * 代价只是一次性静音，换来画面不丢帧。 */
 static const long long FG_AUDIO_MAX_SILENCE_US = 600000;
+/* 【接入窗口：音频静音】对齐旧架构 vcam_source.cpp 的 audioHold ——
+ * 主机开流后画面要等第一个 IDR、并重复推它 300ms 覆盖播放器接入窗口；这段时间
+ * 画面还没开始走，音频若照常推进就会【永久领先这一段】→ 开播即不同步。
+ * 旧架构在这里给音频送静音，等接入窗口过去才放行（"宁可多黑一会儿"是画面侧，
+ * 声音侧必须同步压住，否则一开播就错开一个接入窗口）。 */
+static const ULONGLONG FG_JOIN_HOLD_MS        = 300;    /* 与渲染器 IDR hold 同长 */
+static const ULONGLONG FG_JOIN_HOLD_MAX_MS    = 3000;   /* 兜底：超时不再压音频 */
 static const long long FG_US_PER_SEC      = 1000000;   /* 微秒 */
 static const int      FG_BYTES_PER_SAMPLE = 2;         /* S16 */
 static const int      FG_DEFAULT_SAMPLES  = 44100;
@@ -222,6 +229,7 @@ private:
     /* 开麦对齐时还需补的静音时长（µs）：>0 期间本窗口不送数据（由 UAC 补静音），
      * 让主时钟自己追上音频内容位置，避免把时钟跳过去导致视频丢帧。 */
     std::atomic<long long> m_audioSilenceUs;
+    std::atomic<ULONGLONG> m_playStartMs;               /* 本次开播时刻（接入窗口兜底计时） */
     std::atomic<long long> m_lastPopPtsUs;              /* 最近被消费的视频内容位置（CurPosMs 用） */
     /* 最近被消费的视频【解码序】位置 —— 音视频同步基准。
      * 必须用解码序：显示序（PTS）有 B 帧时是乱序的，拿它当基准会把"解码在后、

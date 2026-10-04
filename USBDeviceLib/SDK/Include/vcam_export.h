@@ -58,4 +58,19 @@
 #  define VCAM_AUDIO_API
 #endif
 
+/* Composite 库（composite_static-D/R.lib、composite-D/R.dll）—— 与 Camera/Mouse/
+ * Audio 同一套机制。静态库工程同时定义 VCAM_COMPOSITE_SHARED 与
+ * VCAM_COMPOSITE_BUILD（dllexport）；CompositeDll 链接该静态库时这些符号进入
+ * DLL 导出表；调用方只定义 VCAM_COMPOSITE_SHARED 则为 dllimport，都不定义则为
+ * 空（静态链接）。 */
+#if defined(_WIN32) && defined(VCAM_COMPOSITE_SHARED)
+#  if defined(VCAM_COMPOSITE_BUILD)
+#    define VCAM_COMPOSITE_API __declspec(dllexport)
+#  else
+#    define VCAM_COMPOSITE_API __declspec(dllimport)
+#  endif
+#else
+#  define VCAM_COMPOSITE_API
+#endif
+
 #endif /* VCAM_EXPORT_H */

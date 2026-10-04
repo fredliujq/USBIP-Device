@@ -120,11 +120,12 @@
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + camera-D.dll + audio-D.dll to backend output</Message>
+      <Message>Copying FFmpeg runtime DLLs + camera-D.dll + audio-D.dll + composite-D.dll to backend output</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\audio-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll ..\..\..\RunFiles\Debug\
+if exist "..\..\..\USBDeviceLib\SDK\Lib\composite-D.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\composite-D.dll" ..\..\..\RunFiles\Debug\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Debug\
 xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
 </Command>
@@ -160,11 +161,12 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + camera-R.dll + audio-R.dll to backend output</Message>
+      <Message>Copying FFmpeg runtime DLLs + camera-R.dll + audio-R.dll + composite-R.dll to backend output</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\audio-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll ..\..\..\RunFiles\Release\
+if exist "..\..\..\USBDeviceLib\SDK\Lib\composite-R.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\composite-R.dll" ..\..\..\RunFiles\Release\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Release\
 xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
 </Command>

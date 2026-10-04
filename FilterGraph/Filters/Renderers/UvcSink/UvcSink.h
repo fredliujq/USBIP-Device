@@ -34,6 +34,7 @@ public:
     void SetFrameCallback(FG_VIDEO_CALLBACK_FN fn, void *pParam) override;
     int  Start() override;
     int  Stop() override;
+    int  IsHostOpen() override;                     /* 主机是否正在取流（hostOpen） */
     void OnHostState(int iState);                   /* 摄像头状态回调（int 避免头依赖） */
 
 private:

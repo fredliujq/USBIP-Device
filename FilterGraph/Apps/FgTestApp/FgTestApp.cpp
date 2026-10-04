@@ -138,6 +138,10 @@ bool CFgTestApp::StartGraph(const std::wstring &file, int w, int h, int fps, int
         if (!m_pMain->GetPluginInfo(i, info)) continue;
         if (info.m_eMainType & Fg_Complex) { srcGuid = info.m_PluginID; found = true; break; }
     }
+    /* 【启动即开文件、并开始解码】老程序（RunFiles\Debug 那套）的行为就是
+     * "打开即出画面和声音" —— 文件若等主机打开摄像头才打开，主机侧就会先黑一段
+     * （开文件 + 解首帧 + 等 IDR 的时间）。推流与否由渲染器按主机 stream 状态
+     * 决定（hostOpen），源本身一直在跑，这样主机一打开就有画面和声音。 */
     if (!found || m_pMain->SetSource(srcGuid, file.c_str()) != 1) {
         Log(L"SetSource FAILED（文件不存在？）: %ls", file.c_str());
         StopGraph();

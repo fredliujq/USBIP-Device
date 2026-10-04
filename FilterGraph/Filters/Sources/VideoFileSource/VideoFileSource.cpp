@@ -358,7 +358,7 @@ CVideoFileSource::CVideoFileSource()
     m_audioPlayedUs = 0; m_micActive = false;
     m_lastAudioDeliveredMs = 0; m_lastDecodedAudioUs = 0;
     m_lastVideoDeliveredMs = 0; m_audioAnchorPending = false;
-    m_audioSilenceUs = 0;
+    m_audioSilenceUs = 0; m_playStartMs = 0;
     m_lastPopPtsUs = 0; m_lastPopDtsUs = 0; m_wasActive = false;
     m_diagUnderrunCnt = 0; m_diagUnderrunUs = 0; m_diagVideoDrops = 0;
     m_diagLastSec = 0; m_diagAnchorWallUs = 0; m_diagAnchorAudioUs = 0;
@@ -728,6 +728,24 @@ int CVideoFileSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
      * 墙钟继续前进，恢复交付时主时钟（已播位置）还停在关闭时刻，差距永不
      * 闭合 → 解码永久等待 → 画面卡死、无声。 */
     const ULONGLONG nowMs = GetTickCount64();
+
+    /* 【接入窗口：音频送静音】对齐旧架构 vcam_source.cpp 的 audioHold。
+     * 主机开流后画面还在等第一个 IDR（并要重复推它 300ms 覆盖播放器接入窗口），
+     * 这段时间画面根本没开始走 —— 音频若照常推进就会【永久领先这一段】，开播即
+     * 不同步。旧架构在这里压住音频，等接入窗口过去才放行。
+     * 注意：主时钟（=音频已播位置）也跟着不推进，视频侧才有"一起从 0 起步"的效果。 */
+    {
+        const ULONGLONG vd = m_lastVideoDeliveredMs.load(std::memory_order_relaxed);
+        const ULONGLONG st = m_playStartMs.load(std::memory_order_relaxed);
+        const bool overTime  = (st != 0) && ((nowMs - st) > FG_JOIN_HOLD_MAX_MS);
+        const bool waiting   = (vd == 0);                              /* 首帧还没送出 */
+        const bool inHold    = !waiting && ((nowMs - vd) < FG_JOIN_HOLD_MS);
+        if (!overTime && (waiting || inHold)) {
+            iBufferLen = 0;
+            return 0;                       /* UAC 补静音；主时钟不推进 */
+        }
+    }
+
     const bool resumed = !m_micActive.exchange(true) ||
         (nowMs - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) > FG_MIC_RESUME_MS;
     if (resumed) {
@@ -935,6 +953,32 @@ int CVideoFileSource::StartPlay(const wchar_t *strURL)
         if (last[0] != L'\0') m_strURL = last;
     }
     if (m_strURL.empty()) return 0;
+
+    /* 【每次开播彻底复位播放态】主时钟 / 同步基准 / 节拍锚点若留着上一轮的值，
+     * 重新开播时文件时间戳回到 0，而时钟还停在上一轮的几十秒 —— 视频帧会被整段
+     * 判成"落后帧"丢掉等 IDR（直通 → 黑屏数秒），音频主时钟也对不上，表现为
+     * 不同步。真实产品是"连上摄像头才开播、断开就关流关文件"，每次开播都必须
+     * 是干净起点。 */
+    m_audioPlayedUs.store(0, std::memory_order_relaxed);
+    m_lastPopPtsUs.store(0, std::memory_order_relaxed);
+    m_lastPopDtsUs.store(0, std::memory_order_relaxed);
+    m_lastVideoDeliveredMs.store(0, std::memory_order_relaxed);
+    m_playStartMs.store(GetTickCount64(), std::memory_order_relaxed);
+    m_micActive.store(false, std::memory_order_relaxed);
+    m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);
+    m_lastDecodedAudioUs.store(0, std::memory_order_relaxed);
+    m_audioSilenceUs.store(0, std::memory_order_relaxed);
+    m_audioAnchorPending.store(false, std::memory_order_relaxed);
+    m_audioPend.clear(); m_audioPendPos = 0;
+    m_paceLastUs  = -1;                  /* 墙钟节流锚点重建 */
+    m_wasActive   = false;
+    m_needKey     = false;
+    m_diagUnderrunCnt.store(0, std::memory_order_relaxed);
+    m_diagUnderrunUs.store(0, std::memory_order_relaxed);
+    m_diagVideoDrops.store(0, std::memory_order_relaxed);
+    m_diagAnchorWallUs.store(0, std::memory_order_relaxed);
+    m_diagAnchorAudioUs.store(0, std::memory_order_relaxed);
+    m_diagLastSec.store(0, std::memory_order_relaxed);
 
     if (!OpenFile(WideToUtf8(m_strURL).c_str())) { CloseFile(); return 0; }
 

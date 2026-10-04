@@ -1,4 +1,4 @@
-﻿Microsoft Visual Studio Solution File, Format Version 12.00
+Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.13.35931.197
 MinimumVisualStudioVersion = 10.0.40219.1
@@ -62,6 +62,15 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "AudioDll", "AudioDll\AudioD
 		{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64} = {C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}
 	EndProjectSection
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Composite", "Composite\Composite.vcxproj", "{7C1D5E93-4B26-4A17-9F53-2D8E6A0C41B7}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CompositeDll", "CompositeDll\CompositeDll.vcxproj", "{2E6B84F1-19C7-4D3A-8B52-6F0A93D51C48}"
+	ProjectSection(ProjectDependencies) = postProject
+		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44} = {3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}
+	EndProjectSection
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CompositeApp", "..\App\CompositeApp\CompositeApp.vcxproj", "{9B4C7E2A-5D81-43F6-A0C9-3E7B12F8D645}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -120,6 +129,18 @@ Global
 		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}.Debug|x64.Build.0 = Debug|x64
 		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}.Release|x64.ActiveCfg = Release|x64
 		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}.Release|x64.Build.0 = Release|x64
+		{7C1D5E93-4B26-4A17-9F53-2D8E6A0C41B7}.Debug|x64.ActiveCfg = Debug|x64
+		{7C1D5E93-4B26-4A17-9F53-2D8E6A0C41B7}.Debug|x64.Build.0 = Debug|x64
+		{7C1D5E93-4B26-4A17-9F53-2D8E6A0C41B7}.Release|x64.ActiveCfg = Release|x64
+		{7C1D5E93-4B26-4A17-9F53-2D8E6A0C41B7}.Release|x64.Build.0 = Release|x64
+		{2E6B84F1-19C7-4D3A-8B52-6F0A93D51C48}.Debug|x64.ActiveCfg = Debug|x64
+		{2E6B84F1-19C7-4D3A-8B52-6F0A93D51C48}.Debug|x64.Build.0 = Debug|x64
+		{2E6B84F1-19C7-4D3A-8B52-6F0A93D51C48}.Release|x64.ActiveCfg = Release|x64
+		{2E6B84F1-19C7-4D3A-8B52-6F0A93D51C48}.Release|x64.Build.0 = Release|x64
+		{9B4C7E2A-5D81-43F6-A0C9-3E7B12F8D645}.Debug|x64.ActiveCfg = Debug|x64
+		{9B4C7E2A-5D81-43F6-A0C9-3E7B12F8D645}.Debug|x64.Build.0 = Debug|x64
+		{9B4C7E2A-5D81-43F6-A0C9-3E7B12F8D645}.Release|x64.ActiveCfg = Release|x64
+		{9B4C7E2A-5D81-43F6-A0C9-3E7B12F8D645}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
