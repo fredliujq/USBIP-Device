@@ -65,8 +65,13 @@ VCAM_COMPOSITE_API void composite_set_video_out(composite_source_t* s, int w, in
 VCAM_COMPOSITE_API void composite_set_audio_out(composite_source_t* s, int rate, int channels);
 VCAM_COMPOSITE_API void composite_get_video_out(composite_source_t* s, COMP_VIDEO_HEADER* h);
 
-/* ---- 播放控制 ---- */
-VCAM_COMPOSITE_API int  composite_start(composite_source_t* s);          /* 返回 1 成功 */
+/* ---- 播放控制 ----
+ * 【打开摄像头才开始播放】composite_start 只做"准备"（记住文件与输出参数），
+ * 不打开文件、不起解码线程；真正开播由【主机打开摄像头】驱动，关闭摄像头即
+ * 关文件、停解码。为此本库自带一个虚拟摄像头（见下面的 composite_attach_camera
+ * / composite_start_push），由它监听主机的开/关流事件。
+ * 返回 1 = 已具备开播条件。 */
+VCAM_COMPOSITE_API int  composite_start(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_stop(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_pause(composite_source_t* s, int bPause);
 VCAM_COMPOSITE_API int  composite_seek_ms(composite_source_t* s, int ms);

@@ -125,6 +125,7 @@ int CCompositeSink::Attach(const COMP_CAM_DESC *d, int *outPort)
     const size_t sz2 = (size_t)m_w * (size_t)m_h;
     m_buf.resize(sz1 > sz2 ? sz1 : sz2);
     hostOpen.store(false, std::memory_order_relaxed);
+    m_lastHostOpen = false;
     ResetWindow();
     if (outPort != nullptr) *outPort = (int)m_port;
     return 0;
@@ -163,7 +164,23 @@ void CCompositeSink::Loop()
     const auto period = std::chrono::microseconds(1000000LL / (m_fps > 0 ? m_fps : 1));
     auto next = std::chrono::steady_clock::now();
     while (running.load(std::memory_order_relaxed)) {
-        if (!hostOpen.load(std::memory_order_relaxed)) {
+        /* 【播放跟随摄像头】按主机开/关流的【边沿】启停源 —— 打开摄像头才开文件、
+         * 起解码；关掉就关文件、停解码。放在推流线程（而不是状态回调线程）里做：
+         * Start/StopPlay 要 join 解码线程，在驱动的事件回调里等会把事件处理卡住。
+         *
+         * 源侧 StopPlay 不会死等：解码线程在环满时用 PushWait(cvSpace, quit) 等空位，
+         * quit 置位即退出；此刻推流线程也已不再取帧（hostOpen=false 分支）。 */
+        const bool open = hostOpen.load(std::memory_order_relaxed);
+        if (open != m_lastHostOpen) {
+            m_lastHostOpen = open;
+            if (m_src != nullptr) {
+                if (open) m_src->StartPlay(nullptr);   /* 打开文件 + 起解码线程 */
+                else      m_src->StopPlay();           /* 关文件 + 停解码线程 */
+            }
+            ResetWindow();
+        }
+
+        if (!open) {
             /* 主机关流：接入窗口复位 —— 下次开流重新走"首帧必须关键帧 + hold" */
             ResetWindow();
         } else if (m_src != nullptr) {

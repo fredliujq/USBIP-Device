@@ -217,7 +217,8 @@ static int CliMain(int argc, wchar_t** argv)
     composite_set_video_out(g_src, w, h, fps, fmt);
     composite_set_audio_out(g_src, rate, ch);
     if (composite_start(g_src) != 1) { wprintf(L"[ERR] composite_start failed\n"); StopAll(); return 1; }
-    wprintf(L"复合源已开播: %ls  (%dx%d@%d, %ls, %dHz %dch)\n", file.c_str(), w, h, fps, uvc.c_str(), rate, ch);
+    wprintf(L"复合源已就绪: %ls  (%dx%d@%d, %ls, %dHz %dch) —— 打开摄像头才开始播\n",
+            file.c_str(), w, h, fps, uvc.c_str(), rate, ch);
 
     /* ---- 挂摄像头（推流也由库负责：见 composite_attach_camera 的说明）---- */
     COMP_CAM_DESC cd{};
@@ -389,8 +390,9 @@ static void PushThread(Params p)
     if (g_src == nullptr) { fail(L"打开视频文件", 0); return; }
     composite_set_video_out(g_src, p.w, p.h, p.fps, p.fmt);
     composite_set_audio_out(g_src, p.rate, p.ch);
-    if (composite_start(g_src) != 1) { fail(L"启动复合源", 0); return; }
-    Log(L"已开播: %ls（%dx%d@%d, %dHz %dch）", p.file.c_str(), p.w, p.h, p.fps, p.rate, p.ch);
+    if (composite_start(g_src) != 1) { fail(L"准备复合源", 0); return; }
+    Log(L"复合源已就绪: %ls（%dx%d@%d, %dHz %dch）—— 打开摄像头才开始播放",
+        p.file.c_str(), p.w, p.h, p.fps, p.rate, p.ch);
 
     /* 摄像头挂载 + 推流都由库负责（开流判断 / 接入窗口 / 背压在库内，
      * 见 SDK 头 composite_attach_camera 的说明；交给驱动的格式由库按输出格式映射） */

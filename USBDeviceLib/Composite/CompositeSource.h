@@ -33,6 +33,9 @@ public:
 
     int  StartPlay(const wchar_t *strURL);
     int  StopPlay();
+    /* 只准备（记住要播的文件）、不开播：开播由"主机打开摄像头"驱动。
+     * 见 composite_start 与 CCompositeSink::Loop 的说明。 */
+    int  PreparePlay();
 
     /* ---- 推流：转发给子模块 CCompositeSink（= UvcSink）----
      * 推流逻辑在 CompositeUvcSink.cpp，不在本文件 —— 与 FilterGraph 的

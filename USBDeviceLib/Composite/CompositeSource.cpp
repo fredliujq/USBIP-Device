@@ -963,19 +963,17 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
 
     if (!OpenFile(WideToUtf8(m_strURL).c_str())) { CloseFile(); return 0; }
 
-    /* 记住本次选择 */
-    wchar_t path[MAX_PATH], ini[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    wcsncpy_s(ini, path, _TRUNCATE);
-    wchar_t *slash = wcsrchr(ini, L'\\'); if (slash) *(slash + 1) = 0;
-    CreateDirectoryW((std::wstring(ini) + L"PluginConfig").c_str(), nullptr);
-    wcscat_s(ini, L"PluginConfig\\VideoFileSource.ini");
-    WritePrivateProfileStringW(L"Config", L"LastURL", m_strURL.c_str(), ini);
-
     quit = false;
     thread = std::thread(&CCompositeSource::DecodeLoop, this);
     return 1;
 }
+
+/* 【只准备、不开播】记住要播的文件（OpenFile 已写进 m_strURL），但不打开文件、
+ * 不起解码线程 —— 真正开播由"主机打开摄像头"驱动（见 CCompositeSink::Loop 里
+ * 对 hostOpen 边沿的处理）。语义 = "打开摄像头才开始播放"。
+ * 返回 1 表示已具备开播条件。 */
+int CCompositeSource::PreparePlay()
+{ return m_strURL.empty() ? 0 : 1; }
 
 int CCompositeSource::StopPlay()
 {
@@ -1095,7 +1093,12 @@ void composite_get_video_out(composite_source_t* p, COMP_VIDEO_HEADER* h)
 int composite_start(composite_source_t* p)
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    return (s != nullptr) ? s->StartPlay(nullptr) : 0;
+    if (s == nullptr) return 0;
+    /* 【打开摄像头才开始播放】这里只准备（记住要播的文件、参数），不打开文件、
+     * 不起解码线程 —— 真正开播由"主机打开摄像头"驱动：摄像头状态回调置
+     * m_sink 的 hostOpen，推流线程按它的边沿调 StartPlay / StopPlay。
+     * 这样播放器的生命周期与摄像头一致：打开就播、关掉就停。 */
+    return s->PreparePlay();
 }
 
 void composite_stop(composite_source_t* p)

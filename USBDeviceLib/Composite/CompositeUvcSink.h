@@ -47,6 +47,7 @@ private:
     int   m_w = 1920, m_h = 1080, m_fps = 30, m_eFormat = FgVF_MJPEG;
     unsigned long m_port = 0;
     std::atomic<bool> hostOpen{ false };                 /* 主机已打开摄像头（状态回调线程写） */
+    bool m_lastHostOpen = false;                         /* 仅推流线程：上次的开流状态（边沿判断） */
     std::vector<uint8_t> m_buf;
 
     /* ---- 接入窗口状态（仅推帧线程触碰）---- */
