@@ -175,6 +175,19 @@ private:
     std::vector<uint8_t> m_audioPend;                   /* FillAudio 的块内剩余（跨窗口续取） */
     size_t               m_audioPendPos;
 
+    /* ---- 【线程安全】提供方线程 与 源装卸 的互斥 ----
+     * FillVideo（UVC 推流线程）与 FillAudio（虚拟麦驱动线程，每 1ms 一次）会和
+     * 解码线程在【文件末尾】调用的 CloseFile/OpenFile、以及 StartPlay/SeekMs 并发，
+     * 而下面这些非原子状态是跨线程共享的：
+     *   m_vidMx → m_outEnc / m_outEncFmt / m_outEncKeyLeft / m_needKey / m_outVideo
+     *   m_audMx → m_audioPend / m_audioPendPos
+     * 原 FilterGraph 源引擎靠"播放中从不 CloseFile（EOF 只 seek 回本文件）"规避了这个
+     * 竞争；本库支持多文件列表后，文件末尾会在【解码线程】里 CloseFile/OpenFile，
+     * 于是必须显式加锁 —— 否则虚拟麦/推流线程正在读写的数据被清空，进程崩溃。
+     * 两把锁分开：视频出口编码可能耗时数毫秒，不能拖住 1ms 周期的音频供数。 */
+    std::mutex m_vidMx;
+    std::mutex m_audMx;
+
     std::thread   thread;
     std::atomic<bool> quit;
     std::atomic<bool> paused;

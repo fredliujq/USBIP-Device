@@ -388,6 +388,8 @@ int CCompositeSource::OpenFile(const char *utf8)
          * 见 UsePassthroughNow()。 */
         passthrough = !IsDualFormat() && (m_srcFmt >= 0 && m_outVideo.eFormat == m_srcFmt);
         if (m_outVideo.iWidth <= 0) {
+            /* 【加锁】m_outVideo 与推流线程的 FillVideo 共享（它按此宽度/高度出帧） */
+            std::lock_guard<std::mutex> lk(m_vidMx);
             m_outVideo.iWidth  = vs->codecpar->width;
             m_outVideo.iHeight = vs->codecpar->height;
         }
@@ -440,13 +442,21 @@ void CCompositeSource::CloseFile()
     if (fmt) { avformat_close_input(&fmt); fmt = nullptr; }
     vIdx = aIdx = -1;
     loopOffsetUs = 0;
-    m_needKey = false;            /* 源已关：下次开流重新按"首帧必须关键帧"走 */
-    /* 出口编码器随源一起释放（换文件后分辨率多半不同，直接关干净）：
-     * 单格式 MJPEG 与双格式出口都走 m_outEnc（见 FillVideo）。 */
-    m_outEnc.Reset();
-    m_outEncFmt = -1;
-    m_outEncKeyLeft = 0;
-    m_audioPend.clear(); m_audioPendPos = 0;
+    /* 出口编码器 / 关键帧状态随源一起释放（换文件后分辨率多半不同，直接关干净）：
+     * 单格式 MJPEG 与双格式出口都走 m_outEnc（见 FillVideo）。
+     * 【加锁】这些与推流线程的 FillVideo 共享，文件末尾本函数在解码线程里被调用。 */
+    {
+        std::lock_guard<std::mutex> lk(m_vidMx);
+        m_needKey = false;        /* 源已关：下次开流重新按"首帧必须关键帧"走 */
+        m_outEnc.Reset();
+        m_outEncFmt = -1;
+        m_outEncKeyLeft = 0;
+    }
+    /* 【加锁】音频挂起缓冲与虚拟麦线程的 FillAudio 共享，绝不能裸清。 */
+    {
+        std::lock_guard<std::mutex> lk(m_audMx);
+        m_audioPend.clear(); m_audioPendPos = 0;
+    }
     m_micActive.store(false, std::memory_order_relaxed);
     m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);
     m_lastDecodedAudioUs.store(0, std::memory_order_relaxed);
@@ -560,7 +570,11 @@ void CCompositeSource::DecodeLoop()
                 /* 打不开：保持彩条，下一轮再试 */
             }
             m_paceLastUs = -1;
-            m_needKey    = true;
+            {
+                /* 【加锁】m_needKey 与推流线程的 FillVideo 共享 */
+                std::lock_guard<std::mutex> vlk(m_vidMx);
+                m_needKey = true;
+            }
             m_barAnchor  = clock::now();       /* 换到文件模式：墙钟锚点重建 */
             m_barNext    = m_barAnchor;
         }
@@ -690,6 +704,11 @@ long long CCompositeSource::TrimAudioTo(long long targetUs)
 
 int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h)
 {
+    /* 【线程安全】提供方线程（UVC 推流）入口：与 CloseFile/OpenFile（解码线程在
+     * 文件末尾调用）互斥，保护 m_outEnc / m_outEncFmt / m_outEncKeyLeft / m_needKey
+     * / m_outVideo —— 否则文件切下一个时这些会被清掉/重建，正在编码的这一帧就崩。 */
+    std::lock_guard<std::mutex> vlock(m_vidMx);
+
     /* 时间戳以音频为准：内容位置已落后音频已播位置的帧直接丢弃（晚开的
      * 消费者、瞬时卡顿都不让画面拖着声音走）。 */
     const long long audioUs = m_audioPlayedUs.load(std::memory_order_relaxed);
@@ -804,6 +823,12 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
 
 int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
 {
+    /* 【线程安全】提供方线程（虚拟麦驱动，每 1ms 一次）入口：与 CloseFile/OpenFile
+     * （解码线程在文件末尾调用）互斥，保护 m_audioPend / m_audioPendPos —— 否则文件
+     * 切下一个时 m_audioPend 被 clear()，本线程还拿着旧的 m_audioPendPos 去取数，会
+     * 越界访问直接崩（实测"播到文件结束后台就死"）。 */
+    std::lock_guard<std::mutex> alock(m_audMx);
+
     /* 开麦切换点（首次交付 / 中断后恢复）：清掉停播期间积压的旧音频块，
      * 已播位置对齐到当前解码位置 —— 音频从"当前位置"开始送，此后以麦克风
      * 为主时钟。不区分这两者会导致第二次播放死锁：播放器关闭期间解码按
@@ -913,7 +938,8 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
     /* 取数窗口（1ms）远小于解码块（AAC 一帧≈23ms）：一次 Pop 出的块在本窗
      * 装不下的部分缓存到 m_audioPend，下次续取——之前直接 delete 整块，
      * 每窗丢 ~95% 数据，声音碎裂。 */
-    size_t have = m_audioPend.size() - m_audioPendPos;
+    size_t have = (m_audioPend.size() > m_audioPendPos)
+                ? (m_audioPend.size() - m_audioPendPos) : 0;
     while (have < (size_t)iBufferLen) {
         FgAudioBlock *b = m_qAudio.Pop(0);
         if (b == nullptr) break;
@@ -967,7 +993,10 @@ void CCompositeSource::SeekMs(int iMs)
     int64_t ts = av_rescale_q((int64_t)iMs * 1000 + baseUs, { 1, FG_US_PER_SEC }, vs->time_base);
     av_seek_frame(fmt, vIdx, ts, AVSEEK_FLAG_BACKWARD);
     m_qVideo.Clear(); m_qAudio.Clear();
-    m_audioPend.clear(); m_audioPendPos = 0;
+    {
+        std::lock_guard<std::mutex> lk(m_audMx);
+        m_audioPend.clear(); m_audioPendPos = 0;
+    }
     m_audioPlayedUs.store((long long)iMs * 1000, std::memory_order_relaxed); /* 主时钟随 seek */
     m_paceLastUs = -1;                                   /* 节流锚点随 seek 重建 */
     loopOffsetUs = 0;
@@ -1003,10 +1032,16 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
     m_lastDecodedAudioUs.store(0, std::memory_order_relaxed);
     m_audioSilenceUs.store(0, std::memory_order_relaxed);
     m_audioAnchorPending.store(false, std::memory_order_relaxed);
-    m_audioPend.clear(); m_audioPendPos = 0;
+    {   /* 【加锁】与虚拟麦线程 FillAudio / 推流线程 FillVideo 共享的裸状态 */
+        std::lock_guard<std::mutex> lk(m_audMx);
+        m_audioPend.clear(); m_audioPendPos = 0;
+    }
     m_paceLastUs  = -1;                  /* 墙钟节流锚点重建 */
     m_wasActive   = false;
-    m_needKey     = false;
+    {
+        std::lock_guard<std::mutex> lk(m_vidMx);
+        m_needKey     = false;
+    }
 
     /* 【有文件播文件、没文件出彩条】文件取自播放列表首项；列表空 = 彩条模式。
      * 配了文件但打不开时退回彩条（比黑屏好排查，也保证"挂上就有画面"）。 */
@@ -1110,18 +1145,30 @@ bool CCompositeSource::NextFile()
         return false;
     }
 
-    const long long prevDur = fileDurationUs;
+    const long long prevDur    = fileDurationUs;   /* 刚播完这个文件的内容时长 */
+    /* 【黑屏修复·时序】CloseFile() 会把 loopOffsetUs 清零。跨文件的 PTS 偏移必须
+     * 【累计】（= 之前所有文件时长之和），否则每切一次都从"上一个文件时长"重算：
+     * 主时钟一直涨，而新文件 PTS 只加了 1 个文件时长 → 每多切一轮就落后一个文件
+     * 时长 → 超过 FG_VIDEO_STALE_US(80ms) 后 FillVideo 把每帧都判成"落后帧"丢掉
+     * → 画面永远黑、声音照旧。先存下累计值、切完再恢复，避免被 CloseFile 清零吞掉。 */
+    const long long prevOffset = loopOffsetUs;
     CloseFile();
     m_pathIdx = (m_pathIdx + 1) % paths.size();
-    loopOffsetUs += (prevDur > 0 ? prevDur : 0);
     if (!OpenFile(paths[m_pathIdx].c_str())) {
-        return false;                     /* 打不开：调用方下一轮再试 */
+        loopOffsetUs = prevOffset;        /* 打不开：偏移保持不变，下一轮重试不重复累加 */
+        return false;                     /* 调用方下一轮再试 */
     }
-    /* 换文件后解码器/节流锚点重建；直通下必须重新等关键帧 */
-    m_needKey  = true;
+    loopOffsetUs = prevOffset + (prevDur > 0 ? prevDur : 0);
+    /* 换文件后解码器/节流锚点重建；直通下必须重新等关键帧。
+     * 【加锁】m_needKey 与推流线程的 FillVideo 共享（m_audioPend 已由上面的
+     * CloseFile 在锁内清空，这里不再重复清）。 */
+    {
+        std::lock_guard<std::mutex> lk(m_vidMx);
+        m_needKey = true;
+    }
     m_paceLastUs = -1;
-    m_audioPend.clear(); m_audioPendPos = 0;
-    /* 环里混着旧文件的帧会让直通参考链断裂（新旧文件编码可能不同），清干净 */
+    /* 环里混着旧文件的帧会让直通参考链断裂（新旧文件编码可能不同），清干净
+     * （FgRing::Clear 自带锁，与提供方线程安全） */
     m_qVideo.Clear();
     m_qAudio.Clear();
     return true;

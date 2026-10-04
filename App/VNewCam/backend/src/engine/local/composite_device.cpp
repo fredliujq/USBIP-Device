@@ -306,43 +306,50 @@ void CompositeDevice::detachAsync()
     const ULONG micPort = m_micPort;
     m_micPort = 0;
 
-    if (m_src != nullptr) {
-        composite_stop_push(m_src);
-    }
-    if (m_src != nullptr) {
-        composite_detach_camera(m_src);   // 内含 VCamCameraRemove（同步）
-        composite_stop(m_src);
-        composite_close(m_src);
-        m_src = nullptr;
+    // 【关键】源不能在这里就 close：麦克风的 PCM 回调（MicPcmFromComposite）里存着
+    // m_src 指针，而麦克风要到下面那个独立线程里才 VCamMicRemove。若这里先 delete
+    // 源，"麦还活着 → 回调仍进来"这段窗口就是 use-after-free（卸载摄像头时后台猝死）。
+    // 因此：停源（join 解码线程）后【保留】源，交给清理线程，等麦拔掉再释放。
+    composite_source_t* src = m_src;
+    m_src = nullptr;
+    if (src != nullptr) {
+        composite_stop_push(src);         // 停推流线程（内含 join 解码）
+        composite_detach_camera(src);     // 摘摄像头（VCamCameraRemove，同步）
+        composite_stop(src);              // 停源（join 解码），但【先不 close】
     }
     m_port = 0;
     m_running.store(false);
 
-    if (port != 0 || micPort != 0) {
-        const bool purge = m_purgeGhosts;
-        // 清幽灵时认领音频端点用的名字（端点节点不带设备线索，只能按名字匹配）：
-        // 视频设备名、麦克风名（库内约定 "<设备名> 麦克风"）。
-        std::vector<std::wstring> hints;
-        if (!m_nameW.empty()) {
-            hints.push_back(m_nameW);
-            hints.push_back(m_nameW + L" 麦克风");
-        }
-        if (!m_micNameW.empty())
-            hints.push_back(m_micNameW);
-        std::thread([port, micPort, purge, hints]() {
-            if (micPort != 0) {
-                VCamMicRemove(micPort);
-                vcam::PortRelease((int)micPort);
-            }
-            if (port == 0)
-                return;
-            vcam::PortRelease((int)port);
-            // 配置里关掉"清幽灵"：设备已经卸了，到此为止（不碰系统里的设备节点）
-            if (!purge)
-                return;
-            vcam::DriverManager().PurgeVcamGhostsWithRetry(hints);
-        }).detach();
+    if (port == 0 && micPort == 0) {
+        // 没有设备要收尾：源此时无人引用，直接释放
+        if (src != nullptr) composite_close(src);
+        return;
     }
+    const bool purge = m_purgeGhosts;
+    // 清幽灵时认领音频端点用的名字（端点节点不带设备线索，只能按名字匹配）：
+    // 视频设备名、麦克风名（库内约定 "<设备名> 麦克风"）。
+    std::vector<std::wstring> hints;
+    if (!m_nameW.empty()) {
+        hints.push_back(m_nameW);
+        hints.push_back(m_nameW + L" 麦克风");
+    }
+    if (!m_micNameW.empty())
+        hints.push_back(m_micNameW);
+    std::thread([port, micPort, purge, hints, src]() {
+        if (micPort != 0) {
+            VCamMicRemove(micPort);        // 先拔麦：此后回调不会再进来
+            vcam::PortRelease((int)micPort);
+        }
+        // 麦已拔，源才安全释放（否则回调可能踩到已释放的源）
+        if (src != nullptr) composite_close(src);
+        if (port == 0)
+            return;
+        vcam::PortRelease((int)port);
+        // 配置里关掉"清幽灵"：设备已经卸了，到此为止（不碰系统里的设备节点）
+        if (!purge)
+            return;
+        vcam::DriverManager().PurgeVcamGhostsWithRetry(hints);
+    }).detach();
 }
 
 bool CompositeDevice::streaming() const
