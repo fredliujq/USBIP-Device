@@ -21,6 +21,7 @@
  * 对应模块，本类只管"源"：解封装 / 解码 / 双环 / 主时钟 / 取数。 */
 #include "CompositeUvcSink.h"
 #include "CompositeMjpeg.h"
+#include "CompositeColorbar.h"
 
 /* ---- 核心：解封装 + 解码 + 双环 + 推流同步 ----
  * 【没有插件架构】不继承任何 IVideoSourcePlugin / IAudioSourcePlugin / IFgControl；
@@ -37,8 +38,15 @@ public:
      * 见 composite_start 与 CCompositeSink::Loop 的说明。 */
     int  PreparePlay();
 
-    /* MJPEG 质量 1..100（<=0 忽略）。见 CCompositeMjpeg::SetQuality。 */
-    void SetMjpegQuality(int q) { m_mjpeg.SetQuality(q); }
+    /* 设置视频文件播放列表（UTF-8，顺序即播放顺序，循环）。count<=0 / NULL =
+     * 清空（回到彩条模式）。运行期可调：当前文件播到末尾后按新列表继续，
+     * 与 Camera 库的 VCamCameraSetSourcePlaylist 同语义（不打断正在播的文件）。 */
+    void SetPlaylist(const char *const *pathsUtf8, int count);
+
+    /* MJPEG 质量 1..100（<=0 忽略）。见 CCompositeMjpeg::SetQuality。
+     * 彩条源（无视频文件时的回退画面）也要用它 —— 漏掉的话彩条是默认质量，
+     * 而文件路径是配置质量，两条路径画质对不上。 */
+    void SetMjpegQuality(int q) { m_mjpeg.SetQuality(q); m_bar.SetMjpegQuality(q); }
 
     /* ---- 推流：转发给子模块 CCompositeSink（= UvcSink）----
      * 推流逻辑在 CompositeUvcSink.cpp，不在本文件 —— 与 FilterGraph 的
@@ -90,6 +98,25 @@ private:
     /* ---- 子模块 ---- */
     CCompositeSink   m_sink;      /* 推流（= UvcSink） */
     CCompositeMjpeg  m_mjpeg;     /* MJPEG 编码（= MjpegEncode 滤镜） */
+    CCompositeColorbar m_bar;     /* 彩条源（= Camera 库的 TakeColorbar） */
+
+    /* ---- 视频文件播放列表（顺序即播放顺序，循环）----
+     * 空 = 彩条模式（与 Camera 库同语义：没配文件就出彩条，不是黑屏）。
+     * 列表可运行期热替换（见 SetPlaylist），当前文件播到 EOF 才切下一个。 */
+    std::vector<std::string> m_paths;
+    mutable std::mutex       m_pathMx;
+    std::atomic<int>         m_pathCount{ 0 };   /* 无锁判断"有没有视频文件" */
+    size_t                   m_pathIdx = 0;
+    /* 彩条的时间戳与节拍：都按【真实墙钟】走（不是累加帧周期）—— 主时钟由麦克风
+     * 按墙钟推进（无文件时补静音），拿累加值去比会因 sleep 误差被判成落后帧丢掉。 */
+    std::chrono::steady_clock::time_point m_barAnchor{ std::chrono::steady_clock::now() };
+    std::chrono::steady_clock::time_point m_barNext{ std::chrono::steady_clock::now() };
+
+    bool HasVideo() const { return m_pathCount.load(std::memory_order_relaxed) > 0; }
+    /* EOF：切列表里的下一个文件（PTS 跨文件继续累加，见实现注释） */
+    bool NextFile();
+    /* 彩条模式（无视频文件）：产一帧推进视频环。返回 false = 本帧没出来 */
+    bool TakeColorbarFrame();
 
     int  codecV, codecA;
     /* 直通丢过帧后必须一路丢到下一个关键帧才能恢复送帧：P/B 帧依赖前面的参考帧，

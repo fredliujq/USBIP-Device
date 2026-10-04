@@ -386,13 +386,19 @@ static void PushThread(Params p)
     };
 
     std::string path = Utf8From(p.file);
-    g_src = composite_open(path.c_str());
+    /* 文件留空 = 彩条模式（库原生支持：未配视频文件出动态彩条，与后台 vcambus
+     * 后端同语义），不是错误。 */
+    g_src = composite_open(path.empty() ? nullptr : path.c_str());
     if (g_src == nullptr) { fail(L"打开视频文件", 0); return; }
     composite_set_video_out(g_src, p.w, p.h, p.fps, p.fmt);
     composite_set_audio_out(g_src, p.rate, p.ch);
     if (composite_start(g_src) != 1) { fail(L"准备复合源", 0); return; }
-    Log(L"复合源已就绪: %ls（%dx%d@%d, %dHz %dch）—— 打开摄像头才开始播放",
-        p.file.c_str(), p.w, p.h, p.fps, p.rate, p.ch);
+    if (path.empty())
+        Log(L"复合源已就绪: （未选文件 → 彩条源）（%dx%d@%d, %dHz %dch）—— 打开摄像头才开始播放",
+            p.w, p.h, p.fps, p.rate, p.ch);
+    else
+        Log(L"复合源已就绪: %ls（%dx%d@%d, %dHz %dch）—— 打开摄像头才开始播放",
+            p.file.c_str(), p.w, p.h, p.fps, p.rate, p.ch);
 
     /* 摄像头挂载 + 推流都由库负责（开流判断 / 接入窗口 / 背压在库内，
      * 见 SDK 头 composite_attach_camera 的说明；交给驱动的格式由库按输出格式映射） */
@@ -440,7 +446,7 @@ static void OnStart(HWND hwnd)
 
     Params p;
     p.file    = GetText(hwnd, IDC_FILE_EDIT);
-    if (p.file.empty()) { Log(L"请先选择视频文件"); return; }
+    /* 不强制选文件：留空 = 彩条源（与后台未配视频文件的摄像头同语义） */
     p.camName = GetText(hwnd, IDC_CAM_EDIT);
     p.micName = GetText(hwnd, IDC_MIC_EDIT);
     if (p.camName.empty()) p.camName = L"复合测试摄像头";

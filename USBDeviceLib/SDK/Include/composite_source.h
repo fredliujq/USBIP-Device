@@ -55,7 +55,9 @@ typedef struct _COMP_VIDEO_HEADER {
 typedef struct composite_source composite_source_t;
 
 /* ---- 生命周期 ----
- * path: UTF-8 文件路径。返回 NULL = 打不开（调用方回退彩条）。 */
+ * path: UTF-8 文件路径；NULL / 空串 = 【彩条模式】（没有视频文件就出动态彩条，
+ *       与 Camera 库同语义，不是错误）；之后可用 composite_set_playlist 补文件。
+ * 返回 NULL = 文件打不开（路径非法 / 不存在）。 */
 VCAM_COMPOSITE_API composite_source_t* composite_open(const char* path);
 VCAM_COMPOSITE_API void               composite_close(composite_source_t* s);
 
@@ -71,11 +73,21 @@ VCAM_COMPOSITE_API void composite_get_video_out(composite_source_t* s, COMP_VIDE
  * 改完下一次编码生效（编码器会按新质量重开）。 */
 VCAM_COMPOSITE_API void composite_set_mjpeg_quality(composite_source_t* s, int quality);
 
+/* 设置视频文件播放列表（UTF-8 路径，顺序即播放顺序，循环播放）。
+ *   count <= 0 或 pathsUtf8 == NULL  → 清空列表 = 【彩条模式】（未配视频文件时的
+ *   回退画面：动态彩条，横向白游标 + 底部帧计数带）。彩条按当前输出格式现场编码，
+ *   YUY2 / MJPEG / H.264 / H.265 都支持。
+ *   运行期可调：当前文件播到末尾（EOF）后才按新列表继续，不打断正在播的文件 ——
+ *   与 Camera 库的 VCamCameraSetSourcePlaylist 同语义。 */
+VCAM_COMPOSITE_API void composite_set_playlist(composite_source_t* s,
+                                               const char* const* pathsUtf8, int count);
+
 /* ---- 播放控制 ----
- * 【打开摄像头才开始播放】composite_start 只做"准备"（记住文件与输出参数），
+ * 【打开摄像头才开始播放】composite_start 只做"准备"（记住播放列表与输出参数），
  * 不打开文件、不起解码线程；真正开播由【主机打开摄像头】驱动，关闭摄像头即
  * 关文件、停解码。为此本库自带一个虚拟摄像头（见下面的 composite_attach_camera
  * / composite_start_push），由它监听主机的开/关流事件。
+ * 播放列表为空 = 彩条模式（同样能开播：出彩条）。
  * 返回 1 = 已具备开播条件。 */
 VCAM_COMPOSITE_API int  composite_start(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_stop(composite_source_t* s);

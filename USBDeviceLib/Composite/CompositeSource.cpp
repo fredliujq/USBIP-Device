@@ -534,13 +534,37 @@ void CCompositeSource::DecodeLoop()
     using clock = std::chrono::steady_clock;
     while (!quit) {
         if (paused) { Sleep(50); m_paceLastUs = -1; continue; }
+
+        /* 列表从空变成有文件（运行期补上文件 / 热替换）：打开首个，切到文件模式。
+         * 少了这一步会一直出彩条 —— 源线程原来的判断只在开播那一刻做过一次。 */
+        if (HasVideo() && fmt == nullptr) {
+            std::lock_guard<std::mutex> lk(m_pathMx);
+            m_pathIdx = 0;
+            if (!m_paths.empty() && !OpenFile(m_paths[0].c_str())) {
+                /* 打不开：保持彩条，下一轮再试 */
+            }
+            m_paceLastUs = -1;
+            m_needKey    = true;
+            m_barAnchor  = clock::now();       /* 换到文件模式：墙钟锚点重建 */
+            m_barNext    = m_barAnchor;
+        }
+
+        /* 【彩条模式】没有视频文件（或都打不开）：按帧周期出彩条。
+         * Camera 库同语义（未配文件 → 彩条，而不是黑屏）。 */
+        if (!HasVideo() || fmt == nullptr) {
+            TakeColorbarFrame();
+            continue;
+        }
+
         AVPacket *p = av_packet_alloc();
         int r = av_read_frame(fmt, p);
         if (r < 0) {
             av_packet_free(&p);
             if (!quit) {
-                av_seek_frame(fmt, -1, 0, AVSEEK_FLAG_BACKWARD);
-                loopOffsetUs += fileDurationUs;   /* 内容 PTS 单调递增 */
+                /* 文件播完：切列表里下一个（只有一个文件时 = 重开它，即循环）。
+                 * 换成单文件 av_seek_frame 的做法是因为现在有播放列表了 —— 而
+                 * loopOffsetUs 的累加语义不变（PTS 必须跨文件连续）。 */
+                if (!NextFile()) Sleep(20);
                 continue;
             }
             break;
@@ -660,6 +684,9 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 从 IRAP 重新起链（对应旧架构 audioSkip → 强制 IDR 的处理）。
      * 解码输出的每一帧都是完整画面，可以随意丢旧保新。 */
     while (f != nullptr) {
+        /* 彩条帧（自带最终格式）直接送出，不参与下面"直通丢帧到关键帧"的逻辑：
+         * 它是每帧现场生成的，丢弃反而会断 H.264/H.265 的参考链（P 帧依赖前帧）。 */
+        if (f->outFmt >= 0) break;
         const bool stale = (f->dtsUs + FG_VIDEO_STALE_US < audioUs);   /* 用解码序判定 */
         if (!passthrough) {
             if (!stale) break;
@@ -682,6 +709,27 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         SrcLog("[vstarve] audioUs=%lld needKey=%d\n", audioUs, (int)m_needKey);
         iBufferLen = 0; return 0;
     }                                                       /* 渲染器维持上一画面 */
+    /* 【已编好的帧】彩条源按输出格式自己编好了（YUY2 / MJPEG / H.264 / H.265）：
+     * 直接按其自带格式送出，不再按 m_outVideo 选格式、也不再走下面的 MJPEG 编码 ——
+     * 那会把已经编好的 JPEG/264 当 YUY2 再编一遍（画面全毁）。 */
+    if (f->outFmt >= 0) {
+        const ULONG n2 = (ULONG)f->data.size();
+        if (iBufferLen < (int)n2) { delete f; iBufferLen = 0; return 0; }
+        memcpy(pBuffer, f->data.data(), n2);
+        iBufferLen = (int)n2;
+        h = m_outVideo;
+        h.eFormat   = f->outFmt;
+        h.iBitCount = (f->outFmt == FgVF_YUY2) ? 16 : 0;
+        h.iFlags    = f->bKey ? FG_FRAME_FLAG_KEY : 0;
+        h.iWidth    = f->w ? f->w : m_outVideo.iWidth;
+        h.iHeight   = f->h ? f->h : m_outVideo.iHeight;
+        m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
+        m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
+        m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
+        delete f;
+        return 1;
+    }
+
     ULONG need = (ULONG)f->data.size();
     if (iBufferLen < (int)need) { delete f; iBufferLen = 0; return 0; }
     memcpy(pBuffer, f->data.data(), need);
@@ -929,11 +977,17 @@ void CCompositeSource::SeekMs(int iMs)
 int CCompositeSource::StartPlay(const wchar_t *strURL)
 {
     StopPlay();
-    if (strURL != nullptr && strURL[0] != L'\0') m_strURL = strURL;
+    if (strURL != nullptr && strURL[0] != L'\0') {
+        m_strURL = strURL;
+        /* 显式给了 URL = 单文件列表（覆盖之前的列表） */
+        const std::string u8 = WideToUtf8(m_strURL);
+        const char *one[1] = { u8.c_str() };
+        SetPlaylist(one, 1);
+    }
     /* 【没有 ini 持久化】移植来源这里会从 PluginConfig\VideoFileSource.ini 恢复
      * 上次选择，那是 FilterGraph 插件的属性机制；本库的文件路径由 composite_open()
-     * 传入并记在 m_strURL（见 OpenFile），不再读写任何 ini。 */
-    if (m_strURL.empty()) return 0;
+     * / composite_set_playlist() 传入并记在 m_paths，不再读写任何 ini。
+     * 注意：列表为空【不是】失败 —— 那就是彩条模式（未配视频文件的回退画面）。 */
 
     /* 【每次开播彻底复位播放态】主时钟 / 同步基准 / 节拍锚点若留着上一轮的值，
      * 重新开播时文件时间戳回到 0，而时钟还停在上一轮的几十秒 —— 视频帧会被整段
@@ -961,7 +1015,20 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
     m_diagAnchorAudioUs.store(0, std::memory_order_relaxed);
     m_diagLastSec.store(0, std::memory_order_relaxed);
 
-    if (!OpenFile(WideToUtf8(m_strURL).c_str())) { CloseFile(); return 0; }
+    /* 【有文件播文件、没文件出彩条】文件取自播放列表首项；列表空 = 彩条模式。
+     * 配了文件但打不开时退回彩条（比黑屏好排查，也保证"挂上就有画面"）。 */
+    {
+        std::lock_guard<std::mutex> lk(m_pathMx);
+        m_pathIdx = 0;
+        if (!m_paths.empty() && !OpenFile(m_paths[0].c_str())) {
+            m_paths.clear();
+            m_pathCount.store(0, std::memory_order_relaxed);
+        }
+    }
+    /* 彩条基准复位：时间戳从 0 起、编码器重开、帧号归零 */
+    m_bar.Reset();
+    m_barAnchor = std::chrono::steady_clock::now();
+    m_barNext   = m_barAnchor;
 
     quit = false;
     thread = std::thread(&CCompositeSource::DecodeLoop, this);
@@ -973,7 +1040,102 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
  * 对 hostOpen 边沿的处理）。语义 = "打开摄像头才开始播放"。
  * 返回 1 表示已具备开播条件。 */
 int CCompositeSource::PreparePlay()
-{ return m_strURL.empty() ? 0 : 1; }
+{
+    /* 有文件播文件、没文件出彩条 —— 两者都算"就绪"（与 Camera 库一致：
+     * 未配视频文件不是错误，而是彩条源）。 */
+    return 1;
+}
+
+/* 设置/替换播放列表（UTF-8）。空列表 = 彩条模式。
+ * 运行期可调：当前文件播到 EOF 才按新列表继续（不打断正在播的文件），
+ * 与 MediaPipeline::setPlaylist / VCamCameraSetSourcePlaylist 同语义。 */
+void CCompositeSource::SetPlaylist(const char *const *pathsUtf8, int count)
+{
+    std::lock_guard<std::mutex> lk(m_pathMx);
+    m_paths.clear();
+    for (int i = 0; i < count && pathsUtf8 != nullptr; ++i) {
+        if (pathsUtf8[i] != nullptr && pathsUtf8[i][0] != '\0')
+            m_paths.push_back(pathsUtf8[i]);
+    }
+    if (!m_paths.empty())
+        m_pathIdx %= m_paths.size();      /* 下标取模保留：尽量接着当前进度走 */
+    m_pathCount.store((int)m_paths.size(), std::memory_order_relaxed);
+}
+
+/* EOF：切列表里的下一个文件（只有一个文件时 = 重开同一个，即循环）。
+ *
+ * 【时间戳必须跨文件连续】主时钟（音频已播位置）一直在涨；若新文件的 PTS 从 0
+ * 重新开始，FillVideo 的落后判定会把它的每一帧都当成"落后音频"一路丢掉 ——
+ * 画面再也不动。所以按上一个文件的内容时长累加 loopOffsetUs（本库单文件循环
+ * 一直是这么做的，这里只是把"同一个文件"换成"列表里的下一个"）。 */
+bool CCompositeSource::NextFile()
+{
+    std::vector<std::string> paths;
+    {
+        std::lock_guard<std::mutex> lk(m_pathMx);
+        paths = m_paths;
+    }
+    if (paths.empty()) {
+        /* 列表被清空（运行期改成彩条）：关掉文件，交给 DecodeLoop 的彩条分支 */
+        m_pathCount.store(0, std::memory_order_relaxed);
+        CloseFile();
+        return false;
+    }
+
+    const long long prevDur = fileDurationUs;
+    CloseFile();
+    m_pathIdx = (m_pathIdx + 1) % paths.size();
+    loopOffsetUs += (prevDur > 0 ? prevDur : 0);
+    if (!OpenFile(paths[m_pathIdx].c_str())) {
+        return false;                     /* 打不开：调用方下一轮再试 */
+    }
+    /* 换文件后解码器/节流锚点重建；直通下必须重新等关键帧 */
+    m_needKey  = true;
+    m_paceLastUs = -1;
+    m_audioPend.clear(); m_audioPendPos = 0;
+    /* 环里混着旧文件的帧会让直通参考链断裂（新旧文件编码可能不同），清干净 */
+    m_qVideo.Clear();
+    m_qAudio.Clear();
+    return true;
+}
+
+/* 彩条模式：产一帧推进视频环（按真实墙钟节拍，见头文件里的说明）。
+ * 时间戳按墙钟走：主时钟（无文件时由麦克风补静音按墙钟推进）不会把它判成落后帧。 */
+bool CCompositeSource::TakeColorbarFrame()
+{
+    using clock = std::chrono::steady_clock;
+    const int fps = (m_outVideo.iFps > 0) ? m_outVideo.iFps : 30;
+    const auto period = std::chrono::microseconds(FG_US_PER_SEC / (fps > 0 ? fps : 30));
+
+    /* 输出参数随时可能被 composite_set_video_out 改：让彩条按当前尺寸/格式走
+     * （SetOutput 内部只在变化时重开编码器） */
+    m_bar.SetOutput(m_outVideo.iWidth, m_outVideo.iHeight, fps, m_outVideo.eFormat);
+
+    const auto now = clock::now();
+    FgVideoFrame *f = new FgVideoFrame();
+    bool key = false;
+    int  fmt = FgVF_YUY2;
+    if (m_bar.Take(f->data, key, fmt)) {
+        f->bKey   = key;
+        f->outFmt = fmt;                  /* 已是最终输出格式，FillVideo 直接送 */
+        f->w = m_outVideo.iWidth;
+        f->h = m_outVideo.iHeight;
+        f->dtsUs = f->ptsUs =
+            std::chrono::duration_cast<std::chrono::microseconds>(now - m_barAnchor).count();
+        /* 压缩彩条（H.264/H.265）不能丢帧：P/B 帧依赖前帧，吞掉一帧参考链就断。
+         * PushWait 满时等空位（quit 置位即退出），与直通路径同一套做法。 */
+        m_qVideo.PushWait(f, quit);
+    } else {
+        delete f;
+    }
+
+    /* 节拍到下一帧（按绝对时刻累计；落后就丢拍，不追赶） */
+    m_barNext += period;
+    const auto t = clock::now();
+    if (t < m_barNext) std::this_thread::sleep_until(m_barNext);
+    else               m_barNext = t;
+    return true;
+}
 
 int CCompositeSource::StopPlay()
 {
@@ -1054,9 +1216,15 @@ void composite_stop_push(composite_source_t* p)
 composite_source_t* composite_open(const char* path)
 {
     CCompositeSource* s = new CCompositeSource();
-    if (path == nullptr || path[0] == '\0' || !s->OpenFile(path)) {
-        delete s;
-        return nullptr;
+    /* path 为空 = 彩条模式（未配视频文件的回退画面）—— 不是失败，
+     * 之后还可以用 composite_set_playlist 补上文件列表。 */
+    if (path != nullptr && path[0] != '\0') {
+        if (!s->OpenFile(path)) {
+            delete s;
+            return nullptr;
+        }
+        const char* one[1] = { path };
+        s->SetPlaylist(one, 1);
     }
     return reinterpret_cast<composite_source_t*>(s);
 }
@@ -1073,6 +1241,12 @@ void composite_set_video_out(composite_source_t* p, int w, int h, int fps, int f
     hd.iWidth = w; hd.iHeight = h; hd.iFps = fps; hd.eFormat = format;
     hd.iBitCount = (format == FgVF_YUY2) ? 16 : 0;
     s->SetOutVideoHeader(hd);
+}
+
+void composite_set_playlist(composite_source_t* p, const char* const* pathsUtf8, int count)
+{
+    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
+    if (s != nullptr) s->SetPlaylist(pathsUtf8, count);
 }
 
 void composite_set_mjpeg_quality(composite_source_t* p, int quality)

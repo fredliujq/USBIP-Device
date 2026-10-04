@@ -86,29 +86,29 @@ bool CompositeDevice::start(const CamConfig& cfg)
                       "已按 mjpeg 处理", cfg.format.c_str());
     }
 
-    // 视频文件：复合库一次只开一个文件（没有播放列表机制），取列表首项。
-    std::string video = cfg.videoPath;
-    if (video.empty() && !cfg.videoPaths.empty())
-        video = cfg.videoPaths.front();
-    if (!cfg.videoPaths.empty() && cfg.videoPaths.size() > 1) {
-        vcam::LogLine("[Composite] 配置有 %zu 个视频文件，复合库暂只播首个：%s",
-                      cfg.videoPaths.size(), video.c_str());
-    }
-    if (video.empty()) {
-        m_lastError = "复合后端需要一个视频文件（彩条源请用 vcambus 后端）";
-        vcam::LogLine("[Composite] %s", m_lastError.c_str());
-        return false;
-    }
+    /* 视频文件：整份播放列表交给复合库（顺序即播放顺序，循环播放）。
+     * 没有文件 = 【彩条模式】—— 与 vcambus 后端一致（未配文件出动态彩条，
+     * 不是黑屏），也不是错误。 */
+    std::vector<std::string> vpaths = cfg.videoPaths;
+    if (vpaths.empty() && !cfg.videoPath.empty())
+        vpaths.push_back(cfg.videoPath);
+    std::vector<const char*> vptr;
+    vptr.reserve(vpaths.size());
+    for (const auto& p : vpaths)
+        if (!p.empty()) vptr.push_back(p.c_str());
 
     vcam::RegisterLibLogSink();      // 库内日志接到本进程
 
     // ---- 1) 打开复合源并按输出参数准备（composite_start 只准备，开播等主机）----
-    m_src = composite_open(video.c_str());
+    m_src = composite_open(vptr.empty() ? nullptr : vptr.front());
     if (m_src == nullptr) {
-        m_lastError = "复合源打开失败（视频文件可能打不开）：" + video;
+        m_lastError = "复合源打开失败（视频文件可能打不开）：" +
+                      (vptr.empty() ? std::string("(彩条)") : vpaths.front());
         vcam::LogLine("[Composite] %s", m_lastError.c_str());
         return false;
     }
+    /* 整份列表（composite_open 只收了首项）：多文件按顺序循环播 */
+    composite_set_playlist(m_src, vptr.empty() ? nullptr : vptr.data(), (int)vptr.size());
     composite_set_video_out(m_src, width, height, fps, vfmt);
     composite_set_audio_out(m_src, cfg.audioRate > 0 ? cfg.audioRate : 48000,
                             cfg.audioChannels > 0 ? cfg.audioChannels : 1);
@@ -119,7 +119,8 @@ bool CompositeDevice::start(const CamConfig& cfg)
     if (vfmt == COMP_VF_MJPEG)
         vcam::LogLine("[Composite] MJPEG 质量=%d（0 = 库内默认 95）", cfg.mjpegQuality);
     if (composite_start(m_src) != 1) {
-        m_lastError = "复合源准备失败：" + video;
+        m_lastError = "复合源准备失败：" +
+                      (vpaths.empty() ? std::string("(彩条)") : vpaths.front());
         vcam::LogLine("[Composite] %s", m_lastError.c_str());
         composite_close(m_src); m_src = nullptr;
         return false;
@@ -230,8 +231,15 @@ bool CompositeDevice::start(const CamConfig& cfg)
     }
 
     m_running.store(true);
-    vcam::LogLine("[Composite] port=%u 摄像头已挂载 %dx%d@%d fmt=%d %s，等待外部应用播放",
-                  m_port, width, height, fps, vfmt, video.c_str());
+    if (vpaths.empty())
+        vcam::LogLine("[Composite] port=%u 摄像头已挂载 %dx%d@%d fmt=%d（未配视频文件 → 彩条源），等待外部应用播放",
+                      m_port, width, height, fps, vfmt);
+    else if (vpaths.size() > 1)
+        vcam::LogLine("[Composite] port=%u 摄像头已挂载 %dx%d@%d fmt=%d 播放列表 %zu 个文件（首个 %s，循环），等待外部应用播放",
+                      m_port, width, height, fps, vfmt, vpaths.size(), vpaths.front().c_str());
+    else
+        vcam::LogLine("[Composite] port=%u 摄像头已挂载 %dx%d@%d fmt=%d %s，等待外部应用播放",
+                      m_port, width, height, fps, vfmt, vpaths.front().c_str());
     return true;
 }
 
@@ -320,4 +328,25 @@ bool CompositeDevice::setMicVolume(int percent)
     if (m_micPort == 0)
         return false;     // 未挂载麦克风：CameraManager 已把值存进配置，重挂后生效
     return VCamMicSetVolume(m_micPort, percent) == 0;
+}
+
+/* 运行期替换播放列表（换文件 / 调顺序）。与 VcamBusDevice 同语义：不打断当前
+ * 文件，播到末尾（EOF）后才按新列表继续（复合库内 composite_set_playlist）。 */
+void CompositeDevice::setVideoPlaylist(const std::vector<std::string>& paths)
+{
+    if (m_src == nullptr)
+        return;           // 未挂载：下次 start 自然用配置里的新列表
+
+    std::vector<const char*> p;
+    p.reserve(paths.size());
+    for (const auto& s : paths)
+        if (!s.empty()) p.push_back(s.c_str());
+
+    composite_set_playlist(m_src, p.empty() ? nullptr : p.data(), (int)p.size());
+    if (p.empty())
+        vcam::LogLine("[Composite] port=%u 播放列表已清空 → 转为彩条源（当前文件播完后生效）",
+                      m_port);
+    else
+        vcam::LogLine("[Composite] port=%u 播放列表已更新：%zu 个文件（当前文件播完后生效）",
+                      m_port, p.size());
 }

@@ -107,8 +107,10 @@ struct FgRing {
 /* 视频帧（YUY2 或 透传 AU）
  * dtsUs = 解码序时间戳（单调）；ptsUs = 显示序时间戳（有 B 帧时会乱序）。
  * 与音频播放头做同步/落后判定必须用 dtsUs —— 用 ptsUs 会把"解码在后、显示在前"
- * 的 B 帧误判成落后帧。 */
+ * 的 B 帧误判成落后帧。
+ * outFmt >= 0：该帧【已经是最终输出格式】（彩条源自己编好的 YUY2/MJPEG/H.264/
+ * H.265）—— FillVideo 直接送出，不再套用"按 m_outVideo 选格式 / 编码 MJPEG"。 */
 struct FgVideoFrame { std::vector<uint8_t> data; long long ptsUs = 0; long long dtsUs = 0;
-                      bool bKey = false; int w = 0, h = 0; };
+                      bool bKey = false; int w = 0, h = 0; int outFmt = -1; };
 /* 音频块（S16 交错，设备参数） */
 struct FgAudioBlock { std::vector<uint8_t> data; long long ptsUs = 0; };

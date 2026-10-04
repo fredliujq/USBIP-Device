@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <atomic>
 #include <string>
+#include <vector>
 
 #include "ICamTransport.h"
 #include "composite_source.h"
@@ -37,6 +38,10 @@ public:
     bool streaming() const override;
     bool clientConnected() const override { return false; }
     int  attachInfo() const override { return (int)m_port; }
+
+    // 运行期替换播放列表（换文件 / 调顺序）。与 VcamBusDevice 同语义：不打断
+    // 当前文件，播到末尾后按新列表继续；清空 = 转彩条源。
+    void setVideoPlaylist(const std::vector<std::string>& paths) override;
 
     // 运行期调麦克风音量（0..100）。与 VcamBusDevice 同语义。
     bool setMicVolume(int percent) override;
