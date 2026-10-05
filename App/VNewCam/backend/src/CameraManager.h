@@ -82,6 +82,11 @@ public:
     // id 不存在返回 false。
     bool SetMicVolume(int id, int volume);
 
+    // 仍处于【已加载】状态的设备名（卸载驱动前检查用；返回空 = 全部已卸载）。
+    // 口径 = 设备表里有 / 正在挂载中 / 状态 attached|streaming —— 三者都算"没卸载
+    // 干净"。有设备占着驱动包时，卸载驱动必然失败，所以调用方要先拦住。
+    std::vector<std::string> AttachedNames() const;
+
     nlohmann::json ListJson() const;
     // 注：原先有个 `const Cam* Find(int id)`，它在释放锁之后返回容器元素的地址，
     // 任何 Add/Remove/Update 都会让它悬垂（VNC-22）。当前没有调用方，已删除；
@@ -183,6 +188,11 @@ private:
     LogSink m_logSink = nullptr;
     void* m_logCtx = nullptr;
     MicVolumeCb m_micVolumeCb;            // 麦克风音量变更上报（Handlers 注册）
+
+    // "开播 / 关播"边沿检测（用户口径日志）：主机开合流没有回调链到后端，只有
+    // "是否在播"的查询，所以在 ListJson（界面周期拉列表）里做边沿判断并记一行
+    // "[Cam] 开播：<设备名>"。mutable：ListJson 是 const。
+    mutable std::map<int, bool> m_lastPlaying;
 
     // ---- 引擎状态 ----
     int m_usbipPort = 3240;

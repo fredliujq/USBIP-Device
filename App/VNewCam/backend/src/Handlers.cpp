@@ -294,12 +294,46 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
             return {};
         }
         bool ok = drv.InstallDriver(drvId, &err);
+        /* 用户口径的驱动结果：Release 日志只显示这一行；DriverManager 里那些带计数的
+         * 详细行（"install OK（纯 API）"、"uninstall: 幽灵清理=0 …"）属开发口径，
+         * 只在 Debug 出现。 */
+        if (ok)
+            LogLine("[Drv] 驱动安装成功：%s", drvId.c_str());
+        else
+            LogLine("[Drv] 驱动安装失败：%s（%s）", drvId.c_str(),
+                    err.empty() ? "原因未知" : err.c_str());
         BroadcastDriverState(ipc, drv);   // 安装后状态可能变化，推送给 UI
         return {{"ok", ok}};
     });
 
     ipc.SetHandler(kCmdUninstallDriver, [&](const json& p, std::string& err) -> json {
-        bool ok = drv.UninstallDriver(p.value("driver", std::string()), &err);
+        const std::string drvId = p.value("driver", std::string());
+
+        /* 【卸载驱动前先检查设备】还有已加载的设备时，那些设备节点占着驱动包，
+         * 卸载必然失败（用户只会看到一个语焉不详的失败）。这里先拦住并说清楚。 */
+        {
+            std::vector<std::string> loaded = cams.AttachedNames();
+            if (!loaded.empty()) {
+                std::string names;
+                for (size_t i = 0; i < loaded.size() && i < 5; ++i) {
+                    if (i) names += "、";
+                    names += loaded[i];
+                }
+                if (loaded.size() > 5) names += " 等";
+                err = "还有已加载的设备（" + names + "），请先卸载设备再卸载驱动";
+                LogLine("[Drv] 驱动卸载失败：%s（仍有已加载的设备：%s）",
+                        drvId.c_str(), names.c_str());
+                return {};
+            }
+        }
+
+        bool ok = drv.UninstallDriver(drvId, &err);
+        // 同上：给用户看的只有这一行
+        if (ok)
+            LogLine("[Drv] 驱动卸载成功：%s", drvId.c_str());
+        else
+            LogLine("[Drv] 驱动卸载失败：%s（%s）", drvId.c_str(),
+                    err.empty() ? "原因未知" : err.c_str());
         BroadcastDriverState(ipc, drv);   // 卸载后状态可能变化，推送给 UI
         return {{"ok", ok}};
     });

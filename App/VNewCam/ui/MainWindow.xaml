@@ -585,8 +585,11 @@
                                         <Border Background="White" CornerRadius="6" Padding="10,8" Margin="0,4,0,0"
                                                 BorderBrush="{StaticResource BorderLight}" BorderThickness="1">
                                             <StackPanel>
-                                                <!-- 麦克风：音量 —— 竖向（上下拖动） -->
-                                                <StackPanel Width="120"
+                                                <!-- 麦克风：音量 —— 竖向（上下拖动）。
+                                                     宽度只给够内容（标签 5 个字 / 滑轨 26 + 数字 34），
+                                                     原来 120 太宽，弹框一半是空的。 -->
+                                                <StackPanel Width="76"
+                                                            HorizontalAlignment="Center"
                                                             Visibility="{Binding IsMic, Converter={StaticResource BoolToVis}}">
                                                     <TextBlock Text="麦克风音量" Margin="0,0,0,6"
                                                                Foreground="{StaticResource TextSecondary}"/>

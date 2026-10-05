@@ -145,7 +145,9 @@ void CameraManager::Shutdown()
     bool hadLocal = false;
     bool purgeGhosts = true;         // 锁内从配置取（见下）
     // 清幽灵时认领音频端点用的名字（端点节点不带设备线索，只能按名字匹配）：
-    // 每台设备的名字 + 库内约定的麦克风名 "<名字> 麦克风"。
+    // 系统的音频端点名形如 "<类别名> (<设备名>)"（如 "麦克风 (1k@30-2)"），里面已含
+    // 完整设备名 —— 按【裸设备名】子串匹配即可。库里不再给麦名拼 " 麦克风" 后缀，
+    // 这里也就不要再拼（拼了反而匹配不上，端点名里根本没有那个后缀）。
     std::vector<std::wstring> ghostHints;
     std::vector<std::shared_ptr<ICamTransport>> devs;
     std::shared_ptr<UsbipServer> server;
@@ -154,10 +156,8 @@ void CameraManager::Shutdown()
         purgeGhosts = m_purgeGhosts;      // 锁内取一次，锁外清理时用
         for (const auto& c : m_cams) {
             const std::wstring n = vcam::Utf8ToWide(c.name);
-            if (!n.empty()) {
+            if (!n.empty())
                 ghostHints.push_back(n);
-                ghostHints.push_back(n + L" 麦克风");
-            }
         }
         // 只有本地设备（复合摄像头 / 纯麦克风，都挂在 vcambus 总线上）卸载后才会
         // 留下需要清理的幽灵节点，故单独统计
@@ -332,8 +332,10 @@ int CameraManager::Add(const CameraCfg& cfg)
     cam.audioFile     = cfg.audioFile;
     cam.status = "idle";
     m_cams.push_back(std::move(cam));
-    LogLine("[Cam] added cam id=%d type=%s name=%s %dx%d@%d", cam.id, cam.type.c_str(),
-            cam.name.c_str(), cam.width, cam.height, cam.fps);
+    // 用户口径：界面"添加设备"的结果（中文 + 设备名）。
+    // 【用 m_cams.back() 而不是 cam】上一行刚 std::move 过，cam.name 已经被搬空，
+    // 原来那行打出来名字是空的（顺带修掉）。
+    LogLine("[Cam] 已添加设备：%s", m_cams.back().name.c_str());
     return cam.id;
 }
 
@@ -356,7 +358,9 @@ bool CameraManager::Remove(int id)
 
     for (auto it = m_cams.begin(); it != m_cams.end(); ++it) {
         if (it->id == id) {
-            LogLine("[Cam] removed cam id=%d", id);
+            // 用户口径：中文 + 【设备名】（不带 id —— id 对不上是哪台设备）。
+            // Release 白名单里有 "已删除设备"，所以这行会显示给用户。
+            LogLine("[Cam] 已删除设备：%s", it->name.c_str());
             m_cams.erase(it);
             return true;
         }
@@ -420,8 +424,8 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
     cam->audioFile = cfg.audioFile;
     cam->status   = "idle";
 
-    LogLine("[Cam] updated cam id=%d type=%s name=%s %dx%d@%d", id, cam->type.c_str(),
-            cam->name.c_str(), cam->width, cam->height, cam->fps);
+    // 用户口径：界面"修改设备"的结果（中文 + 设备名）
+    LogLine("[Cam] 已修改设备：%s", cam->name.c_str());
     return true;
 }
 
@@ -449,6 +453,19 @@ bool CameraManager::SetVideoPlaylist(int id, const std::vector<std::string>& pat
 
     LogLine("[Cam] 播放列表已更新 id=%d，共 %zu 个文件", id, paths.size());
     return true;
+}
+
+std::vector<std::string> CameraManager::AttachedNames() const
+{
+    std::vector<std::string> out;
+    std::lock_guard<std::mutex> lock(m_mx);
+    for (const auto& c : m_cams) {
+        const bool busy = m_devices.count(c.id) != 0 || m_attaching.count(c.id) != 0 ||
+                          c.status == "attached" || c.status == "streaming";
+        if (busy)
+            out.push_back(c.name.empty() ? std::string("(未命名设备)") : c.name);
+    }
+    return out;
 }
 
 bool CameraManager::SetMicVolume(int id, int volume)
@@ -538,6 +555,26 @@ json CameraManager::ListJson() const
             if (r.dev->streaming())
                 st = "streaming";
             clientConnected = r.dev->clientConnected();
+
+            /* 播放 / 停止播放事件（用户口径）：主机开合流没有回调链到后端（复合库只给
+             * "是否在播"查询），而界面本来就在周期性拉这个列表 —— 在这里做边沿检测，
+             * 记一行 "[Cam] 开播：<设备名>" / "关播：<设备名>"（不带端口等内部字段）。
+             * 日志节奏与界面显示一致；设备名从快照取，不必再查表。
+             * 【锁内只更新状态表，日志放到锁外打】——日志要写文件 / 推 IPC，别占着
+             * 控制器锁。 */
+            const bool playing = (st == "streaming");
+            bool edge = false;
+            {
+                std::lock_guard<std::mutex> lk2(m_mx);
+                auto it = m_lastPlaying.find(r.cam.id);
+                const bool before = (it != m_lastPlaying.end()) && it->second;
+                if (playing != before) {
+                    m_lastPlaying[r.cam.id] = playing;
+                    edge = true;
+                }
+            }
+            if (edge)
+                LogLine("[Cam] %s：%s", playing ? "开播" : "关播", r.cam.name.c_str());
         }
         arr.push_back({
             {"id", r.cam.id}, {"type", r.cam.type}, {"name", r.cam.name},
@@ -674,7 +711,8 @@ bool CameraManager::Attach(int id, std::string* err)
             why = (type == "net") ? "网络摄像头注册失败（详见 [Net] 日志）"
                                   : "本地挂载失败（详见 [VCamBus] 日志）";
         }
-        LogLine("[Cam] attach id=%d 失败（type=%s）：%s", id, type.c_str(), why.c_str());
+        // 用户口径：界面"加载设备"失败的结果（中文 + 设备名 + 原因）
+        LogLine("[Cam] 加载设备失败：%s（%s）", cfg.name.c_str(), why.c_str());
         if (err) *err = why;
         FinishAttaching(id, nullptr, "error");
         return false;
@@ -702,7 +740,10 @@ bool CameraManager::Attach(int id, std::string* err)
 
     const int slot = dev->attachInfo();
     FinishAttaching(id, dev, "attached");
-    LogLine("[Cam] camera id=%d 已挂载 (type=%s, slot=%d)", id, type.c_str(), slot);
+    // 用户口径：界面"加载设备"的结果（中文 + 设备名）。slot / type 是内部信息，
+    // 只留在 Debug 的库日志里，不再暴露给用户。
+    LogLine("[Cam] 已加载设备：%s", cfg.name.c_str());
+    (void)slot;
     return true;
 }
 
@@ -756,9 +797,13 @@ bool CameraManager::Detach(int id, std::string* err)
             m_devices.erase(it);
         }
         if (!dev) {
+            // 没加载过：界面点了"卸载"但当时没有设备，属于无事发生（Debug 记一笔）
             LogLine("[Cam] camera id=%d 未挂载，仅置为 idle", id);
             return true;
         }
+        // 用户口径：界面"卸载设备"的结果（中文 + 设备名）。摘设备在锁外做，这里先记
+        // 结果 —— detachAsync / stop 不返回失败，不存在"记了却没卸掉"的情况。
+        LogLine("[Cam] 已卸载设备：%s", cam->name.c_str());
     }
 
     // 统一走接口：本地实现负责端口归还与幽灵节点清理，网络实现负责停帧源并

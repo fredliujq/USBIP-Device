@@ -82,6 +82,12 @@ typedef struct _MicSlot {
     LONGLONG         pushStartQpc;   /* 本次开流的墙钟起点 */
     LONGLONG         pushFreq;       /* QPC 频率 */
     int              pushWasStreaming;
+    /* PUSH 背压丢包统计：Win7 的 1ms 等时 PUSH 实测【每包都】ERROR_BUSY(170)
+     * （驱动侧等时槽位一直被占着）—— 逐条记会把日志刷满（每秒上千条，实测），
+     * 只累计、由推流线程按 5 秒窗口汇总成一条（见 MicPushThread 的窗口打印）。 */
+    ULONG            pushFailCount;    /* 本窗口内失败次数 */
+    LONG             pushFailLast;     /* 最近一次错误码 */
+    ULONGLONG        pushFailFirstMs;  /* 本窗口首次失败时刻（GetTickCount64） */
     volatile LONG    streaming;
     volatile LONG    quit;
     HANDLE           hBus;
@@ -300,10 +306,25 @@ static DWORD WINAPI MicPushThread(LPVOID param)
                  * 一致），不要下拍猛补 —— 补会破坏 1ms 节奏产生更多空包。 */
                 s->pushBytes += send;
                 if (err != 0) {
-                    VCamLogLine("[VCamMic] port=%lu PushIso 失败 err=%ld", s->port, (long)err);
+                    /* 【不逐条记】：背压时每 1ms 一条，日志会被刷满（实测 Win7 上
+                     * 每包都 170）。只累计，由下面的窗口汇总打印一条。 */
+                    if (s->pushFailCount == 0)
+                        s->pushFailFirstMs = GetTickCount64();
+                    ++s->pushFailCount;
+                    s->pushFailLast = err;
                     Sleep(5);
                 }
             }
+        }
+        /* PUSH 背压丢包：每 5 秒汇总一条。err=170(ERROR_BUSY) 是"这一包没送出去"，
+         * 主机 URB 跟不上时必然出现（Win7 的 1ms 等时 PUSH 实测每包都是）——内容会
+         * 缺包但不影响出声；要求高就把等时模式换成 pull（PULL 无背压，见 SDK 注释）。 */
+        if (s->pushFailCount > 0 &&
+            GetTickCount64() - s->pushFailFirstMs >= 5000) {
+            VCamLogLine("[VCamMic] port=%lu PushIso 背压丢包 %lu 次/5s（最近 err=%ld，"
+                        "PULL 模式无此问题）",
+                        s->port, (unsigned long)s->pushFailCount, (long)s->pushFailLast);
+            s->pushFailCount = 0;
         }
         if (hTimer != NULL) WaitForSingleObject(hTimer, INFINITE);
         else Sleep(1);
@@ -343,12 +364,14 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
                 LONG was = InterlockedExchange(&s->streaming, alt >= 1 ? 1 : 0);
                 VcamReply(s->hEvt, s->port, evt.Seq, 0, NULL, 0);
                 /* wIndex = 接口号：能看出 Windows 是否碰到了 AudioStreaming(接口1)。
-                 * 只出现 if=0 就说明流接口根本没交给 usbaudio.sys。 */
+                 * 只出现 if=0 就说明流接口根本没交给 usbaudio.sys。
+                 * 措辞用"开播 / 关播"：这行会进用户可见的日志（Release 白名单），
+                 * "开流/停流"是内部术语，别人看不懂。 */
                 VCamLogLine("[VCamMic] port=%lu SET_INTERFACE if=%u alt=%u → %s",
                             s->port,
                             (unsigned)(evt.Setup[4] | (evt.Setup[5] << 8)),
                             (unsigned)alt,
-                            alt >= 1 ? "开流" : "停流");
+                            alt >= 1 ? "开播" : "关播");
                 if ((was != 0) != (alt >= 1) && s->cb)
                     s->cb(s->port, alt >= 1 ? VCAM_MIC_STATE_OPENED : VCAM_MIC_STATE_CLOSED,
                           s->cbCtx);

@@ -628,7 +628,12 @@ namespace VNewCam
                 state.Text = d.Installed ? (d.Running ? "已运行" : "已安装") : "未安装";
                 state.Foreground = (Brush)FindResource(d.Installed ? "Accent" : "TextSecondary");
                 install.IsEnabled = !d.Installed;
-                uninstall.IsEnabled = d.Installed;
+                /* 【卸载前先看设备】还有已加载的设备时，设备节点占着驱动包，卸载必然
+                 * 失败 —— 直接把按钮置灰并在状态里说清原因（别等用户点了才报错；
+                 * 后台同样有一道拦截，防止 IPC 直接调用绕过界面）。 */
+                uninstall.IsEnabled = d.Installed && !HasLoadedDevices();
+                if (d.Installed && HasLoadedDevices())
+                    state.Text += "（有已加载的设备，卸载设备后才能卸载驱动）";
             }
             await RefreshTestSigningAsync();
             // 查询失败时不能只显示"就绪"：否则卡片停在"未知"、按钮不可用，
@@ -649,8 +654,8 @@ namespace VNewCam
             bool enabled = await _vm.CheckTestSigningAsync();
             TsDot.Fill = new SolidColorBrush(enabled ? Color.FromRgb(0x22, 0xC5, 0x5E)
                                                       : Color.FromRgb(0x9C, 0xA3, 0xAF));
-            TsText.Text = enabled ? "测试签名已开启（VCamBus 可直接安装）"
-                                  : "测试签名未开启（安装 VCamBus 前需要开启并重启）";
+            TsText.Text = enabled ? "测试签名已开启"
+                                  : "测试签名未开启";
         }
 
         private async Task InstallOneAsync(string id)
@@ -714,15 +719,26 @@ namespace VNewCam
             ProgressBar.IsIndeterminate = false;
             HideProgress();
             SetResult(ok ? $"{id} 卸载完成" : $"{id} 卸载失败：{err}");
+            if (!ok)
+                // 【必须弹框】失败原因（例如"还有已加载的设备（xxx），请先卸载设备再卸载
+                // 驱动"）原来只进后台日志 + 这行小字，用户看不到 —— 直接弹出来。
+                MessageBox.Show(this, err ?? "卸载失败（原因未知，详见后台日志）",
+                                "卸载驱动失败", MessageBoxButton.OK, MessageBoxImage.Warning);
             await RefreshDriversAsync();
         }
 
+        /// <summary>是否还有【已加载】的设备：有的话驱动包被设备节点占着，卸载会失败。
+        /// 界面用它在"卸载"按钮上做前置拦截（后端另有同样口径的拦截）。</summary>
+        private bool HasLoadedDevices() => _vm.Cameras.Any(c => c.IsAttached);
+
         private void SetBusy(bool busy)
         {
+            // 卸载按钮：忙时禁用；空闲时还要看"有没有已加载的设备"（有则保持禁用）——
+            // 否则操作结束后会把刚置灰的按钮又点亮。
             foreach (var (_, (_, ins, unins)) in _cards)
             {
                 ins.IsEnabled = !busy;
-                unins.IsEnabled = !busy;
+                unins.IsEnabled = !busy && !HasLoadedDevices();
             }
         }
 

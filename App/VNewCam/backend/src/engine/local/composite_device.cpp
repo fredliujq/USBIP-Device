@@ -207,8 +207,14 @@ bool CompositeDevice::start(const CamConfig& cfg)
             md.SampleRate  = (ULONG)(cfg.audioRate > 0 ? cfg.audioRate : 48000);
             md.Channels    = (ULONG)(cfg.audioChannels > 0 ? cfg.audioChannels : 1);
             md.Bits        = 16;
-            md.IsoMode     = VCAM_MIC_ISO_PUSH;
-            m_micNameW = m_nameW + L" 麦克风";
+            /* 等时传输模式跟随全局配置（原来写死 PUSH，与纯麦克风那条路不一致）：
+             * PUSH = 上层按自己的 1ms 节拍主动推，驱动侧有【背压】—— 主机 URB 跟不上
+             * 时每包都返回 ERROR_BUSY(170)，内容全丢（日志刷满 "PushIso 失败 err=170"，
+             * 实测 Win7 上就是这样）。PULL = 驱动按 URB 到达来取，没有背压 / BUSY
+             * （见 vcam_app_api.h）。 */
+            md.IsoMode     = (cfg.isoMode == "pull") ? VCAM_MIC_ISO_PULL
+                                                     : VCAM_MIC_ISO_PUSH;
+            m_micNameW = m_nameW;
             md.Name = m_micNameW.c_str();
             GUID aguid;
             if (vcam::ParseGuidString(cfg.audioGuid, &aguid)) {
@@ -336,12 +342,11 @@ void CompositeDevice::detachAsync()
     }
     const bool purge = m_purgeGhosts;
     // 清幽灵时认领音频端点用的名字（端点节点不带设备线索，只能按名字匹配）：
-    // 视频设备名、麦克风名（库内约定 "<设备名> 麦克风"）。
+    // 系统的音频端点名形如 "<类别名> (<设备名>)"（如 "麦克风 (1k@30-2)"），已含完整
+    // 设备名 —— 按【裸设备名】子串匹配即可；库里不再给麦名拼 " 麦克风" 后缀。
     std::vector<std::wstring> hints;
-    if (!m_nameW.empty()) {
+    if (!m_nameW.empty())
         hints.push_back(m_nameW);
-        hints.push_back(m_nameW + L" 麦克风");
-    }
     if (!m_micNameW.empty())
         hints.push_back(m_micNameW);
 

@@ -47,6 +47,23 @@
             <Setter Property="Padding" Value="12,4"/>
         </Style>
 
+        <!-- 下拉框：与输入框（下面的 SettingBox）取同一规格（最小高度 32）。
+             系统默认的下拉框比输入框矮一截，一行里并排明显不齐（"设置里输入框高度
+             不一致"）。这里统一到 32，与"添加摄像头 / 添加麦克风"里的下拉框同高。
+             用 MinHeight 而不是 Height：定死高度时字号/度量一变就会裁掉文字。 -->
+        <Style TargetType="ComboBox">
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#D1D5DB"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+        </Style>
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Padding" Value="8,5"/>
+        </Style>
+
         <!-- 输入框：比默认高一点（30，与"添加摄像头"里的输入框一致），
              内容为空时在框内显示浅灰提示 —— 提示文字写在 Tag 上（这些框的 Tag 没有别的用途）。
              模板里必须保留 PART_ContentHost，否则无法录入。 -->
