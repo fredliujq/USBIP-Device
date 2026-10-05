@@ -177,10 +177,32 @@ void CCompositeEncoder::Reset()
 bool CCompositeEncoder::Encode(const uint8_t *yuy2, size_t n, bool wantKey,
                                std::vector<uint8_t> &out, int &outFmt, bool &isKey)
 {
-    if (yuy2 == nullptr || n == 0 || m_w <= 0 || m_h <= 0) return false;
+    /* 便利版：按上界预留 out 的容量（复用），编完再收缩到实际长度。
+     * 彩条源走这条（它的 out 是环里复用帧的 data，池化后不会每帧分配）。 */
+    if (m_w <= 0 || m_h <= 0) return false;
+    const size_t cap = (size_t)m_w * (size_t)m_h * 2;      /* 上界 = YUY2 原帧大小 */
+    if (out.size() < cap) out.resize(cap);
+    size_t len = 0;
+    if (!EncodeTo(yuy2, n, wantKey, out.data(), out.size(), len, outFmt, isKey))
+        return false;
+    out.resize(len);
+    return true;
+}
+
+/* 编一帧【直接写进调用方缓冲】。推流出口（FillVideo）用它：少一次整帧拷贝。
+ * out 会被完整覆盖，outLen 收实际长度；容量不够返回 false（不截断，也不半帧）。 */
+bool CCompositeEncoder::EncodeTo(const uint8_t *yuy2, size_t n, bool wantKey,
+                                 uint8_t *out, size_t outCap, size_t &outLen,
+                                 int &outFmt, bool &isKey)
+{
+    outLen = 0;
+    if (yuy2 == nullptr || n == 0 || out == nullptr || outCap == 0) return false;
+    if (m_w <= 0 || m_h <= 0) return false;
 
     if (m_fmt == FgVF_YUY2) {
-        out.assign(yuy2, yuy2 + n);
+        if (n > outCap) return false;
+        memcpy(out, yuy2, n);                /* 原样：一次拷贝（原来是 assign + memcpy 两次） */
+        outLen = n;
         outFmt = FgVF_YUY2;
         isKey  = true;                       /* 未压缩：每帧独立 */
         return true;
@@ -190,45 +212,41 @@ bool CCompositeEncoder::Encode(const uint8_t *yuy2, size_t n, bool wantKey,
         /* MJPEG 走【共用库】的 MjpegEncoder（MediaCommon）：与 camera / Usbip /
          * frame_source / 彩条回退同一份实现、同一套参数（见 MjpegEncoder.h 的参数
          * 清单），库内不再自备一份编码器。
-         * 【直接编进 out】：encode() 内部自己从调用方的 YUY2 做 sws 转换 ——
-         * 不需要先整帧拷进 m_enc，也省掉原先 out.assign 那一次全帧拷贝。 */
+         * 【直接编进 out】：encode() 内部自己从调用方的 YUY2 做 sws 转换，出来就是
+         * 最终 JPEG —— 全程零次全帧拷贝（原来是"编进缓冲再整帧拷到 out"）。 */
         const size_t need = (size_t)m_w * (size_t)m_h * 2;
         if (n < need) return false;
         if (!m_mjpeg.isOpen() && !m_mjpeg.open(m_w, m_h, m_quality)) return false;
-        /* 输出缓冲【复用成员 m_enc】：每帧换一个新缓冲 = 每次十几 MB 的分配/清零
-         * （out 是调用方每帧新建的局部 vector）。4:2:0 的 JPEG 远小于 YUY2 原帧，
-         * need 只是上界；encode() 装不下会返回 0（本帧丢弃，调用方维持上一画面）。 */
-        if (m_enc.size() < need) m_enc.resize(need);
-        const size_t len = m_mjpeg.encode(yuy2, m_enc.data(), m_enc.size());
-        if (len == 0) return false;
-        out.assign(m_enc.begin(), m_enc.begin() + (std::ptrdiff_t)len);
+        const size_t len = m_mjpeg.encode(yuy2, out, outCap);
+        if (len == 0) return false;          /* 装不下 / 编码器不给数据：维持上一画面 */
+        outLen = len;
         outFmt = FgVF_MJPEG;
         isKey  = true;                       /* JPEG 每帧独立 */
         return true;
     }
 
-    const size_t cap = (size_t)m_w * (size_t)m_h;      /* 压缩帧上界（YUY2 之外） */
+    /* H.264 / H.265：编码结果落 m_enc（复用），组装 AU 落 m_au（复用），
+     * 再整帧拷进 out —— 组装必须在库内缓冲里做，这一次拷贝省不掉。 */
+    const size_t cap = (size_t)m_w * (size_t)m_h;      /* 压缩帧上界 */
     if (m_enc.size() < cap) m_enc.assign(cap, 0);
 
-    if (m_fmt == FgVF_H264) {
-        if (!m_h264.isOpen() && !m_h264.open(m_w, m_h, m_fps)) return false;
-        const size_t hn = m_h264.encode(yuy2, m_enc.data(), m_enc.size(), wantKey);
+    if (m_fmt == FgVF_H264 || m_fmt == FgVF_H265) {
+        const bool h265 = (m_fmt == FgVF_H265);
+        if (h265) {
+            if (!m_h265.isOpen() && !m_h265.open(m_w, m_h, m_fps)) return false;
+        } else {
+            if (!m_h264.isOpen() && !m_h264.open(m_w, m_h, m_fps)) return false;
+        }
+        const size_t hn = h265
+            ? m_h265.encode(yuy2, m_enc.data(), m_enc.size(), wantKey)
+            : m_h264.encode(yuy2, m_enc.data(), m_enc.size(), wantKey);
         if (hn == 0) return false;
-        BuildH264Au(m_enc.data(), hn, wantKey);
-        out.assign(m_au.begin(), m_au.end());
-        outFmt = FgVF_H264;
-        isKey  = wantKey;
-        m_firstFrame = false;
-        return true;
-    }
-
-    if (m_fmt == FgVF_H265) {
-        if (!m_h265.isOpen() && !m_h265.open(m_w, m_h, m_fps)) return false;
-        const size_t hn = m_h265.encode(yuy2, m_enc.data(), m_enc.size(), wantKey);
-        if (hn == 0) return false;
-        BuildH265Au(m_enc.data(), hn, wantKey);
-        out.assign(m_au.begin(), m_au.end());
-        outFmt = FgVF_H265;
+        if (h265) BuildH265Au(m_enc.data(), hn, wantKey);
+        else      BuildH264Au(m_enc.data(), hn, wantKey);
+        if (m_au.size() > outCap) return false;
+        memcpy(out, m_au.data(), m_au.size());
+        outLen = m_au.size();
+        outFmt = m_fmt;
         isKey  = wantKey;
         m_firstFrame = false;
         return true;

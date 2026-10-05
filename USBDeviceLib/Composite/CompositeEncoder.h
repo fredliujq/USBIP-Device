@@ -41,6 +41,12 @@ public:
     bool Encode(const uint8_t *yuy2, size_t n, bool wantKey,
                 std::vector<uint8_t> &out, int &outFmt, bool &isKey);
 
+    /* 同上，但【直接写进调用方缓冲】：outCap = 容量（不够则返回 false，不截断），
+     * outLen 收实际长度。推流出口用它（省掉"编进 vector 再整帧拷走"那次拷贝）。
+     * out 会被完整覆盖。 */
+    bool EncodeTo(const uint8_t *yuy2, size_t n, bool wantKey,
+                  uint8_t *out, size_t outCap, size_t &outLen, int &outFmt, bool &isKey);
+
 private:
     /* ---- H.264 / H.265 访问单元组装（AUD + 参数集策略，照 Camera 库原实现）---- */
     void BuildH264Au(const uint8_t *auIn, size_t n, bool key);

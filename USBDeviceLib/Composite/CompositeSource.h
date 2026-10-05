@@ -105,7 +105,8 @@ private:
     int  vIdx, aIdx;
     AVCodecContext *vctx, *actx;
     AVFrame  *frame;
-    AVPacket *pkt;
+    AVPacket *pkt;                                      /* 读包复用：解码线程每轮 av_read_frame 用它，
+                                                         * 读完 unref，不再每包 av_packet_alloc/free */
     SwsContext *sws;
     SwrContext *swr;
     bool swrDirty;
@@ -173,6 +174,19 @@ private:
 
     FgRing<FgVideoFrame*> m_qVideo;
     FgRing<FgAudioBlock*> m_qAudio;
+
+    /* ---- 视频帧对象池 ----
+     * 原先每帧 new FgVideoFrame() + data.resize(w*h*2)：4K 下等于每帧一次十几 MB
+     * 的分配与清零（每秒 30 次）。改成池化复用 —— 生产者（解码线程 / 彩条）
+     * Acquire，消费者（FillVideo）用完 Release；环自身在"溢出丢最旧 / 清空"时仍是
+     * delete（那些帧本来就要丢弃，不入池）。
+     * 两个线程都会碰，用一把小锁保护；池满（FG_FRAME_POOL_CAP）时多余的直接 delete。
+     * 【只动内存分配，不碰时间戳与节流】：Acquire 会把帧头字段复位，生产者随后
+     * 照旧写 pts/dts/格式，语义与 new 出来的新帧一致。 */
+    std::mutex                 m_poolMx;
+    std::vector<FgVideoFrame*> m_pool;
+    FgVideoFrame* AcquireVideoFrame();
+    void          ReleaseVideoFrame(FgVideoFrame *f);
     std::vector<uint8_t> m_audioPend;                   /* FillAudio 的块内剩余（跨窗口续取） */
     size_t               m_audioPendPos;
 

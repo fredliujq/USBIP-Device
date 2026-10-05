@@ -64,6 +64,7 @@ static const long long FG_AUDIO_MAX_SILENCE_US = 600000;
  * 声音侧必须同步压住，否则一开播就错开一个接入窗口）。 */
 static const ULONGLONG FG_JOIN_HOLD_MS        = 300;    /* 与渲染器 IDR hold 同长 */
 static const ULONGLONG FG_JOIN_HOLD_MAX_MS    = 3000;   /* 兜底：超时不再压音频 */
+static const int      FG_FRAME_POOL_CAP   = 8;          /* 视频帧对象池上限（空闲帧个数） */
 static const long long FG_US_PER_SEC      = 1000000;   /* 微秒 */
 static const int      FG_BYTES_PER_SAMPLE = 2;         /* S16 */
 static const int      FG_DEFAULT_SAMPLES  = 44100;
@@ -81,10 +82,15 @@ struct FgAnnexB {
     int  lenSize     = 4;             /* 长度前缀字节数 */
     bool hevc        = false;         /* true = H.265(hvcC) */
     bool lenPrefixed = false;         /* extradata 表明输入是长度前缀封装 */
+    std::vector<uint8_t> scratch;     /* 起始码化的中间缓冲（复用，仅解码线程访问） */
 
     void Init(const uint8_t *ex, int n, bool isHevc);
     bool IsAnnexB(const uint8_t *d, int n) const;
-    std::vector<uint8_t> Convert(const uint8_t *d, int n, bool bKey);
+    /* 组装结果【直接写进 out】并复用 out 的容量 —— 调用方传进来的是环里那个
+     * 复用帧的缓冲（对象池），这里不再每帧新建 vector 再 swap/拷贝。
+     * 语义与原来返回 vector 的版本一致：① AUD 每 AU 一个；② 参数集只在关键帧
+     * 且未内联时插入；③ 结果 = AUD +[参数集]+ 码流。out 会被整体覆盖。 */
+    void Convert(const uint8_t *d, int n, bool bKey, std::vector<uint8_t> &out);
 };
 
 /* 丢旧保新的有界样本环（容量按条目数） */

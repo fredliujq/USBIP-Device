@@ -212,11 +212,13 @@ bool FgAnnexB::IsAnnexB(const uint8_t *d, int n) const
     return n >= 4 && d[0]==0 && d[1]==0 && (d[2]==1 || (d[2]==0 && d[3]==1));
 }
 
-std::vector<uint8_t> FgAnnexB::Convert(const uint8_t *d, int n, bool bKey)
+void FgAnnexB::Convert(const uint8_t *d, int n, bool bKey, std::vector<uint8_t> &out)
 {
     /* ① 起始码化。lenPrefixed 由 extradata 判定（mp4/mkv），非长度前缀的
-     *    容器（TS / 裸流）才用启发式 —— 见结构注释里的"坑"。 */
-    std::vector<uint8_t> au;
+     *    容器（TS / 裸流）才用启发式 —— 见结构注释里的"坑"。
+     *    中间缓冲用成员 scratch（复用容量，避免每帧新建 vector）。 */
+    std::vector<uint8_t> &au = scratch;
+    au.clear();
     if (lenPrefixed) {
         LengthToAnnexB(d, n, lenSize, au);
         if (au.empty()) au.assign(d, d + n);
@@ -233,8 +235,10 @@ std::vector<uint8_t> FgAnnexB::Convert(const uint8_t *d, int n, bool bKey)
 
     /* ③ 组装访问单元：AUD +（关键帧且未内联时）参数集 + 码流
      *    AUD 每个 AU 一个 —— UVC 帧基格式靠它划 AU 边界。缺了它，
-     *    VLC 在 avcodec 前强制插的 packetizer 切不出 AU，直接解不出图。 */
-    std::vector<uint8_t> out;
+     *    VLC 在 avcodec 前强制插的 packetizer 切不出 AU，直接解不出图。
+     *    out 是调用方复用的缓冲：clear() 只清长度、容量留着。 */
+    out.clear();
+    out.reserve(au.size() + paramSets.size() + 8);
     PutStartCode(out);
     if (hevc) {
         out.push_back(0x46);                    /* (35<<1)：AUD nal_unit_type = 35 */
@@ -247,7 +251,6 @@ std::vector<uint8_t> FgAnnexB::Convert(const uint8_t *d, int n, bool bKey)
     if (bKey && !AuHasParamSets(au, hevc) && !paramSets.empty())
         out.insert(out.end(), paramSets.begin(), paramSets.end());
     out.insert(out.end(), au.begin(), au.end());
-    return out;
 }
 
 /* ==================== FgRing ==================== */
@@ -338,7 +341,11 @@ CCompositeSource::CCompositeSource()
     m_lastPopPtsUs = 0; m_lastPopDtsUs = 0; m_wasActive = false;
 }
 
-CCompositeSource::~CCompositeSource() { StopPlay(); }
+CCompositeSource::~CCompositeSource()
+{
+    StopPlay();                       /* 线程已 join，此后才动 pkt / 池 */
+    if (pkt) { av_packet_free(&pkt); pkt = nullptr; }
+}
 
 void CCompositeSource::GetOutVideoHeader(FgVideoHeader &h) { h = m_outVideo; }
 void CCompositeSource::SetOutVideoHeader(const FgVideoHeader &h) { m_outVideo = h; }
@@ -435,7 +442,9 @@ void CCompositeSource::CloseFile()
     if (vctx) { avcodec_free_context(&vctx); vctx = nullptr; }
     if (actx) { avcodec_free_context(&actx); actx = nullptr; }
     if (frame) { av_frame_free(&frame); frame = nullptr; }
-    if (pkt) { av_packet_free(&pkt); pkt = nullptr; }
+    /* 【pkt 不在这里释放】它是解码线程复用的读包（成员），而本函数会在解码线程里
+     * 被调用（文件末尾 NextFile）—— 在这里 free 会让循环里的 unref 踩已释放内存。
+     * 由析构函数（线程已 join）负责释放。 */
     if (sws) { sws_freeContext(sws); sws = nullptr; }
     if (swr) { swr_free(&swr); swr = nullptr; }
     swrDirty = true;
@@ -460,11 +469,47 @@ void CCompositeSource::CloseFile()
     m_micActive.store(false, std::memory_order_relaxed);
     m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);
     m_lastDecodedAudioUs.store(0, std::memory_order_relaxed);
+    /* 帧对象池随源一起释放（停播后不必再占着几帧内存；换文件时重建 1~2 帧，
+     * 不是每帧代价）。锁内取走再在锁外 delete，避免持锁做释放。 */
+    {
+        std::vector<FgVideoFrame*> drop;
+        {
+            std::lock_guard<std::mutex> lk(m_poolMx);
+            drop.swap(m_pool);
+        }
+        for (FgVideoFrame *p : drop) delete p;
+    }
+}
+
+/* ==================== 视频帧对象池 ==================== */
+
+FgVideoFrame* CCompositeSource::AcquireVideoFrame()
+{
+    FgVideoFrame *f = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(m_poolMx);
+        if (!m_pool.empty()) { f = m_pool.back(); m_pool.pop_back(); }
+    }
+    if (f == nullptr) return new FgVideoFrame();
+    /* 帧头字段必须复位：池里的帧还带着上一轮的 pts / 格式标志，不复位会让
+     * FillVideo 按旧格式或旧时间戳处理（例如把解码帧当成彩条帧直送）。 */
+    f->ptsUs = 0; f->dtsUs = 0; f->bKey = false;
+    f->w = 0; f->h = 0; f->outFmt = -1; f->srcFmt = -1;
+    return f;                       /* data 保持不动：生产者会重新填内容与长度 */
+}
+
+void CCompositeSource::ReleaseVideoFrame(FgVideoFrame *f)
+{
+    if (f == nullptr) return;
+    f->data.clear();                /* 只清长度，容量留给下一帧复用（关键） */
+    std::lock_guard<std::mutex> lk(m_poolMx);
+    if (m_pool.size() < (size_t)FG_FRAME_POOL_CAP) m_pool.push_back(f);
+    else delete f;
 }
 
 bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long dtsUs)
 {
-    FgVideoFrame *f = new FgVideoFrame();
+    FgVideoFrame *f = AcquireVideoFrame();
     /* 【这一包直通还是解码】单格式 = 打开时定好的 passthrough；双格式 = 主机选中
      * 的那一路是不是就是源的编码（见 UsePassthroughNow）。 */
     const bool pass = UsePassthroughNow();
@@ -478,13 +523,15 @@ bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long d
         bool key = (p->flags & AV_PKT_FLAG_KEY) != 0;
         if (!key && !annexb.lenPrefixed)
             key = PacketHasKeyNal(p->data, p->size, codecV == FgCodec_H265);
-        std::vector<uint8_t> ab = annexb.Convert(p->data, p->size, key);
-        f->data.swap(ab); f->bKey = key;
+        /* 组装结果【直接写进 f->data】（它来自对象池，容量可复用）——
+         * 不再每帧新建一个 vector 再 swap 过来（那样等于每帧丢掉一块池缓冲）。 */
+        annexb.Convert(p->data, p->size, key, f->data);
+        f->bKey = key;
         f->srcFmt = m_srcFmt;                 /* 自带格式 = 源编码（H.264 / H.265） */
     } else {
-        if (vctx == nullptr) { delete f; return false; }
-        if (avcodec_send_packet(vctx, p) < 0) { delete f; return false; }
-        if (avcodec_receive_frame(vctx, frame) < 0) { delete f; return false; }
+        if (vctx == nullptr) { ReleaseVideoFrame(f); return false; }
+        if (avcodec_send_packet(vctx, p) < 0) { ReleaseVideoFrame(f); return false; }
+        if (avcodec_receive_frame(vctx, frame) < 0) { ReleaseVideoFrame(f); return false; }
         int w = frame->width, h = frame->height;
         f->data.resize((size_t)w * h * 2);
         /* 解码输出多为 YUV420P（平面格式），必须转成 UVC 需要的 YUY2
@@ -495,7 +542,7 @@ bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long d
                                  w, h, AV_PIX_FMT_YUYV422,
                                  SWS_BILINEAR, nullptr, nullptr, nullptr);
             swsW = w; swsH = h; swsFmt = frame->format;
-            if (sws == nullptr) { av_frame_unref(frame); delete f; return false; }
+            if (sws == nullptr) { av_frame_unref(frame); ReleaseVideoFrame(f); return false; }
         }
         uint8_t *dst[1] = { f->data.data() };
         int dstStride[1] = { w * 2 };
@@ -586,10 +633,14 @@ void CCompositeSource::DecodeLoop()
             continue;
         }
 
-        AVPacket *p = av_packet_alloc();
+        /* 【读包复用】pkt 是成员，每轮 unref 后再用 —— 原来每包 av_packet_alloc/free
+         * 一次（每秒几十次堆分配 + 缓冲分配）。 */
+        if (pkt == nullptr) pkt = av_packet_alloc();
+        if (pkt == nullptr) break;
+        AVPacket *p = pkt;
+        av_packet_unref(p);
         int r = av_read_frame(fmt, p);
         if (r < 0) {
-            av_packet_free(&p);
             if (!quit) {
                 /* 文件播完：切列表里下一个（只有一个文件时 = 重开它，即循环）。
                  * 换成单文件 av_seek_frame 的做法是因为现在有播放列表了 —— 而
@@ -665,7 +716,7 @@ void CCompositeSource::DecodeLoop()
         }
         if (isVideo)                                  MakeVideoSample(p, ptsUs, dtsUs);
         else if (isAudio)                             MakeAudioSample(p, ptsUs);
-        av_packet_free(&p);
+        av_packet_unref(p);           /* 复用成员包：解引用即可，不释放（见 DecodeLoop 开头） */
     }
     m_qVideo.Clear(); m_qAudio.Clear();
 }
@@ -731,7 +782,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         const bool stale = (f->dtsUs + FG_VIDEO_STALE_US < audioUs);   /* 用解码序判定 */
         if (!fRef) {
             if (!stale) break;
-            delete f;
+            ReleaseVideoFrame(f);
             f = m_qVideo.Pop(0);
             continue;
         }
@@ -739,7 +790,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         if (m_needKey && !f->bKey) {
             SrcLog("[vdrop] dts=%lld pts=%lld audioUs=%lld stale=%d\n",
                    f->dtsUs, f->ptsUs, audioUs, (int)stale);
-            delete f; f = m_qVideo.Pop(0); continue;
+            ReleaseVideoFrame(f); f = m_qVideo.Pop(0); continue;
         }
         m_needKey = false;
         break;
@@ -762,7 +813,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         /* 直送：格式已经对上 —— 压缩直通包、目标正好就是 YUY2 的解码帧、彩条帧
          * 都走这里（不重新编码，直通的意义就在这）。 */
         const ULONG n2 = (ULONG)f->data.size();
-        if (iBufferLen < (int)n2) { delete f; iBufferLen = 0; return 0; }
+        if (iBufferLen < (int)n2) { ReleaseVideoFrame(f); iBufferLen = 0; return 0; }
         memcpy(pBuffer, f->data.data(), n2);
         iBufferLen = (int)n2;
         h = m_outVideo;
@@ -774,7 +825,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
-        delete f;
+        ReleaseVideoFrame(f);
         return 1;
     }
 
@@ -792,15 +843,18 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         if (++m_outEncKeyLeft > fps) m_outEncKeyLeft = 0;   /* 平时每秒一个 */
 
         m_outEnc.SetOutput(m_outVideo.iWidth, m_outVideo.iHeight, fps, tgt, m_jpegQuality);
-        std::vector<uint8_t> enc;
-        int  encFmt = tgt;
-        bool encKey = false;
-        if (!m_outEnc.Encode(f->data.data(), f->data.size(), wantKey, enc, encFmt, encKey)) {
-            delete f; iBufferLen = 0; return 0;
+        int    encFmt = tgt;
+        bool   encKey = false;
+        size_t encLen = 0;
+        /* 【直接编进 pBuffer】不再经局部 vector 中转（原来"编进 vector → 再 memcpy
+         * 到 pBuffer"）。MJPEG 由 MjpegEncoder 直接写进 pBuffer；H.264/H.265 组装完
+         * 拷一次（组装必须在库内缓冲里做）。pBuffer 装不下时返回 false，
+         * 由这里维持上一画面。 */
+        if (!m_outEnc.EncodeTo(f->data.data(), f->data.size(), wantKey,
+                              pBuffer, (size_t)iBufferLen, encLen, encFmt, encKey)) {
+            ReleaseVideoFrame(f); iBufferLen = 0; return 0;
         }
-        if (iBufferLen < (int)enc.size()) { delete f; iBufferLen = 0; return 0; }
-        memcpy(pBuffer, enc.data(), enc.size());
-        iBufferLen = (int)enc.size();
+        iBufferLen = (int)encLen;
         h = m_outVideo;
         h.eFormat   = encFmt;
         h.iBitCount = 0;                       /* 压缩格式位深一律 0 */
@@ -810,13 +864,13 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
-        delete f;
+        ReleaseVideoFrame(f);
         return 1;
     }
 
     /* 压缩包，但目标换成了另一路 —— 主机刚 COMMIT 换路时的过渡帧（解码线程还没按
      * 新目标产出）。丢掉，等新形态的帧；渲染器维持上一画面，不会花屏也不会黑屏。 */
-    delete f;
+    ReleaseVideoFrame(f);
     iBufferLen = 0;
     return 0;
 }
@@ -1189,7 +1243,7 @@ bool CCompositeSource::TakeColorbarFrame()
     m_bar.SetOutput(m_outVideo.iWidth, m_outVideo.iHeight, fps, tgt);
 
     const auto now = clock::now();
-    FgVideoFrame *f = new FgVideoFrame();
+    FgVideoFrame *f = AcquireVideoFrame();      /* 对象池复用（见 AcquireVideoFrame） */
     bool key = false;
     int  fmt = FgVF_YUY2;
     if (m_bar.Take(f->data, key, fmt)) {
@@ -1203,7 +1257,7 @@ bool CCompositeSource::TakeColorbarFrame()
          * PushWait 满时等空位（quit 置位即退出），与直通路径同一套做法。 */
         m_qVideo.PushWait(f, quit);
     } else {
-        delete f;
+        ReleaseVideoFrame(f);
     }
 
     /* 节拍到下一帧（按绝对时刻累计；落后就丢拍，不追赶） */
