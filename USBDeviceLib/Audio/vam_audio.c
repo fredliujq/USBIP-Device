@@ -88,6 +88,11 @@ typedef struct _MicSlot {
     ULONG            pushFailCount;    /* 本窗口内失败次数 */
     LONG             pushFailLast;     /* 最近一次错误码 */
     ULONGLONG        pushFailFirstMs;  /* 本窗口首次失败时刻（GetTickCount64） */
+    /* PULL 配量（按墙钟，见 ISO_FETCH 处理）：本次开流的墙钟起点与已交字节。
+     * 索取频率实测只有约 660 次/秒（不是 1000），固定"每次一包"会少交 1/3。 */
+    LONGLONG         pullStartQpc;
+    LONGLONG         pullFreq;         /* 0 = 本段还没起算 */
+    ULONGLONG        pullDelivered;    /* 本次开流已交出的字节 */
     volatile LONG    streaming;
     volatile LONG    quit;
     HANDLE           hBus;
@@ -170,19 +175,30 @@ static ULONG MicGenPcm(MicSlot *s, UCHAR *dst, ULONG bytes)
     /* 音量只在这一处读：推流线程独占读，VCamMicSetVolume 在锁内写 LONG，
      * Windows 上 4 字节对齐读写是原子的，取到旧值/新值都无害。 */
     const LONG vol = s->volume;
+    ULONG got = 0;
 
     if (s->pcmFn != NULL) {
-        int n = s->pcmFn(s->pcmCtx, dst, (int)bytes);
-        if (n > 0) {
-            if (n < (int)bytes)
-                memset(dst + n, 0, bytes - (size_t)n);
-            ApplyMicVolume((SHORT *)dst, bytes / 2, vol);
-            return bytes;
+        /* 【循环取，别只取一次】提供者的语义是"出一段、返回实际字节数、
+         * 不够【不补静音冒充内容】"（见 composite_source.h 的取数语义）——
+         * 它按自己的分片粒度给数（实测一次可能只给几毫秒）。只调一次的话，
+         * 差额会被补成静音 → 听感断续（"一卡一卡的"）。
+         * 这里反复取到填满为止；某次返回 0 = 它当前确实没内容，才补静音。 */
+        int guard = 0;
+        while (got < bytes && guard++ < 64) {
+            int n = s->pcmFn(s->pcmCtx, dst + got, (int)(bytes - got));
+            if (n <= 0) break;
+            got += (ULONG)n;
         }
+        if (got > 0)
+            ApplyMicVolume((SHORT *)dst, (LONG)(got / 2), vol);
+        if (got < bytes)
+            memset(dst + got, 0, bytes - (size_t)got);
+        /* 返回值 = 提供者【实际】给了多少（dst 里剩下的已补静音），排查时可用 */
+        return got;
     }
 
     memset(dst, 0, bytes);                 /* 静音兜底 */
-    return bytes;
+    return 0;
 }
 
 /* ---- 等时推送 ---- */
@@ -362,6 +378,13 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
             if (evt.Setup[1] == 0x0B) {              /* SET_INTERFACE */
                 UCHAR alt = evt.Setup[2];
                 LONG was = InterlockedExchange(&s->streaming, alt >= 1 ? 1 : 0);
+                /* 每次开播重置 PULL 配量的起点：pullFreq = 0 让下一次索取重新起算
+                 * 墙钟起点与已交字节（不重置的话，下次开播会把关播那段时间算成欠账，
+                 * 一口气猛补一大段 —— 声音瞬间跳/爆）。 */
+                if (alt >= 1 && was == 0) {
+                    s->pullFreq = 0;
+                    s->pullDelivered = 0;
+                }
                 VcamReply(s->hEvt, s->port, evt.Seq, 0, NULL, 0);
                 /* wIndex = 接口号：能看出 Windows 是否碰到了 AudioStreaming(接口1)。
                  * 只出现 if=0 就说明流接口根本没交给 usbaudio.sys。
@@ -450,15 +473,52 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
         } else if (evt.Kind == VCAM_APP_EVT_DATA_OUT) {
             VcamReply(s->hEvt, s->port, evt.Seq, 0, NULL, 0);
         } else if (evt.Kind == VCAM_APP_EVT_ISO_FETCH) {
-            /* PULL 模式：驱动按 URB 索取数据 */
+            /* PULL 模式：驱动按 URB 索取数据。
+             * 【按墙钟配量，不要"每次固定一包"】实测（44.1kHz/2ch/16bit 环境）：
+             *   · Capacity 恒为 0（驱动不报"本 URB 能装多少字节"）；
+             *   · 索取频率只有约 660 次/秒，不是 1000 次/秒。
+             * 若每次固定交 1ms（=176 B），交出量只有 660×176 ≈ 116 KB/s，而应有
+             * 176400 B/s —— 主机每 3 个包就有 1 个收不满，听感就是"一卡一卡的"
+             * （PULL 实测症状，实供 = 实交，说明不是提供者的问题）。
+             * 所以按【真实经过时间】算应交总量，本次给"应交 − 已交"：索取快时每包
+             * 接近 1ms，索取慢时自动一次多给几包，平均速率恒定在设备采样率上。 */
             if (evt.DataLen >= sizeof(MIC_ISO_FETCH_DATA)) {
                 const MIC_ISO_FETCH_DATA *fd = (const MIC_ISO_FETCH_DATA *)evt.Data;
-                UCHAR buf[1024];
-                ULONG want = fd->Capacity;
-                if (want == 0 || want > sizeof(buf)) want = s->bytesPerMs;
-                if (want > sizeof(buf)) want = sizeof(buf);
+                UCHAR buf[8192];
+                const ULONG frameBytes  = s->ch * (s->bits / 8UL);
+                /* 单次上限 = 驱动槽位大小（ATTACH 时的 MaxTransferBytes） */
+                const ULONG maxPerFetch = s->bytesPerMs * 8UL + 64UL;
+                ULONG want = s->bytesPerMs;
+
+                /* 本次开流起算（streaming 0->1 时 pullFreq 已清零） */
+                if (s->pullFreq == 0) {
+                    LARGE_INTEGER q0, f0;
+                    QueryPerformanceCounter(&q0);
+                    QueryPerformanceFrequency(&f0);
+                    s->pullStartQpc  = q0.QuadPart;
+                    s->pullFreq      = (f0.QuadPart > 0) ? f0.QuadPart : 1000LL;
+                    s->pullDelivered = 0;
+                }
+                if (InterlockedCompareExchange(&s->streaming, 0, 0)) {
+                    LARGE_INTEGER q;
+                    const ULONGLONG bps = (ULONGLONG)s->rate * s->ch * (s->bits / 8UL);
+                    ULONGLONG us, target;
+                    QueryPerformanceCounter(&q);
+                    us = (ULONGLONG)((q.QuadPart - s->pullStartQpc) * 1000000LL / s->pullFreq);
+                    target = us * bps / 1000000ULL;
+                    want = (target > s->pullDelivered) ? (ULONG)(target - s->pullDelivered) : 0;
+                    /* 至少 1 个包：交 0 字节 = 空包 = 断音（宁可略多，驱动的槽位缓冲
+                     * 能吸收轻微的过量，下一次的欠账会自动变负、少交回来） */
+                    if (want < s->bytesPerMs)      want = s->bytesPerMs;
+                    if (want > maxPerFetch)        want = maxPerFetch;
+                    if (want > (ULONG)sizeof(buf)) want = sizeof(buf);
+                    if (frameBytes > 0)            want -= want % frameBytes;  /* 半帧 = 整条流错位 */
+                    if (want == 0)                 want = s->bytesPerMs;
+                }
+
                 if (InterlockedCompareExchange(&s->streaming, 0, 0)) {
                     MicGenPcm(s, buf, want);
+                    s->pullDelivered += want;
                     MicProvideIso(s, fd->Seq, buf, want);
                 } else {
                     MicProvideIso(s, fd->Seq, NULL, 0);   /* 没开流：交空包 */
