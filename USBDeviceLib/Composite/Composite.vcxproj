@@ -120,14 +120,15 @@ copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
   <!-- 按 FilterGraph 的模块划分拆文件：
-         CompositeSource  = 源（解封装/解码/双环/主时钟/取数）
-         CompositeUvcSink = 推流，照搬 Filters\Renderers\UvcSink
-         CompositeMjpeg   = MJPEG 编码，照搬 Filters\Effects\MjpegEncode
-         CompositeInternal= 三模块共用的内部类型与常量 -->
+        CompositeSource  = 源（解封装/解码/双环/主时钟/取数）
+        CompositeUvcSink = 推流，照搬 Filters\Renderers\UvcSink
+        CompositeEncoder = 按格式编码（MJPEG/H.264/H.265 全部走共用库 MediaCommon）
+        CompositeInternal= 三模块共用的内部类型与常量
+        注：库内原先自备的 MJPEG 编码模块（CompositeMjpeg）已删除，
+            一律用 MediaCommon 的 MjpegEncoder（参数清单见 SDK\Include\MjpegEncoder.h）。 -->
   <ItemGroup>
     <ClCompile Include="CompositeSource.cpp" />
     <ClCompile Include="CompositeUvcSink.cpp" />
-    <ClCompile Include="CompositeMjpeg.cpp" />
     <ClCompile Include="CompositeColorbar.cpp" />
     <ClCompile Include="CompositeEncoder.cpp" />
   </ItemGroup>
@@ -137,7 +138,6 @@ copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</
     <ClInclude Include="CompositeEncoder.h" />
     <ClInclude Include="CompositeInternal.h" />
     <ClInclude Include="CompositeUvcSink.h" />
-    <ClInclude Include="CompositeMjpeg.h" />
     <ClInclude Include="..\SDK\Include\composite_source.h" />
   </ItemGroup>
 </Project>

@@ -17,10 +17,11 @@
 #pragma once
 /* 公共类型 / 常量在 CompositeInternal.h（三个模块共用，避免互相包含） */
 #include "CompositeInternal.h"
-/* 子模块：推流（= UvcSink）与 MJPEG 编码（= MjpegEncode），各照搬 FilterGraph
- * 对应模块，本类只管"源"：解封装 / 解码 / 双环 / 主时钟 / 取数。 */
+/* 子模块：推流（= UvcSink）与编码（共用库 MjpegEncoder / H264 / H265），
+ * 本类只管"源"：解封装 / 解码 / 双环 / 主时钟 / 取数。
+ * 【库内不再有 MJPEG 编码模块】原先那份 CompositeMjpeg 已删除，MJPEG 一律走
+ * MediaCommon 的 MjpegEncoder（参数清单见 MjpegEncoder.h）。 */
 #include "CompositeUvcSink.h"
-#include "CompositeMjpeg.h"
 #include "CompositeColorbar.h"
 
 /* ---- 核心：解封装 + 解码 + 双环 + 推流同步 ----
@@ -129,7 +130,7 @@ private:
      * GOP 才出图；平时每秒一个 IDR/IRAP，中间用 P 帧。 */
     int  m_outEncFmt = -1;        /* 上一次编码用的格式（-1 = 还没编过） */
     int  m_outEncKeyLeft = 0;     /* >0 = 还差这么多帧才到下一个关键帧 */
-    int  m_jpegQuality = FG_JPEG_DEFAULT_QUALITY;
+    int  m_jpegQuality = MJPEG_DEFAULT_QUALITY;   /* 全工程一份，见 MjpegEncoder.h */
     /* ---- 子模块 ---- */
     CCompositeSink   m_sink;      /* 推流（= UvcSink） */
     CCompositeColorbar m_bar;     /* 彩条源（= Camera 库的 TakeColorbar） */

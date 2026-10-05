@@ -145,7 +145,7 @@ void CCompositeEncoder::SetOutput(int w, int h, int fps, int eFormat, int mjpegQ
     if (w != m_w || h != m_h || eFormat != m_fmt) {
         /* 尺寸或格式变了：编码器必须重开（分辨率写死在上下文里），
          * 参数集也要重新提取（H.264/H.265）。 */
-        m_mjpeg.FreeCtx();
+        m_mjpeg.close();
         m_h264.close();
         m_h265.close();
         m_paramSets.clear();
@@ -155,12 +155,16 @@ void CCompositeEncoder::SetOutput(int w, int h, int fps, int eFormat, int mjpegQ
     m_w = w; m_h = h;
     if (fps > 0) m_fps = fps;
     m_fmt = eFormat;
-    if (mjpegQuality > 0 && mjpegQuality <= 100) m_quality = mjpegQuality;
+    /* 质量变了也要重开 MJPEG：qmin/qmax 是 open 时定下的，运行中不会变 */
+    if (mjpegQuality > 0 && mjpegQuality <= 100 && mjpegQuality != m_quality) {
+        m_quality = mjpegQuality;
+        m_mjpeg.close();
+    }
 }
 
 void CCompositeEncoder::Reset()
 {
-    m_mjpeg.FreeCtx();
+    m_mjpeg.close();
     m_h264.close();
     m_h265.close();
     m_paramSets.clear();
@@ -183,19 +187,21 @@ bool CCompositeEncoder::Encode(const uint8_t *yuy2, size_t n, bool wantKey,
     }
 
     if (m_fmt == FgVF_MJPEG) {
-        /* 原地编码：输入 YUY2 缓冲进、JPEG 出（调用方给的 n 是缓冲容量上界）。
-         * 这里必须拷一份到自己的缓冲，不能改调用方的数据。 */
+        /* MJPEG 走【共用库】的 MjpegEncoder（MediaCommon）：与 camera / Usbip /
+         * frame_source / 彩条回退同一份实现、同一套参数（见 MjpegEncoder.h 的参数
+         * 清单），库内不再自备一份编码器。
+         * 【直接编进 out】：encode() 内部自己从调用方的 YUY2 做 sws 转换 ——
+         * 不需要先整帧拷进 m_enc，也省掉原先 out.assign 那一次全帧拷贝。 */
         const size_t need = (size_t)m_w * (size_t)m_h * 2;
         if (n < need) return false;
+        if (!m_mjpeg.isOpen() && !m_mjpeg.open(m_w, m_h, m_quality)) return false;
+        /* 输出缓冲【复用成员 m_enc】：每帧换一个新缓冲 = 每次十几 MB 的分配/清零
+         * （out 是调用方每帧新建的局部 vector）。4:2:0 的 JPEG 远小于 YUY2 原帧，
+         * need 只是上界；encode() 装不下会返回 0（本帧丢弃，调用方维持上一画面）。 */
         if (m_enc.size() < need) m_enc.resize(need);
-        memcpy(m_enc.data(), yuy2, need);
-        int len = (int)need;
-        FgVideoHeader h;
-        memset(&h, 0, sizeof(h));
-        h.iWidth = m_w; h.iHeight = m_h; h.iFps = m_fps; h.eFormat = FgVF_YUY2;
-        if (m_mjpeg.MakeEffect(m_enc.data(), len, h) != 1) return false;
-        if (len <= 0) return false;
-        out.assign(m_enc.begin(), m_enc.begin() + len);
+        const size_t len = m_mjpeg.encode(yuy2, m_enc.data(), m_enc.size());
+        if (len == 0) return false;
+        out.assign(m_enc.begin(), m_enc.begin() + (std::ptrdiff_t)len);
         outFmt = FgVF_MJPEG;
         isKey  = true;                       /* JPEG 每帧独立 */
         return true;

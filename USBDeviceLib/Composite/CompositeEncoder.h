@@ -6,17 +6,18 @@
  *     由库把解码出的 YUY2 编成选定格式（H.264 / H.265 / MJPEG / 原样 YUY2）。
  * 两处都是"拿一帧 YUY2，编成目标格式"，所以做成一份，避免两套编码与 AU 组装。
  *
- * 编码实现走 MediaCommon（H264Encoder / H265Encoder / MjpegEncoder）：
+ * 编码实现【全部走 MediaCommon（共用库）】：
  *   YUY2          → 原样（不编，直接拷贝）
- *   MJPEG         → 库内 MJPEG 模块（CompositeMjpeg，YUY2 → baseline JPEG）
- *   H.264 / H.265 → MediaCommon 编码器 + "AUD + 仅关键帧内联参数集"的访问单元组装
+ *   MJPEG         → 共用库 MjpegEncoder（与 camera / Usbip / frame_source 同一份实现、
+ *                   同一套参数；原先库内自备的 CompositeMjpeg 已删除）
+ *   H.264 / H.265 → 共用库编码器 + "AUD + 仅关键帧内联参数集"的访问单元组装
  *
- * 尺寸或目标格式变化时会重开编码器（分辨率写死在编码器上下文里）；
- * Reset() 释放全部编码器（关源 / 关流时调用）。
+ * 尺寸 / 目标格式 / MJPEG 质量变化时会重开编码器（分辨率与 qmin/qmax 都写死在
+ * 编码器上下文里）；Reset() 释放全部编码器（关源 / 关流时调用）。
  */
 #pragma once
 #include "CompositeInternal.h"
-#include "CompositeMjpeg.h"
+#include "MjpegEncoder.h"
 #include "H264Encoder.h"
 #include "H265Encoder.h"
 
@@ -47,15 +48,15 @@ private:
 
     int  m_w = 0, m_h = 0, m_fps = 30;
     int  m_fmt = FgVF_YUY2;
-    int  m_quality = FG_JPEG_DEFAULT_QUALITY;
+    int  m_quality = MJPEG_DEFAULT_QUALITY;      /* 默认档见 MjpegEncoder.h（全工程一份） */
     bool m_firstFrame = true;                    /* 本轮首帧：参数集必须内联 */
 
-    std::vector<uint8_t> m_enc;                  /* 编码输出缓冲（复用） */
+    std::vector<uint8_t> m_enc;                  /* H.264/H.265 编码输出缓冲（复用） */
     std::vector<uint8_t> m_au;                   /* 组装好的访问单元 */
     std::vector<uint8_t> m_paramSets;            /* H.264 SPS/PPS（Annex-B，含起始码） */
     std::vector<uint8_t> m_paramSets265;         /* H.265 VPS/SPS/PPS */
 
-    CCompositeMjpeg m_mjpeg;
+    MjpegEncoder    m_mjpeg;                     /* 共用库（MediaCommon） */
     H264Encoder     m_h264;
     H265Encoder     m_h265;
 };

@@ -79,21 +79,11 @@ bool MjpegEncoder::open(int width, int height, int quality)
     im.ctx->pix_fmt    = AV_PIX_FMT_YUV420P;
     im.ctx->color_range = AVCOL_RANGE_JPEG;
 
-    // JPEG "quality": map 0..100 to a constant quantizer scale (lower =
-    // better). This FFmpeg build IGNORES priv_data "q", global_quality and
-    // "qscale" options (verified with qtest.cpp) -- the ONLY thing that
-    // actually changes MJPEG output is qmin/qmax. Setting qmin=qmax=N forces
-    // a constant JPEG quantizer in 1..31.
-    //
-    // BUG FIX: 原算式 2 + (100-quality)*9/100 实际只能产出 2..11
-    // （quality=0 时 q=2+9=11），与注释声明的 1..31 不符 —— 等于把
-    // "quality=85" 映射成 q=3（近无损）。1080p 下 q=3 的单帧可达几百 KB，
-    // 而 UVC 的 dwMaxPayloadTransferSize 只有 3072 字节，一帧要切上百个
-    // ISO 包；在一个帧周期（33ms）内排不完，就会被下一帧覆盖，主机永远
-    // 组不出一个完整帧 → 虚拟摄像头黑屏。
-    // 这也是"单格式 MJPEG 正常、双格式 MJPEG 黑屏"的原因：单格式走
-    // frame_source 直出（实测 53~81 KB），双格式才走本编码器重编码。
-    // 现按注释声明的真实范围映射：quality=100->q1, 85->q5, 60->q13, 0->q31。
+    // JPEG 质量：0..100 → 恒定量化值 qmin=qmax=n（越小越清晰）。
+    // 【这个 FFmpeg build 只认 qmin/qmax】：priv_data 的 "q"、global_quality、
+    // "qscale" 改了都不影响输出（实测过，只有 qmin/qmax 会变）。
+    // 映射覆盖 JPEG 量化表的整个 1..31：Q=100→1、85→5、60→13、0→31。
+    // 全工程共用这一个口径（参数清单见 MjpegEncoder.h；复合库也用它，不再自备一份）。
     int q = 1 + (100 - quality) * 30 / 100;
     if (q < 1)  q = 1;
     if (q > 31) q = 31;
@@ -168,9 +158,10 @@ size_t MjpegEncoder::encode(const uint8_t* yuy2, uint8_t* out, size_t outCap)
 
     im.frame->pts = im.pts++;   // strictly increasing timestamps
 
+    // 复用同一个 AVPacket，但【不要】每帧 av_new_packet(outCap)：
+    // 那是按调用方给的容量（4K 下十几 MB）每帧白分配一次，输出根本用不到那么大。
+    // unref 后交给 avcodec_receive_packet，由 libavcodec 按实际大小分配。
     av_packet_unref(im.pkt);
-    if (av_new_packet(im.pkt, (int)outCap) < 0)
-        return 0;
 
     int sendRet = avcodec_send_frame(im.ctx, im.frame);
     size_t len = 0;
