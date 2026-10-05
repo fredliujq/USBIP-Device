@@ -12,6 +12,10 @@
 #include "CompositeInternal.h"
 #include "CompositeEncoder.h"
 
+extern "C" {
+#include "colorbar.h"     /* colorbar_t（彩条生成器，符号由 MediaCommon 提供） */
+}
+
 class CCompositeColorbar
 {
 public:
@@ -20,9 +24,10 @@ public:
     void SetMjpegQuality(int q);
     void Reset();                                     /* 帧号归零 + 释放编码器 */
 
-    /* 产出"当前这一帧"：out 收数据（YUY2 原始帧或压缩码流），key 收关键帧标志，
-     * fmt 收本帧的输出格式（FgVF_*）。返回 false = 本帧没出来（编码器不给数据）。 */
-    bool Take(std::vector<uint8_t> &out, bool &key, int &fmt);
+    /* 产出"当前这一帧"：out 是【缓冲】（复用，容量不收缩）、outLen 收有效长度
+     * （读数据必须用 outLen，不要用 out.size()）；key 收关键帧标志，fmt 收本帧输出
+     * 格式（FgVF_*）。返回 false = 本帧没出来（编码器不给数据）。 */
+    bool Take(std::vector<uint8_t> &out, size_t &outLen, bool &key, int &fmt);
 
 private:
     int      m_w = 0, m_h = 0, m_fps = 30;
@@ -34,4 +39,8 @@ private:
 
     std::vector<uint8_t> m_yuy2;                      /* 当前帧彩条（YUY2） */
     CCompositeEncoder    m_enc;                       /* 按格式编码（与双格式出口共用） */
+    /* 彩条生成器：只存宽/高/帧大小（无内部状态），存成成员、尺寸变了才重 init */
+    colorbar_t           m_cb{};
+    bool                 m_cbReady = false;
+    int                  m_cbW = 0, m_cbH = 0;
 };

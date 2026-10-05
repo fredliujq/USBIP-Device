@@ -32,18 +32,13 @@ public:
 
     int  Format() const { return m_fmt; }
 
-    /* 把一帧 YUY2（n 字节）编成目标格式。
+    /* 把一帧 YUY2（n 字节）编成目标格式，【直接写进调用方缓冲】。
      *   wantKey 只在 H.264 / H.265 有意义（强制 IDR / IRAP）；YUY2 与 MJPEG
      *   每帧独立，恒为关键帧，调用方不必关心。
-     * 返回 true 时 out 收数据（outFmt 收本帧实际格式 = 目标格式），
-     * isKey 收关键帧标志；返回 false = 本帧没出来（编码器不给数据 / 尺寸非法），
-     * 调用方应维持上一画面，【绝不能】把未编码的 YUY2 当压缩帧送出去。 */
-    bool Encode(const uint8_t *yuy2, size_t n, bool wantKey,
-                std::vector<uint8_t> &out, int &outFmt, bool &isKey);
-
-    /* 同上，但【直接写进调用方缓冲】：outCap = 容量（不够则返回 false，不截断），
-     * outLen 收实际长度。推流出口用它（省掉"编进 vector 再整帧拷走"那次拷贝）。
-     * out 会被完整覆盖。 */
+     * outCap = 缓冲容量（不够则返回 false，不截断），outLen 收实际长度（读数据用它，
+     * 不要用调用方缓冲的 size()），outFmt 收本帧实际格式，isKey 收关键帧标志。
+     * 返回 false = 本帧没出来（编码器不给数据 / 尺寸非法 / 装不下），调用方应维持
+     * 上一画面，【绝不能】把未编码的 YUY2 当压缩帧送出去。 */
     bool EncodeTo(const uint8_t *yuy2, size_t n, bool wantKey,
                   uint8_t *out, size_t outCap, size_t &outLen, int &outFmt, bool &isKey);
 

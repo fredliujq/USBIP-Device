@@ -174,22 +174,8 @@ void CCompositeEncoder::Reset()
 
 /* ==================== 编一帧 ==================== */
 
-bool CCompositeEncoder::Encode(const uint8_t *yuy2, size_t n, bool wantKey,
-                               std::vector<uint8_t> &out, int &outFmt, bool &isKey)
-{
-    /* 便利版：按上界预留 out 的容量（复用），编完再收缩到实际长度。
-     * 彩条源走这条（它的 out 是环里复用帧的 data，池化后不会每帧分配）。 */
-    if (m_w <= 0 || m_h <= 0) return false;
-    const size_t cap = (size_t)m_w * (size_t)m_h * 2;      /* 上界 = YUY2 原帧大小 */
-    if (out.size() < cap) out.resize(cap);
-    size_t len = 0;
-    if (!EncodeTo(yuy2, n, wantKey, out.data(), out.size(), len, outFmt, isKey))
-        return false;
-    out.resize(len);
-    return true;
-}
-
-/* 编一帧【直接写进调用方缓冲】。推流出口（FillVideo）用它：少一次整帧拷贝。
+/* 编一帧【直接写进调用方缓冲】。推流出口（FillVideo）与彩条源（CompositeColorbar）
+ * 都用它：少一次整帧拷贝，也不会有"按上界 resize 把缓冲清零"的浪费。
  * out 会被完整覆盖，outLen 收实际长度；容量不够返回 false（不截断，也不半帧）。 */
 bool CCompositeEncoder::EncodeTo(const uint8_t *yuy2, size_t n, bool wantKey,
                                  uint8_t *out, size_t outCap, size_t &outLen,

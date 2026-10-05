@@ -291,7 +291,10 @@ template <typename T>
 T FgRing<T>::Pop(int iWaitMs)
 {
     std::unique_lock<std::mutex> lk(mx);
-    cvPop.wait_for(lk, std::chrono::milliseconds(iWaitMs), [&]{ return !q.empty(); });
+    /* iWaitMs <= 0（取数路径每帧/每 1ms 都走这条）不碰条件变量：wait_for(0ms) 的效果
+     * 就是"锁内查一次"，直接查省掉条件变量那套开销。 */
+    if (iWaitMs > 0)
+        cvPop.wait_for(lk, std::chrono::milliseconds(iWaitMs), [&]{ return !q.empty(); });
     if (q.empty()) return nullptr;
     T v = q.front(); q.pop_front();
     cvSpace.notify_one();
@@ -472,8 +475,8 @@ void CCompositeSource::CloseFile()
     m_micActive.store(false, std::memory_order_relaxed);
     m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);
     m_lastDecodedAudioUs.store(0, std::memory_order_relaxed);
-    /* 帧对象池随源一起释放（停播后不必再占着几帧内存；换文件时重建 1~2 帧，
-     * 不是每帧代价）。锁内取走再在锁外 delete，避免持锁做释放。 */
+    /* 对象池随源一起释放（停播后不必再占着几帧内存；换文件时重建 1~2 帧，不是
+     * 每帧代价）。锁内取走、锁外 delete，避免持锁做释放。视频帧与音频块两套。 */
     {
         std::vector<FgVideoFrame*> drop;
         {
@@ -481,6 +484,14 @@ void CCompositeSource::CloseFile()
             drop.swap(m_pool);
         }
         for (FgVideoFrame *p : drop) delete p;
+    }
+    {
+        std::vector<FgAudioBlock*> drop;
+        {
+            std::lock_guard<std::mutex> lk(m_aPoolMx);
+            drop.swap(m_aPool);
+        }
+        for (FgAudioBlock *p : drop) delete p;
     }
 }
 
@@ -496,18 +507,44 @@ FgVideoFrame* CCompositeSource::AcquireVideoFrame()
     if (f == nullptr) return new FgVideoFrame();
     /* 帧头字段必须复位：池里的帧还带着上一轮的 pts / 格式标志，不复位会让
      * FillVideo 按旧格式或旧时间戳处理（例如把解码帧当成彩条帧直送）。 */
-    f->ptsUs = 0; f->dtsUs = 0; f->bKey = false;
+    f->ptsUs = 0; f->dtsUs = 0; f->bKey = false; f->len = 0;
     f->w = 0; f->h = 0; f->outFmt = -1; f->srcFmt = -1;
-    return f;                       /* data 保持不动：生产者会重新填内容与长度 */
+    return f;                       /* data 保持不动：缓冲区与它的 size 都留着复用 */
 }
 
 void CCompositeSource::ReleaseVideoFrame(FgVideoFrame *f)
 {
     if (f == nullptr) return;
-    f->data.clear();                /* 只清长度，容量留给下一帧复用（关键） */
+    /* 【不清 data，连 size 都不清】留着 size 才能让下一帧"容量够就直接写、不 resize"
+     * —— vector::resize 变大会把新增元素清零（4K 每帧 16MB），而这一帧的数据马上
+     * 会被整帧覆盖。有效长度看 FgVideoFrame::len（生产者负责写）。 */
+    f->len = 0;
     std::lock_guard<std::mutex> lk(m_poolMx);
     if (m_pool.size() < (size_t)FG_FRAME_POOL_CAP) m_pool.push_back(f);
     else delete f;
+}
+
+/* ---- 音频块对象池（块小，纯粹顺手；语义与视频池一致，但音频块的 data.size()
+ *      就是"有效长度"（TrimAudioTo / FillAudio 都按它算时长），所以这里【不清长度】：
+ *      下一帧 resize 上界时只有增量部分会被清零，随后又收缩到实际长度。 ---- */
+FgAudioBlock* CCompositeSource::AcquireAudioBlock()
+{
+    FgAudioBlock *b = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(m_aPoolMx);
+        if (!m_aPool.empty()) { b = m_aPool.back(); m_aPool.pop_back(); }
+    }
+    if (b == nullptr) return new FgAudioBlock();
+    b->ptsUs = 0;
+    return b;
+}
+
+void CCompositeSource::ReleaseAudioBlock(FgAudioBlock *b)
+{
+    if (b == nullptr) return;
+    std::lock_guard<std::mutex> lk(m_aPoolMx);
+    if (m_aPool.size() < (size_t)FG_AUDIO_RING_CAP) m_aPool.push_back(b);
+    else delete b;
 }
 
 bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long dtsUs)
@@ -529,14 +566,21 @@ bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long d
         /* 组装结果【直接写进 f->data】（它来自对象池，容量可复用）——
          * 不再每帧新建一个 vector 再 swap 过来（那样等于每帧丢掉一块池缓冲）。 */
         annexb.Convert(p->data, p->size, key, f->data);
-        f->bKey = key;
+        f->len   = f->data.size();            /* 直通帧：长度就是组装出来的 AU 大小 */
+        f->bKey  = key;
         f->srcFmt = m_srcFmt;                 /* 自带格式 = 源编码（H.264 / H.265） */
     } else {
         if (vctx == nullptr) { ReleaseVideoFrame(f); return false; }
         if (avcodec_send_packet(vctx, p) < 0) { ReleaseVideoFrame(f); return false; }
         if (avcodec_receive_frame(vctx, frame) < 0) { ReleaseVideoFrame(f); return false; }
         int w = frame->width, h = frame->height;
-        f->data.resize((size_t)w * h * 2);
+        /* 【只在容量不够时 resize】缓冲区由对象池复用：resize 变大会把新增元素清零
+         * （4K 每帧 16MB），而下面 sws_scale 会整帧写满 —— 有效长度记在 f->len。 */
+        {
+            const size_t need = (size_t)w * h * 2;
+            if (f->data.size() < need) f->data.resize(need);
+            f->len = need;
+        }
         /* 解码输出多为 YUV420P（平面格式），必须转成 UVC 需要的 YUY2
          * （打包格式）—— 之前直接把 Y 平面当 YUY2 拷，画面是花的。 */
         if (sws == nullptr || swsW != w || swsH != h || swsFmt != frame->format) {
@@ -582,13 +626,13 @@ bool CCompositeSource::MakeAudioSample(AVPacket *p, long long ptsUs)
     }
     int outN = (int)swr_get_out_samples(swr, frame->nb_samples);
     if (outN <= 0) { av_frame_unref(frame); return false; }
-    FgAudioBlock *b = new FgAudioBlock();
+    FgAudioBlock *b = AcquireAudioBlock();      /* 对象池复用（见 AcquireAudioBlock） */
     b->data.resize((size_t)outN * m_audioPara.iChannels * FG_BYTES_PER_SAMPLE);
     uint8_t *outPtr[1] = { b->data.data() };
     int n = swr_convert(swr, outPtr, outN, (const uint8_t**)frame->data, frame->nb_samples);
     const int srate = frame->sample_rate;
     av_frame_unref(frame);
-    if (n <= 0) { delete b; return false; }
+    if (n <= 0) { ReleaseAudioBlock(b); return false; }
     b->data.resize((size_t)n * m_audioPara.iChannels * FG_BYTES_PER_SAMPLE);
     b->ptsUs = ptsUs;
     m_qAudio.Push(b);
@@ -740,18 +784,18 @@ long long CCompositeSource::TrimAudioTo(long long targetUs)
         FgAudioBlock *b = m_qAudio.Pop(0);
         if (b == nullptr) return -1;                       /* 环空：等首块再锚 */
         const long long blkUs = (long long)b->data.size() * FG_US_PER_SEC / bytesPerSec;
-        if (targetUs >= b->ptsUs + blkUs) { delete b; continue; }  /* 整块都早于目标 */
+        if (targetUs >= b->ptsUs + blkUs) { ReleaseAudioBlock(b); continue; }  /* 整块都早于目标 */
 
         size_t dropBytes = 0;
         if (targetUs > b->ptsUs) {
             dropBytes = (size_t)((targetUs - b->ptsUs) * bytesPerSec / FG_US_PER_SEC);
             dropBytes -= (dropBytes % frameBytes);          /* 对齐到采样边界 */
         }
-        if (dropBytes >= b->data.size()) { delete b; return -1; }
+        if (dropBytes >= b->data.size()) { ReleaseAudioBlock(b); return -1; }
         m_audioPend.insert(m_audioPend.end(), b->data.begin() + dropBytes, b->data.end());
         m_audioPendPos = 0;
         const long long pos = b->ptsUs + (long long)dropBytes * FG_US_PER_SEC / bytesPerSec;
-        delete b;
+        ReleaseAudioBlock(b);
         return pos;
     }
 }
@@ -821,7 +865,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         /* 直送：格式已经对上 —— 压缩直通包、目标正好就是 YUY2 的解码帧、彩条帧
          * 都走这里（不重新编码，直通的意义就在这）。
          * 状态取进快照 base 后【放锁】再做整帧拷贝。 */
-        const ULONG n2 = (ULONG)f->data.size();
+        const ULONG n2 = (ULONG)f->len;          /* 用 len，不是 data.size()（见 FgVideoFrame） */
         const FgVideoHeader base = m_outVideo;
         vlock.unlock();
         if (iBufferLen < (int)n2) { ReleaseVideoFrame(f); iBufferLen = 0; return 0; }
@@ -869,7 +913,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
              * 到 pBuffer"）。MJPEG 由 MjpegEncoder 直接写进 pBuffer；H.264/H.265 组装完
              * 拷一次（组装必须在库内缓冲里做）。pBuffer 装不下时返回 false，
              * 由这里维持上一画面。 */
-            if (!m_outEnc.EncodeTo(f->data.data(), f->data.size(), wantKey,
+            if (!m_outEnc.EncodeTo(f->data.data(), f->len, wantKey,
                                    pBuffer, (size_t)iBufferLen, encLen, encFmt, encKey)) {
                 ReleaseVideoFrame(f); iBufferLen = 0; return 0;
             }
@@ -1024,7 +1068,7 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
             SrcLog("[audio-anchor] first block pts=%lld\n", b->ptsUs);
         }
         m_audioPend.insert(m_audioPend.end(), b->data.begin(), b->data.end());
-        delete b;
+        ReleaseAudioBlock(b);
         have = m_audioPend.size() - m_audioPendPos;
     }
     const size_t want = (size_t)(iBufferLen > 0 ? iBufferLen : 0);
@@ -1266,7 +1310,7 @@ bool CCompositeSource::TakeColorbarFrame()
     FgVideoFrame *f = AcquireVideoFrame();      /* 对象池复用（见 AcquireVideoFrame） */
     bool key = false;
     int  fmt = FgVF_YUY2;
-    if (m_bar.Take(f->data, key, fmt)) {
+    if (m_bar.Take(f->data, f->len, key, fmt)) {
         f->bKey   = key;
         f->outFmt = fmt;                  /* 已是最终输出格式，FillVideo 直接送 */
         f->w = m_outVideo.iWidth;

@@ -184,12 +184,21 @@ private:
      * Acquire，消费者（FillVideo）用完 Release；环自身在"溢出丢最旧 / 清空"时仍是
      * delete（那些帧本来就要丢弃，不入池）。
      * 两个线程都会碰，用一把小锁保护；池满（FG_FRAME_POOL_CAP）时多余的直接 delete。
+     * 【Release 不清 data】连长度都不清：缓冲区的 size 留着，下一帧"容量够就不 resize"，
+     * 从而连 vector::resize 的清零都省掉（长度看 FgVideoFrame::len）。
      * 【只动内存分配，不碰时间戳与节流】：Acquire 会把帧头字段复位，生产者随后
      * 照旧写 pts/dts/格式，语义与 new 出来的新帧一致。 */
     std::mutex                 m_poolMx;
     std::vector<FgVideoFrame*> m_pool;
     FgVideoFrame* AcquireVideoFrame();
     void          ReleaseVideoFrame(FgVideoFrame *f);
+
+    /* ---- 音频块对象池（同上一套，块小、收益只是"顺手"）----
+     * FgAudioBlock::data 每次都是"先按上界 resize、再收缩到实际长度"，回收后进池复用。 */
+    std::mutex                 m_aPoolMx;
+    std::vector<FgAudioBlock*> m_aPool;
+    FgAudioBlock* AcquireAudioBlock();
+    void          ReleaseAudioBlock(FgAudioBlock *b);
     std::vector<uint8_t> m_audioPend;                   /* FillAudio 的块内剩余（跨窗口续取） */
     size_t               m_audioPendPos;
 

@@ -119,7 +119,15 @@ struct FgRing {
  * srcFmt：该帧【本身是什么格式】（FgVF_*，普通帧用）：压缩包直通帧 = H.264/H.265/
  * MJPEG，解码帧 = YUY2。出口据此判断"直送还是需要编码"，丢帧逻辑也据此区分
  * "压缩帧要不要丢到关键帧"。 */
-struct FgVideoFrame { std::vector<uint8_t> data; long long ptsUs = 0; long long dtsUs = 0;
-                      bool bKey = false; int w = 0, h = 0; int outFmt = -1; int srcFmt = -1; };
+struct FgVideoFrame {
+    /* data = 【缓冲】，len = 【有效长度】。两者分开是有意的：
+     * data.size() 只表示"缓冲区多大"，可以 ≥ len —— 对象池让缓冲区一次分配、长期复用，
+     * 而 vector::resize 会把新增元素【清零】（4K 下每帧 16MB，随后立刻被 sws_scale
+     * 整帧覆盖 = 纯浪费），所以解码路径只在容量不够时才 resize，长度一律看 len。
+     * 【读这一帧数据的人必须用 len，不能用 data.size()】。 */
+    std::vector<uint8_t> data;
+    size_t len = 0;
+    long long ptsUs = 0; long long dtsUs = 0;
+    bool bKey = false; int w = 0, h = 0; int outFmt = -1; int srcFmt = -1; };
 /* 音频块（S16 交错，设备参数） */
 struct FgAudioBlock { std::vector<uint8_t> data; long long ptsUs = 0; };
