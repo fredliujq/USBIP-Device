@@ -14,8 +14,10 @@
  *
  * 返回值：NTSTATUS，0 成功；0xC0000035 = 端口被占用（与 vcam_camera.h 一致）。
  *
- * 音源：第一版只做库内合成音（正弦 / 静音），用来打通"Windows 认到麦克风 +
- * 能收到数据"这条链路；文件/系统回环等真实音源在链路验证通过后再加。
+ * 音源：由宿主的 PCM 提供者供给（VCamMicSetPcmProvider —— 复合设备即此路：
+ * PCM 由 composite_get_audio 供、与视频同一时间轴）；没挂 / 本轮没数据 → 输出静音。
+ * 库内不做合成音、也不解码音频文件（那两路已无调用方，随精简移除）。
+ * 改音量走 VCamMicSetVolume（增益在库内施加）。
  */
 #ifndef VCAM_AUDIO_H
 #define VCAM_AUDIO_H
@@ -44,8 +46,6 @@ typedef struct _VCAM_MIC_DESC {
     ULONG          Channels;     /* 2（默认）/ 1 */
     ULONG          Bits;         /* 16（默认） */
     int            IsoMode;      /* VCAM_MIC_ISO_PUSH / VCAM_MIC_ISO_PULL */
-    int            ToneHz;       /* >0 = 正弦音（如 440）；0 = 输出静音 */
-    int            TonePercent;  /* 音量百分比 0..100（默认 30） */
     const WCHAR   *Name;         /* 设备名（iProduct）；NULL = 默认名 */
     VCAM_MIC_STATE_CB StateCallback;  /* 开/关流通知，仅日志用，可 NULL */
     void          *CbCtx;
@@ -63,26 +63,36 @@ VCAM_AUDIO_API LONG  VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort);
 VCAM_AUDIO_API LONG  VCamMicRemove(ULONG port);
 /* 主机是否正在取流（SET_INTERFACE alt>=1）。 */
 VCAM_AUDIO_API LONG  VCamMicIsStreaming(ULONG port);
-/* 改音源：hz<=0 输出静音；percent 0..100。 */
-VCAM_AUDIO_API LONG  VCamMicSetTone(ULONG port, int hz, int percent);
-/* 音源改成音频文件（wav/mp3/aac/flac…，UTF-16 路径）：
- *   - 解码并按本设备的采样率/声道重采样成 S16 交错 PCM，读完自动从头循环；
- *   - path 为 NULL 或空串 = 改回库内合成音（VCamMicSetTone 的那一路）。
- * 可在运行期调用（与摄像头换播放列表同语义）。文件打不开时保持原音源。 */
-VCAM_AUDIO_API LONG  VCamMicSetFile(ULONG port, const wchar_t *path);
-
-/* 改麦克风音量：percent 0..100，100 = 原始音量（默认）。对当前音源（外部 PCM /
- * 文件 / 库内合成音）统一在库内施加增益，运行期调用立即生效 —— 不用卸载重挂。
+/* 改麦克风音量：percent 0..100，100 = 原始音量（默认）。对宿主提供者送来的 PCM
+ * 统一在库内施加增益，运行期调用立即生效 —— 不用卸载重挂。
  * UAC FeatureUnit 里的 Volume 控件只存值不作用于数据流（usbaudio.sys 也不给
  * 等时 IN 流加增益），真正的音量控制走这里。 */
 VCAM_AUDIO_API LONG  VCamMicSetVolume(ULONG port, int percent);
+/* 【反方向】UAC FeatureUnit 收到主机 SET_CUR（Windows 音量滑块 / 静音）时，本库把
+ * 它折算成同一个 0..100 增益施加到数据流上，并按下述回调通知宿主。 */
 
-/* ---- 外部 PCM 提供者（2026-10-01）----
- * 设了它以后，推流线程每 1ms 不再用库内合成音 / 文件音源，而是调用 fn 取一包 PCM
- * （S16 交错，bytes 字节；返回实际写入字节数）。
+/* ---- 音量变更通知（宿主用它把"系统音量"同步回界面）----
+ * 触发时机：主机 UAC FeatureUnit SET_CUR（Windows 音量滑块 / 静音），以及宿主自己
+ * 调用 VCamMicSetVolume。percent 与 VCamMicSetVolume 同口径（0..100）。
+ *
+ * 【库内已统一合并，宿主不要再自己节流】：拖动系统音量滑块一次会来上百个 SET_CUR，
+ * 本库只按约 150ms 的周期把"最新值"通知一次（拖完最后一个值也一定会补上），回调
+ * 频率是每秒几次而不是上百次。宿主拿到值直接转发即可。
+ *
+ * 【在库的音量线程上回调，不持有库内部锁】：回调里可以调用本库接口，但别长时间
+ * 阻塞（会把合并周期拖慢）。不需要时用 cb = NULL 取消。 */
+typedef void (CALLBACK *VCAM_MIC_VOLUME_CB)(ULONG port, int percent, void *ctx);
+VCAM_AUDIO_API LONG  VCamMicSetVolumeCallback(ULONG port,
+                                              VCAM_MIC_VOLUME_CB cb, void *ctx);
+/* 读回当前音量（0..100）；未挂载返回 0xC000000D。
+ * 用途：宿主启动 / 重新挂载后对齐显示值，不必自己记账。 */
+VCAM_AUDIO_API LONG  VCamMicGetVolume(ULONG port, int *percent);
+
+/* ---- 外部 PCM 提供者（本库唯一音源）----
+ * 推流线程每 1ms 调用 fn 取一包 PCM（S16 交错，bytes 字节；返回实际写入字节数）。
  * 用途：音源由【宿主自己的媒体源统一解码】、与视频共用同一时间轴，保证音视频同步
  * （复合库就走这条：PCM 由 composite_get_audio 提供）。fn == NULL，或 fn 返回 0
- * → 回落库内音源（合成音 / VCamMicSetFile）。ctx 原样回传给 fn。 */
+ * → 本包输出静音（等时包必须满载）。ctx 原样回传给 fn。 */
 typedef int (CALLBACK *VCAM_MIC_PCM_FN)(void *ctx, unsigned char *dst, int bytes);
 VCAM_AUDIO_API LONG  VCamMicSetPcmProvider(ULONG port, VCAM_MIC_PCM_FN fn, void *ctx);
 /* 当前配置下"每毫秒多少字节"（= 每个等时包的负载），调用方可据此对齐节拍。 */

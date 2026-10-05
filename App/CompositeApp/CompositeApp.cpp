@@ -144,7 +144,6 @@ static LONG AddMicEx(int sampleRate, int channels, const wchar_t* name,
         md.Channels   = (ULONG)channels;
         md.Bits       = 16;
         md.IsoMode    = VCAM_MIC_ISO_PUSH;       /* 库内按 1ms 节拍取数 */
-        md.ToneHz     = 0;                       /* 0 = 由 PcmProvider 供真实内容 */
         md.Name       = name;
 
         ULONG real = 0;

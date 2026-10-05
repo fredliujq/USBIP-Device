@@ -68,10 +68,10 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <!-- winmm：库内 1ms 节拍（timeBeginPeriod）；vcam_log：库内日志出口。
-           avformat / avcodec / swresample：mic_source.cpp 解码音频文件并重采样。 -->
+      <!-- audio-D.lib：设备层（驱动交互在那边，本 DLL 只是业务层 + 打包）；
+           vcam_log：库内日志出口；avformat/avcodec/swresample：解码音频文件用。 -->
       <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;$(OutDir)audio-D.lib;$(OutDir)vcam_log-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- /WHOLEARCHIVE：把静态库全部成员拉进 DLL，否则库里 VCAM_MICDEV_API
            （dllexport）标记的符号不会进入导出表，调用方链接 micdev-D.lib 会 LNK2019。 -->
       <AdditionalOptions>/WHOLEARCHIVE:micdev_static-D.lib %(AdditionalOptions)</AdditionalOptions>
@@ -101,7 +101,7 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;winmm.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;$(OutDir)audio-R.lib;$(OutDir)vcam_log-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalOptions>/WHOLEARCHIVE:micdev_static-R.lib %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <PostBuildEvent>
@@ -119,6 +119,10 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
   <ItemGroup>
     <ProjectReference Include="..\MicDevice\MicDevice.vcxproj">
       <Project>{7A3E9C15-8D24-4B6F-A1E8-5C2D9F4B7A31}</Project>
+    </ProjectReference>
+    <!-- 设备层：本 DLL 链接它的导入库 audio-D.lib，必须先于本工程构建 -->
+    <ProjectReference Include="..\AudioDll\AudioDll.vcxproj">
+      <Project>{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}</Project>
     </ProjectReference>
     <ProjectReference Include="..\vcamlog\vcamlog.vcxproj">
       <Project>{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}</Project>

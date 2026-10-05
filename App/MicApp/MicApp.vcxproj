@@ -80,8 +80,10 @@
     <PostBuildEvent>
       <Command>if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
 xcopy /Y "$(OutDir)MicApp.exe" "..\..\RunFiles\$(Configuration)\"
-rem 本程序现在链的是 micdev 库，运行期要它的 DLL 在同目录
+rem 本程序现在链的是 micdev【业务层】库；它内部再调 audio【设备层】库，
+rem 所以两个 DLL 都要在同目录（micdev-D.dll 依赖 audio-D.dll）
 if exist "..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\SDK\Lib\audio-D.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\audio-D.dll" "..\..\RunFiles\$(Configuration)\"
 if exist "..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll" "..\..\RunFiles\$(Configuration)\"
 </Command>
     </PostBuildEvent>
@@ -111,8 +113,10 @@ if exist "..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll" copy /Y "..\..\USBDeviceLib
     <PostBuildEvent>
       <Command>if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
 xcopy /Y "$(OutDir)MicApp.exe" "..\..\RunFiles\$(Configuration)\"
-rem 本程序现在链的是 micdev 库，运行期要它的 DLL 在同目录
+rem 本程序现在链的是 micdev【业务层】库；它内部再调 audio【设备层】库，
+rem 所以两个 DLL 都要在同目录（micdev-R.dll 依赖 audio-R.dll）
 if exist "..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\SDK\Lib\audio-R.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\audio-R.dll" "..\..\RunFiles\$(Configuration)\"
 if exist "..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll" "..\..\RunFiles\$(Configuration)\"
 </Command>
     </PostBuildEvent>

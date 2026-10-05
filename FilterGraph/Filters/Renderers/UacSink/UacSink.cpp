@@ -48,7 +48,6 @@ int CUacSink::Start()
     d.Channels = (ULONG)m_ch;
     d.Bits = (ULONG)m_bits;
     d.IsoMode = VCAM_MIC_ISO_PUSH;
-    d.ToneHz = 0; d.TonePercent = 0;             /* 内容全部来自回调 */
     if (!m_strName.empty()) d.Name = m_strName.c_str();
     LONG r = VCamMicAdd(&d, &m_port);
     if (r != 0) return 0;

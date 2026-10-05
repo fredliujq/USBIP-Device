@@ -93,17 +93,15 @@
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
-  <!-- 虚拟麦克风（UAC1）：描述符表 + 类请求 + 总线挂载 + 推流 + 音源。
-       不依赖 MediaCommon（无需 ffmpeg 编解码库，只在 mic_source.cpp 里用
-       ffmpeg 解音频文件，符号由宿主 MicDeviceDll 链接）。 -->
+  <!-- 【业务层】一台纯麦克风：音源（库内合成音 / 音频文件解码）+ 音量与挂载策略。
+       驱动交互（描述符 / UAC / IOCTL / 推流）在设备层 Audio 库（audio-D.lib），
+       本库经 VCamMic* 调它；音频文件解码用 ffmpeg（符号由宿主 MicDeviceDll 链接）。
+       —— 分层同摄像头：Composite(业务) 调 Camera(设备)。 -->
   <ItemGroup>
-    <ClCompile Include="uac_control.c" />
     <ClCompile Include="vam_micdev.c" />
     <ClCompile Include="mic_source.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="uac_control.h" />
-    <ClInclude Include="uac_tables.h" />
     <ClInclude Include="mic_source.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

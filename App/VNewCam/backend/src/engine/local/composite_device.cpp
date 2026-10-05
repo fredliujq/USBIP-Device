@@ -6,6 +6,7 @@
 //    VCamCameraAdd            -> composite_attach_camera（库内在做同一件事）
 //    源引擎（VCamCameraOpenSource 等）-> 复合库自带（composite_open/set_*/start）
 //    VCamMicAdd + PcmProvider -> 相同，只把供数方换成 composite_get_audio
+//    （复合设备的【业务层】就是复合库自己：它解码、取音轨；麦克风【设备层】用 Audio）
 //    VCamCameraRemove 等      -> composite_detach_camera / composite_stop / close
 //  端口分配、GUID 解析、日志出口、幽灵节点清理都复用同一套（vm 共用模块）。
 //
@@ -20,7 +21,7 @@
 
 #include "../../DriverManager.h"   // vcam::DriverManager（卸载后清理幽灵节点）
 #include "Log.h"                   // vcam::LogLine
-#include "vcam_audio.h"            // 虚拟麦克风库
+#include "vcam_audio.h"            // 虚拟麦克风【设备层】（复合设备的麦直接用设备层）
 #include "vcam_camera.h"           // 摄像头设备层（复合库内部调用）
 #include "vcam_device_common.h"    // Utf8ToWide / ParseGuidString / VcamLogSink
 #include "vcam_port_pool.h"        // 进程级端口分配器
@@ -207,8 +208,6 @@ bool CompositeDevice::start(const CamConfig& cfg)
             md.Channels    = (ULONG)(cfg.audioChannels > 0 ? cfg.audioChannels : 1);
             md.Bits        = 16;
             md.IsoMode     = VCAM_MIC_ISO_PUSH;
-            md.ToneHz      = 0;                  // 静音；内容由下面的 PCM 回调供给
-            md.TonePercent = 30;
             m_micNameW = m_nameW + L" 麦克风";
             md.Name = m_micNameW.c_str();
             GUID aguid;
