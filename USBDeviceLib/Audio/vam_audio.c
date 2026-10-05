@@ -444,6 +444,9 @@ static DWORD WINAPI MicVolumeThread(LPVOID param)
             continue;                      /* 本周期没有改动：不打扰宿主 */
 
         s->volume = pct;                   /* 应用最新值（推流线程下一个包即生效） */
+        /* 记一条日志：这是【合并后】的节奏（每个周期最多一条），所以拖动滑块时不会
+         * 刷屏，上层日志面板也能看到"系统音量改了、库内增益跟到多少"。 */
+        VCamLogLine("[VCamMic] port=%lu 系统音量 -> 库内增益 %ld%%", s->port, (long)pct);
         /* 通知宿主。此处【不持库锁】，所以回调里可以安全地调本库接口；
          * volCb 由宿主挂载后注册、卸载前注销，这里直接读（指针写是原子的）。 */
         if (s->volCb != NULL)
