@@ -30,7 +30,11 @@ if not exist "%BACKUP_DIR%" (
     goto :fail
 )
 
-set OUTFILE=%BACKUP_DIR%\qvdevice-%TS%.bundle
+REM 备份文件名 = 当前目录名 + 日期时间（目录名取本脚本所在目录的末级名）
+set "DIRPATH=%~dp0"
+if "%DIRPATH:~-1%"=="\" set "DIRPATH=%DIRPATH:~0,-1%"
+for %%I in ("%DIRPATH%") do set "REPONAME=%%~nxI"
+set "OUTFILE=%BACKUP_DIR%\%REPONAME%-%TS%.bundle"
 
 echo.
 echo   仓库    : %CD%
