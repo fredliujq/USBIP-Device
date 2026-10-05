@@ -17,6 +17,7 @@
  * 提供者没挂 / 本轮没给数据 → 输出【静音】（等时包必须满载）。音量增益统一在库内施加。
  */
 #include <windows.h>
+#include <math.h>
 #include <stdio.h>
 
 #include "vcam_audio.h"
@@ -397,7 +398,14 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
                 if (rc == 0 && hostToDev && evt.Setup[5] == UAC_ID_FU &&
                     (evt.Setup[3] == UAC_FU_VOLUME_CONTROL ||
                      evt.Setup[3] == UAC_FU_MUTE_CONTROL)) {
-                    LONG pct = 100 + (((LONG)s->uac.Volume) * 100) / 32768;
+                    /* 折算曲线【实测校准】：Windows 的"滑块位置 p ↔ 硬件 dB"是
+                     *     p = 2^(dB/10)   （即幅度 = sqrt(p)）
+                     * 实测：100% ↔ 0 dB、50% ↔ -10 dB、25% ↔ -20 dB。
+                     * 所以库内增益百分比直接取 p —— 界面数字与系统滑块一一对应。
+                     * dB 的单位是 1/256 dB（见 uac_control.c 的 GET_MIN/MAX/RES：
+                     * 0x8000 = -128 dB = 0%、0 = 0 dB = 100%）。 */
+                    const double db = (double)s->uac.Volume / 256.0;
+                    LONG pct = (LONG)(100.0 * pow(2.0, db / 10.0) + 0.5);
                     if (pct < 0)   pct = 0;
                     if (pct > 100) pct = 100;
                     if (s->uac.Mute) pct = 0;
@@ -687,10 +695,18 @@ LONG VCamMicSetVolume(ULONG port, int percent)
     InterlockedExchange(&s->volPending, -1);
     /* 反向同步到 UAC 的 FeatureUnit Volume（1/256 dB）：主机 GET_CUR 才能读到当前
      * 增益，否则 Windows 音量面板打开时显示的位置和实际增益对不上（滑块跳回最大值）。
-     * 映射与 CTRL 侧互为逆运算：100% -> 0 dB，0% -> -128 dB。 */
+     * 与 CTRL 侧同一套曲线（p = 2^(dB/10)，实测校准）的逆运算：
+     *   100% -> 0 dB，50% -> -10 dB，25% -> -20 dB，0% -> -32768（-128 dB = 静音端）。 */
     {
-        LONG db256 = ((s->volume - 100) * 32768) / 100;   /* 0 .. -32768 */
-        if (db256 < -32768) db256 = -32768;
+        LONG db256;
+        if (s->volume <= 0) {
+            db256 = -32768;
+        } else {
+            const double db = 10.0 * (log((double)s->volume / 100.0) / log(2.0));
+            db256 = (LONG)(db * 256.0);
+            if (db256 > 0)      db256 = 0;
+            if (db256 < -32768) db256 = -32768;
+        }
         s->uac.Volume = (SHORT)db256;
     }
     /* 也通知宿主 —— 宿主自己调 SetVolume 时同样会收到，由宿主按"值没变就不广播"去重 */
