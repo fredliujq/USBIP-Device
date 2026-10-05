@@ -58,6 +58,10 @@ bool MicDevice::start(const CamConfig& cfg)
             vcam::ParseGuidString(cfg.audioGuid, &d.DeviceGuid)) {
             d.HasDeviceGuid = 1;                  // 固定实例 ID：重插 / 改配置认作同一台
         }
+        /* 初始音量：必须在挂载【前】给 —— 主机只在设备枚举那一刻读一次音量，
+         * 挂载后再下发的话系统音量面板会一直显示默认的 100%（实测）。 */
+        d.HasVolumePercent = 1;
+        d.VolumePercent    = cfg.audioVolume;
 
         ULONG real = 0;
         rc = VCamMicDevAdd(&d, &real);

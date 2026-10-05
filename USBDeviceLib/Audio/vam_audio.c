@@ -91,7 +91,8 @@ typedef struct _MicSlot {
     /* ---- 音量合并（拖动系统音量滑块的高频 SET_CUR）----
      * 控制线程只写 volPending，音量线程按周期取走并应用 + 通知宿主。
      * 都是 4 字节原子读写，不需要额外的锁。 */
-    volatile LONG    volPending;   /* -1 = 没有待应用的值；否则 0..100 */
+    volatile LONG    volPending;   /* -1 = 没有待应用的值；否则 0..100（系统滑块位置） */
+    volatile LONG    volMuted;     /* 主机静音标志：只把库内增益压 0，不动上报值 */
     volatile LONG    volQuit;
     HANDLE           hVolEvt;      /* 收尾时立刻唤醒音量线程 */
     HANDLE           hVolTh;
@@ -408,7 +409,10 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
                     LONG pct = (LONG)(100.0 * pow(2.0, db / 10.0) + 0.5);
                     if (pct < 0)   pct = 0;
                     if (pct > 100) pct = 100;
-                    if (s->uac.Mute) pct = 0;
+                    /* 静音【不】把上报值抹成 0：界面滑块要对齐"系统滑块的位置"
+                     * （系统静音时面板里那个位置也还在）。静音只作用于库内增益，
+                     * 见 MicVolumeThread —— 否则一旦 Mute 被置上，界面就永远是 0%。 */
+                    InterlockedExchange(&s->volMuted, s->uac.Mute ? 1 : 0);
                     InterlockedExchange(&s->volPending, pct);
                 }
 
@@ -458,7 +462,10 @@ static DWORD WINAPI MicVolumeThread(LPVOID param)
             break;
         pct = InterlockedExchange(&s->volPending, -1);
         if (pct >= 0) {
-            s->volume = pct;               /* 应用最新值（推流线程下一个包即生效） */
+            /* 增益：主机静音时压 0（保持"静音 = 无声"的语义）；上报值仍是滑块位置，
+             * 这样界面数字与系统音量面板一致（面板静音时也仍显示原来的位置）。 */
+            const int muted = (InterlockedCompareExchange(&s->volMuted, 0, 0) != 0);
+            s->volume = muted ? 0 : pct;   /* 推流线程下一个包即生效 */
             /* 通知宿主。此处【不持库锁】，所以回调里可以安全地调本库接口；
              * volCb 由宿主挂载后注册、卸载前注销，这里直接读（指针写是原子的）。 */
             if (s->volCb != NULL)
@@ -469,8 +476,10 @@ static DWORD WINAPI MicVolumeThread(LPVOID param)
         /* 本周期没有新值 = 拖动手停了：这时才把【最终生效】的音量记一条。
          * 拖动过程中一个值都不记 —— 一次拖动上千个 SET_CUR 也只留这一行。 */
         if (lastApplied >= 0) {
-            VCamLogLine("[VCamMic] port=%lu 系统音量 %d/256 dB -> 库内增益 %ld%%",
-                        s->port, (int)s->uac.Volume, (long)lastApplied);
+            VCamLogLine("[VCamMic] port=%lu 系统音量 %d/256 dB -> 库内增益 %ld%%%s",
+                        s->port, (int)s->uac.Volume, (long)lastApplied,
+                        (InterlockedCompareExchange(&s->volMuted, 0, 0) != 0)
+                            ? "（主机静音）" : "");
             lastApplied = -1;
         }
     }
@@ -522,6 +531,22 @@ static LONG MicSlotStop(MicSlot *s)
     return 0;
 }
 
+/* 音量百分比 -> UAC FeatureUnit Volume（1/256 dB）。与 CTRL 侧同一套曲线
+ * （p = 2^(dB/10)）的逆运算：100% -> 0 dB、50% -> -10 dB、0% -> -32768（静音端）。 */
+static SHORT MicVolumeToDb256(int percent)
+{
+    LONG db256;
+    if (percent <= 0)
+        return (SHORT)-32768;
+    {
+        const double db = 10.0 * (log((double)percent / 100.0) / log(2.0));
+        db256 = (LONG)(db * 256.0);
+    }
+    if (db256 > 0)      db256 = 0;
+    if (db256 < -32768) db256 = -32768;
+    return (SHORT)db256;
+}
+
 /* ============================ 对外接口 ============================ */
 
 LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
@@ -568,6 +593,17 @@ LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
     s->hBus        = INVALID_HANDLE_VALUE;
     s->hEvt        = INVALID_HANDLE_VALUE;
     UacStateInit(&s->uac, d.SampleRate, d.Channels, d.Bits);
+    /* 初始音量：【必须在下面的 VcamAttach 之前写进 UAC 状态】—— 主机在设备枚举
+     * 那一刻会 GET_CUR 读一次音量，之后就不再重读了（实测：开关音量面板、拖滑块
+     * 都不会再读）。挂载之后再调 VCamMicSetVolume 只能改库内增益，系统面板会一直
+     * 显示这里（默认 100%）读到的值 —— 表现就是"界面拖到 28%，系统还是 100%"。 */
+    if (d.HasVolumePercent == 1) {      /* 判 == 1：旧调用方结构体尾部是垃圾值 */
+        int vp = d.VolumePercent;
+        if (vp < 0)   vp = 0;
+        if (vp > 100) vp = 100;
+        s->volume     = vp;
+        s->uac.Volume = MicVolumeToDb256(vp);
+    }
 
     const WCHAR *name = d.Name;
     if (name == NULL || name[0] == L'\0') {
@@ -698,22 +734,19 @@ LONG VCamMicSetVolume(ULONG port, int percent)
     s->volume = (percent < 0) ? 0 : ((percent > 100) ? 100 : percent);
     /* 宿主显式设值 = 最新意图：丢掉拖动残留的待应用值，别让它稍后覆盖回去 */
     InterlockedExchange(&s->volPending, -1);
-    /* 反向同步到 UAC 的 FeatureUnit Volume（1/256 dB）：主机 GET_CUR 才能读到当前
-     * 增益，否则 Windows 音量面板打开时显示的位置和实际增益对不上（滑块跳回最大值）。
-     * 与 CTRL 侧同一套曲线（p = 2^(dB/10)，实测校准）的逆运算：
-     *   100% -> 0 dB，50% -> -10 dB，25% -> -20 dB，0% -> -32768（-128 dB = 静音端）。 */
-    {
-        LONG db256;
-        if (s->volume <= 0) {
-            db256 = -32768;
-        } else {
-            const double db = 10.0 * (log((double)s->volume / 100.0) / log(2.0));
-            db256 = (LONG)(db * 256.0);
-            if (db256 > 0)      db256 = 0;
-            if (db256 < -32768) db256 = -32768;
-        }
-        s->uac.Volume = (SHORT)db256;
-    }
+    /* 反向同步到 UAC FeatureUnit Volume（1/256 dB）：主机 GET_CUR 读到的就是它。
+     * 【注意】主机只在设备枚举那一刻读一次（实测：之后开关音量面板、拖滑块都不再
+     * 重读），所以挂载之后的改动不会反映到系统音量面板上。要让枚举时就读到正确值，
+     * 用 VCAM_MIC_DESC.HasVolumePercent 在挂载【前】给（见 VCamMicAdd）。 */
+    s->uac.Volume = MicVolumeToDb256((int)s->volume);
+    /* 记一条"写回"记录：宿主显式设值 = 界面拖滑块（界面有防抖，一次拖动一条）。
+     * 用途：界面拖到 N% 之后，系统音量面板是否跟得上看这里 ——
+     *   · 没有这一行 → 设备没挂载 / 该后端不支持（值只存进了配置）；
+     *   · 有这一行且 UAC 值对 → 写回成功，面板还是旧值就是"主机没重读"
+     *     （UAC 设备没有通知端点时，Windows 只在打开面板时 GET_CUR 一次）。
+     * 所以这行不能省：它是区分"库没写"和"系统不读"的唯一线索。 */
+    VCamLogLine("[VCamMic] port=%lu 宿主设音量 %d%% -> UAC %d/256 dB",
+                s->port, (int)s->volume, (int)s->uac.Volume);
     /* 也通知宿主 —— 宿主自己调 SetVolume 时同样会收到，由宿主按"值没变就不广播"去重 */
     if (s->volCb != NULL)
         s->volCb(s->port, (int)s->volume, s->volCtx);

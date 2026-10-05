@@ -215,6 +215,10 @@ bool CompositeDevice::start(const CamConfig& cfg)
                 md.DeviceGuid = aguid;
                 md.HasDeviceGuid = 1;
             }
+            /* 初始音量：必须在挂载【前】给 —— 主机只在设备枚举那一刻读一次音量，
+             * 挂载后再下发的话系统音量面板会一直显示默认的 100%（实测）。 */
+            md.HasVolumePercent = 1;
+            md.VolumePercent    = cfg.audioVolume;
 
             ULONG realMic = 0;
             const LONG rm = VCamMicAdd(&md, &realMic);

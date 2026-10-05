@@ -29,8 +29,14 @@ static int ClassifyControl(const UCHAR setup[8])
     const UCHAR idxLo = setup[4];      /* wIndex 低字节 = 接口号 / 端点地址 */
     const UCHAR idxHi = setup[5];      /* wIndex 高字节 = 实体 ID */
 
-    /* AudioControl 接口上的 Feature Unit（静音 / 音量） */
-    if (idxHi == UAC_ID_FU) {
+    /* AudioControl 接口上的 Feature Unit（静音 / 音量）。
+     * 【必须同时校验接口号】：只看"实体 ID + 选择子"会撞车 —— 摄像头的 Processing
+     * Unit 实体号同样是 2，而它的选择子 0x01/0x02 正好是 亮度 / 对比度（2 字节带
+     * 符号）。这类请求一旦被投递到麦克风队列，就会被当成 SET_CUR(Mute)=1 存下来
+     * （低字节非零），此后该麦每次音量 SET 都被静音分支抹成 0%（实测症状：系统里
+     * 怎么拖，界面上那个音量恒为 0%）。UAC 的 AC 接口号是 0（见 uac_tables.h
+     * UAC_IF_AC），实际抓到的 FU 请求 wIndex 也全是 0x0200（if=0, ent=2）。 */
+    if (idxHi == UAC_ID_FU && idxLo == UAC_IF_AC) {
         if (cs == UAC_FU_MUTE_CONTROL)   return CTL_MUTE;
         if (cs == UAC_FU_VOLUME_CONTROL) return CTL_VOLUME;
         return CTL_NONE;

@@ -55,6 +55,18 @@ typedef struct _VCAM_MIC_DESC {
      * 【必须放在结构体最后】（内部整块 memcpy 会一并带上）。 */
     int            HasDeviceGuid;
     GUID           DeviceGuid;
+    /* ---- 初始音量（可选；【追加在末尾】，不挪动上面任何字段的偏移）----
+     * HasVolumePercent == 1 时生效，用 VolumePercent（0..100）。本库会在【设备挂载
+     * 之前】就把它写进 UAC FeatureUnit 的 Volume —— 主机在枚举那一刻读到的就是它，
+     * 而不是默认的 100%。
+     * 【为什么必须在挂载前给】：实测主机只在枚举时 GET_CUR 读一次音量，之后（开关
+     * 音量面板、拖滑块）都不再重读。挂载之后才调 VCamMicSetVolume 的话，系统音量
+     * 面板会一直显示枚举时那个默认的 100%（症状：界面拖到 28%，系统一直是 100%）。
+     * HasVolumePercent != 1（含结构体被 memset）= 用默认 100%。
+     * 【必须判 == 1，不能判非 0】：按旧头文件编译的调用方，其结构体比本结构小，
+     * 尾部是栈上的垃圾值（下面 DeviceGuid 之后同样如此）。 */
+    int            HasVolumePercent;
+    int            VolumePercent;
 } VCAM_MIC_DESC;
 
 /* 挂载一个虚拟麦克风；outPort 可为 NULL。 */

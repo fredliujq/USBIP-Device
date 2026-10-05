@@ -181,6 +181,9 @@ LONG VCamMicDevAdd(const VCAM_MICDEV_DESC *desc, ULONG *outPort)
     ad.CbCtx         = d.CbCtx;
     ad.HasDeviceGuid = d.HasDeviceGuid;
     ad.DeviceGuid    = d.DeviceGuid;
+    /* 初始音量透传：设备层要在挂载前写进 UAC 状态（主机只在枚举时读一次） */
+    ad.HasVolumePercent = d.HasVolumePercent;
+    ad.VolumePercent    = d.VolumePercent;
 
     r = VCamMicAdd(&ad, &realPort);
     if (r != 0 || realPort == 0) {
