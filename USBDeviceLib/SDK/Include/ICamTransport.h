@@ -138,4 +138,10 @@ public:
     // 运行期调麦克风音量（0..100，100 = 原始）。与 setVideoPlaylist 同语义：
     // 已挂载时也能调（库内增益立即生效）；未挂载麦克风 / 不支持时返回 false。
     virtual bool setMicVolume(int percent) { (void)percent; return false; }
+
+    // 麦克风音量被【外部】改动（Windows 音量滑块 / 静音）时的通知：控制器在挂载后
+    // 注册，值经后端广播给界面（界面音量滑块跟着动）。纯麦克风与复合设备的麦都实现。
+    // 【回调在设备库的线程上触发】实现里只做转发，不要再回调本设备 / 本库接口。
+    // 默认空实现：没有麦克风的后端不用管。
+    virtual void setMicVolumeCallback(std::function<void(int)> cb) { (void)cb; }
 };

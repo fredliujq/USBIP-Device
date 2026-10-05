@@ -19,6 +19,8 @@
 
 #include <windows.h>
 #include <atomic>
+#include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -46,6 +48,10 @@ public:
     // 运行期调麦克风音量（0..100）。与 VcamBusDevice 同语义。
     bool setMicVolume(int percent) override;
 
+    // 音量被系统改动（Windows 音量滑块 / 静音）时通知上层：控制器注册它，值经后端
+    // 广播给界面（滑块跟着动）。见 ICamTransport 的说明。
+    void setMicVolumeCallback(std::function<void(int)> cb) override;
+
     // 最后一次 start() 的失败原因（成功时为空）。
     const std::string& lastError() const { return m_lastError; }
 
@@ -53,9 +59,16 @@ private:
     // 卸载虚拟麦克风（VCamMicRemove + 归还端口）。同步。无麦克风时无操作。
     void RemoveMicSync();
 
+    // 设备层的音量回调是 C 函数指针（this 作 ctx），这里转成上层要的 std::function
+    static void CALLBACK MicVolumeTrampoline(ULONG port, int percent, void *ctx);
+    void NotifyMicVolume(int percent);
+
     composite_source_t* m_src = nullptr;   // 复合源（open 到 close 之间非空）
     ULONG m_port    = 0;                   // 摄像头端口（复合库 attach 后回报）
     ULONG m_micPort = 0;                   // 虚拟麦克风端口（0 = 未挂载）
+    // 音量回调：设备库的线程会触发，stop/卸载时置空 —— 用锁保护取副本
+    std::mutex m_volMx;
+    std::function<void(int)> m_micVolCb;
     std::atomic<bool> m_running{ false };
     // 设备移除后是否清理幽灵节点（来自 CamConfig::purgeGhosts，挂载时记录）
     bool m_purgeGhosts = true;

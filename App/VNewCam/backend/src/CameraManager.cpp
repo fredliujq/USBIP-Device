@@ -687,11 +687,17 @@ bool CameraManager::Attach(int id, std::string* err)
         if (auto* mic = dynamic_cast<MicDevice*>(dev.get())) {
             if (!audioFile.empty())
                 mic->setFile(audioFile);
-            // 音量被外部改动（Windows 音量滑块）时回报：更新配置值 + 广播给界面。
-            // 捕获 id 而不是 Cam*：设备在挂期间摄像头可能被删掉，回调里会重新查表。
-            const int micId = id;
-            mic->setVolumeCallback([this, micId](int pct) { OnMicVolumeChanged(micId, pct); });
         }
+    }
+
+    // 麦克风音量被【系统】改动（Windows 音量滑块 / 静音）时回报：更新配置值 +
+    // 广播给界面（滑块跟着动）。两种设备的麦都在链上：复合设备的麦走设备层 Audio
+    // （CompositeDevice 转发），纯麦克风走 MicDevice 库（转发同一套）。
+    // 不支持音量的后端是接口里的默认空实现，不必特判。
+    // 捕获 id 而不是 Cam*：设备在挂期间摄像头可能被删掉，回调里会重新查表。
+    {
+        const int micId = id;
+        dev->setMicVolumeCallback([this, micId](int pct) { OnMicVolumeChanged(micId, pct); });
     }
 
     const int slot = dev->attachInfo();

@@ -103,7 +103,7 @@ bool MicDevice::start(const CamConfig& cfg)
 void MicDevice::stop()
 {
     // 先摘掉音量回调：Remove 过程中库仍可能回调，别让它回调进正在收尾的对象
-    setVolumeCallback(nullptr);
+    setMicVolumeCallback(nullptr);
     RemoveSync();
     m_running.store(false);
 }
@@ -131,7 +131,7 @@ bool MicDevice::setMicVolume(int percent)
     return VCamMicDevSetVolume(m_port, percent) == 0;
 }
 
-void MicDevice::setVolumeCallback(std::function<void(int)> cb)
+void MicDevice::setMicVolumeCallback(std::function<void(int)> cb)
 {
     std::lock_guard<std::mutex> lock(m_volMx);
     m_volCb = std::move(cb);
@@ -177,7 +177,7 @@ void MicDevice::detachAsync()
     const ULONG port = m_port;
     m_port = 0;
     m_running.store(false);
-    setVolumeCallback(nullptr);      // 同上：卸载过程中不再回报音量
+    setMicVolumeCallback(nullptr);   // 同上：卸载过程中不再回报音量
     if (port == 0) return;
 
     const bool purge = m_purgeGhosts;

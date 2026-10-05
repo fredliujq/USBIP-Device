@@ -227,6 +227,9 @@ bool CompositeDevice::start(const CamConfig& cfg)
                                   m_port, (unsigned long)rp);
                 if (cfg.audioVolume != 100)
                     VCamMicSetVolume(m_micPort, cfg.audioVolume);
+                /* 音量被系统改动（Windows 音量滑块）时回报给上层：设备层已按实测曲线
+                 * 把增益折算好，这里只把新值转出去（控制器再广播给界面，滑块跟着动）。 */
+                VCamMicSetVolumeCallback(m_micPort, &CompositeDevice::MicVolumeTrampoline, this);
                 vcam::LogLine("[Composite] port=%u 已挂载虚拟麦克风 %luHz/%luch（mic port=%lu）",
                               m_port, md.SampleRate, md.Channels, (unsigned long)m_micPort);
             } else {
@@ -292,6 +295,9 @@ void CompositeDevice::RemoveMicSync()
     m_micPort = 0;
     if (mp == 0)
         return;
+    // 先摘音量回调：设备库在移除过程中仍可能回调，别再往上层转
+    setMicVolumeCallback(nullptr);
+    VCamMicSetVolumeCallback(mp, nullptr, nullptr);
     VCamMicRemove(mp);
     vcam::PortRelease((int)mp);
 }
@@ -334,6 +340,14 @@ void CompositeDevice::detachAsync()
     }
     if (!m_micNameW.empty())
         hints.push_back(m_micNameW);
+
+    /* 音量回调在【成员函数这一侧】先摘掉：下面的清理线程捕获不到 this（也不该捕获 ——
+     * 对象那时可能已被释放），库里那个 C 回调则按端口单独摘。之后移除过程中即便库里
+     * 再有回调，也不会转到上层。 */
+    setMicVolumeCallback(nullptr);
+    if (micPort != 0)
+        VCamMicSetVolumeCallback(micPort, nullptr, nullptr);
+
     std::thread([port, micPort, purge, hints, src]() {
         // 源可安全释放的条件：没有麦，或麦已确认拔掉（回调不可能再进来）。
         bool micSafe = (micPort == 0);
@@ -381,6 +395,31 @@ bool CompositeDevice::setMicVolume(int percent)
     if (m_micPort == 0)
         return false;     // 未挂载麦克风：CameraManager 已把值存进配置，重挂后生效
     return VCamMicSetVolume(m_micPort, percent) == 0;
+}
+
+void CALLBACK CompositeDevice::MicVolumeTrampoline(ULONG /*port*/, int percent, void *ctx)
+{
+    if (ctx != nullptr)
+        static_cast<CompositeDevice *>(ctx)->NotifyMicVolume(percent);
+}
+
+void CompositeDevice::NotifyMicVolume(int percent)
+{
+    // 取一份副本再调：回调期间本对象可能正在 stop()（设备库在移除过程中仍会回调），
+    // 持锁执行外部代码风险更大。
+    std::function<void(int)> cb;
+    {
+        std::lock_guard<std::mutex> lock(m_volMx);
+        cb = m_micVolCb;
+    }
+    if (cb)
+        cb(percent);
+}
+
+void CompositeDevice::setMicVolumeCallback(std::function<void(int)> cb)
+{
+    std::lock_guard<std::mutex> lock(m_volMx);
+    m_micVolCb = std::move(cb);
 }
 
 /* 运行期替换播放列表（换文件 / 调顺序）。与 VcamBusDevice 同语义：不打断当前

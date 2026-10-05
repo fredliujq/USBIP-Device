@@ -48,7 +48,8 @@ public:
     // （UAC FeatureUnit SET_CUR），也包括我们自己调 setMicVolume。后端据此把新值
     // 广播给界面（否则"系统调音量，界面滑块不动"）。
     // 回调在【库的控制线程】上触发，实现里不要回调本类 / 本库接口。
-    void setVolumeCallback(std::function<void(int)> cb);
+    // （ICamTransport 的接口名 —— 复合设备同样实现它，控制器统一注册。）
+    void setMicVolumeCallback(std::function<void(int)> cb) override;
 
     // 最后一次 start() 的失败原因（成功时为空）。
     const std::string& lastError() const { return m_lastError; }
