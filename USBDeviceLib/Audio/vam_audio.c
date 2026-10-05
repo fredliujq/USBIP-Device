@@ -449,6 +449,7 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
 static DWORD WINAPI MicVolumeThread(LPVOID param)
 {
     MicSlot *s = (MicSlot *)param;
+    LONG lastApplied = -1;                 /* 已应用但还没"报账"的值；-1 = 无 */
 
     while (InterlockedCompareExchange(&s->volQuit, 0, 0) == 0) {
         LONG pct;
@@ -456,18 +457,22 @@ static DWORD WINAPI MicVolumeThread(LPVOID param)
         if (WaitForSingleObject(s->hVolEvt, MIC_VOL_APPLY_MS) != WAIT_TIMEOUT)
             break;
         pct = InterlockedExchange(&s->volPending, -1);
-        if (pct < 0)
-            continue;                      /* 本周期没有改动：不打扰宿主 */
-
-        s->volume = pct;                   /* 应用最新值（推流线程下一个包即生效） */
-        /* 记一条日志：这是【合并后】的节奏（每个周期最多一条），所以拖动滑块时不会
-         * 刷屏，上层日志面板也能看到"系统音量改了、库内增益跟到多少"。 */
-        VCamLogLine("[VCamMic] port=%lu 系统音量 %d/256 dB -> 库内增益 %ld%%",
-                    s->port, (int)s->uac.Volume, (long)pct);
-        /* 通知宿主。此处【不持库锁】，所以回调里可以安全地调本库接口；
-         * volCb 由宿主挂载后注册、卸载前注销，这里直接读（指针写是原子的）。 */
-        if (s->volCb != NULL)
-            s->volCb(s->port, (int)pct, s->volCtx);
+        if (pct >= 0) {
+            s->volume = pct;               /* 应用最新值（推流线程下一个包即生效） */
+            /* 通知宿主。此处【不持库锁】，所以回调里可以安全地调本库接口；
+             * volCb 由宿主挂载后注册、卸载前注销，这里直接读（指针写是原子的）。 */
+            if (s->volCb != NULL)
+                s->volCb(s->port, (int)pct, s->volCtx);
+            lastApplied = pct;             /* 拖动还没停：先不记日志 */
+            continue;
+        }
+        /* 本周期没有新值 = 拖动手停了：这时才把【最终生效】的音量记一条。
+         * 拖动过程中一个值都不记 —— 一次拖动上千个 SET_CUR 也只留这一行。 */
+        if (lastApplied >= 0) {
+            VCamLogLine("[VCamMic] port=%lu 系统音量 %d/256 dB -> 库内增益 %ld%%",
+                        s->port, (int)s->uac.Volume, (long)lastApplied);
+            lastApplied = -1;
+        }
     }
     return 0;
 }
