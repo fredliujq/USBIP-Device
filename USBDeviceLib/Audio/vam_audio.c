@@ -367,15 +367,23 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
                 /* 类请求跟踪：排查"音量滑块不可调/显示 0"这类问题用 ——
                  * 看 Windows 到底问了哪些控制项、我们是应答还是 STALL。
                  *   类型 0x21/0xA1=接口(AC)，0x22/0xA2=端点(AS)；
-                 *   cs=控制选择子(01=静音 02=音量)，ent=实体ID(2=特性单元)。 */
-                VCamLogLine("[VCamMic] port=%lu CTRL type=0x%02X req=0x%02X cs=0x%02X cn=%u "
-                            "ent=%u if=%u wLen=%u dataLen=%u → %s(len=%lu)",
-                            s->port, evt.Setup[0], evt.Setup[1], evt.Setup[3], evt.Setup[2],
-                            evt.Setup[5], evt.Setup[4],
-                            (unsigned)(evt.Setup[6] | (evt.Setup[7] << 8)),
-                            evt.DataLen,
-                            (rc != 0) ? "STALL" : (hostToDev ? "SET-OK" : "GET-OK"),
-                            (unsigned long)outLen);
+                 *   cs=控制选择子(01=静音 02=音量)，ent=实体ID(2=特性单元)。
+                 * 【常规的音量/静音 SET_CUR 不逐条记】：拖动滑块时每秒几十上百条，
+                 * 全量打印会把日志刷满（实测一屏全是它）。它们的净效果由音量合并
+                 * 线程按周期汇报（见 MicVolumeThread）；异常（STALL）仍然照记。 */
+                if (rc != 0 ||
+                    !(hostToDev && evt.Setup[5] == UAC_ID_FU &&
+                      (evt.Setup[3] == UAC_FU_VOLUME_CONTROL ||
+                       evt.Setup[3] == UAC_FU_MUTE_CONTROL))) {
+                    VCamLogLine("[VCamMic] port=%lu CTRL type=0x%02X req=0x%02X cs=0x%02X cn=%u "
+                                "ent=%u if=%u wLen=%u dataLen=%u → %s(len=%lu)",
+                                s->port, evt.Setup[0], evt.Setup[1], evt.Setup[3], evt.Setup[2],
+                                evt.Setup[5], evt.Setup[4],
+                                (unsigned)(evt.Setup[6] | (evt.Setup[7] << 8)),
+                                evt.DataLen,
+                                (rc != 0) ? "STALL" : (hostToDev ? "SET-OK" : "GET-OK"),
+                                (unsigned long)outLen);
+                }
 
                 /* 【关键】UAC 的 FeatureUnit Volume / Mute 只是"存值"，本身不作用于
                  * 数据流（usbaudio.sys 也不给等时 IN 流加增益）。所以系统音量滑块发来的
@@ -446,7 +454,8 @@ static DWORD WINAPI MicVolumeThread(LPVOID param)
         s->volume = pct;                   /* 应用最新值（推流线程下一个包即生效） */
         /* 记一条日志：这是【合并后】的节奏（每个周期最多一条），所以拖动滑块时不会
          * 刷屏，上层日志面板也能看到"系统音量改了、库内增益跟到多少"。 */
-        VCamLogLine("[VCamMic] port=%lu 系统音量 -> 库内增益 %ld%%", s->port, (long)pct);
+        VCamLogLine("[VCamMic] port=%lu 系统音量 %d/256 dB -> 库内增益 %ld%%",
+                    s->port, (int)s->uac.Volume, (long)pct);
         /* 通知宿主。此处【不持库锁】，所以回调里可以安全地调本库接口；
          * volCb 由宿主挂载后注册、卸载前注销，这里直接读（指针写是原子的）。 */
         if (s->volCb != NULL)
