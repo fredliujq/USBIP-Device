@@ -50,6 +50,11 @@ struct CameraCfg {
     int         audioChannels = 1;   // 声道数（1 单声道 / 2 立体声）
     int         audioVolume = 100;   // 音量 0..100（100 = 原始；列表里可拖动调节）
 
+    // ---- 纯麦克风（type == "mic"）的音源文件 ----
+    // 音频文件（wav/mp3/aac/flac…）路径；空 = 用新麦克风库内的合成音（440Hz 测试音）。
+    // 挂载时由 MicDevice 交给 micdev 库（VCamMicDevSetFile）解码播放，读完自动从头循环。
+    std::string audioFile;
+
     // ---- 设备 GUID（每台设备一个；驱动拿它当实例 ID）----
     // 添加配置时由上层生成并长期固定，改配置不变；空串 = 未提供（驱动退回随机的
     // 旧实例 ID）。视频设备（CC10）一个，音频设备（CC20）再单独一个，两者不共用。

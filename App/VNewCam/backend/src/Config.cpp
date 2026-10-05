@@ -80,6 +80,8 @@ bool Config::Load()
                 cfg.audioVolume   = c.value("audioVolume", 100);
                 cfg.videoGuid     = c.value("videoGuid", std::string());
                 cfg.audioGuid     = c.value("audioGuid", std::string());
+                // 纯麦克风的音源文件（空 = 库内合成音）：缺省无此键，老配置不受影响
+                cfg.audioFile     = c.value("audioFile", std::string());
                 // 每摄像头独立的编码参数：缺省 -1 = 跟随全局
                 if (c.contains("codec") && c["codec"].is_object()) {
                     const auto& cc = c["codec"];
@@ -224,6 +226,8 @@ bool Config::Save() const
                 {"audioVolume", c.audioVolume},
                 {"videoGuid", c.videoGuid},
                 {"audioGuid", c.audioGuid},
+                // 纯麦克风的音源文件（空 = 库内合成音）
+                {"audioFile", c.audioFile},
                 // 每摄像头独立的编码参数（-1 = 跟随全局）
                 {"codec", {
                     {"mjpegQuality", c.codec.mjpegQuality},

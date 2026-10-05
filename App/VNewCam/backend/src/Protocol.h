@@ -34,6 +34,9 @@ inline const char* kCmdEnableTestSigningAndReboot = "enableTestSigningAndReboot"
 inline const char* kCmdGetConfig                = "getConfig";
 inline const char* kCmdSetConfig                = "setConfig";
 inline const char* kCmdProbeVideo               = "probeVideo";
+// 探测音频文件（wav/mp3/aac/flac…）：返回 {rate, channels, bits}，供"添加麦克风"
+// 选完文件自动回填采样率 / 声道。走新麦克风库的只读探测（只读容器/流信息，不建解码器）。
+inline const char* kCmdProbeAudio               = "probeAudio";
 // 请求后台优雅退出。之前 UI 停止后台是直接 TerminateProcess，全局析构不执行，
 // 已挂载的摄像头来不及从 vcambus 卸载，PDO 残留成幽灵节点。改为先发本命令，
 // 让后台自己走完卸载流程；UI 侧超时未退出才回落强杀。
@@ -48,6 +51,11 @@ inline const char* kEvtDriverState    = "driverState";
 // 安装流程含 3s + 10s 固定等待，总耗时约 15 秒，需要逐阶段反馈，否则 UI 像卡死。
 
 inline const char* kEvtDriverProgress = "driverProgress";
+
+// 麦克风音量被"系统音量滑块"改动：{"evt":"micVolume","id":3,"volume":42}
+// 库内增益此时已经生效，这条只是把新值同步给界面（界面音量滑块跟着走）。
+// 界面自己改音量时不会发 —— 后端发现"值没变"会直接跳过。
+inline const char* kEvtMicVolume       = "micVolume";
 
 // 驱动 id（网络摄像头 = usbip-win2；本地摄像头 = vcambus）
 inline const char* kDrvAuto      = "auto";       // 本地挂载驱动："auto" = 自动（目前唯一 vcambus）

@@ -80,6 +80,14 @@ bool MicDevice::start(const CamConfig& cfg)
     if (cfg.audioVolume != 100)
         VCamMicDevSetVolume(m_port, cfg.audioVolume);
 
+    /* 音量变更通知：Windows 音量滑块（UAC FeatureUnit SET_CUR）改的就是库内增益，
+     * 后端要据此把新值广播给界面 —— 否则"系统调音量，界面滑块一动不动"。
+     * 注册放在上面那次"恢复配置值"之后，免得把它也当成外部改动报上去。
+     * 注意：拖动滑块一次会来上百个 SET_CUR，每个值都会回调一次 —— "高频改动只处理
+     * 最后一次"的防抖放在【界面】侧（与界面自己拖滑块下发时同一套做法，见
+     * MainWindow 的 QueueMicVolumeApply），库与后端不另起攒批机制。 */
+    VCamMicDevSetVolumeCallback(m_port, &MicDevice::VolumeTrampoline, this);
+
     m_lastError.clear();
     m_running.store(true);
     vcam::LogLine("[Mic] port=%lu 虚拟麦克风已挂载 %luch/16bit %s（音源：%s，音量 %d%%），"
@@ -94,6 +102,8 @@ bool MicDevice::start(const CamConfig& cfg)
 
 void MicDevice::stop()
 {
+    // 先摘掉音量回调：Remove 过程中库仍可能回调，别让它回调进正在收尾的对象
+    setVolumeCallback(nullptr);
     RemoveSync();
     m_running.store(false);
 }
@@ -121,6 +131,45 @@ bool MicDevice::setMicVolume(int percent)
     return VCamMicDevSetVolume(m_port, percent) == 0;
 }
 
+void MicDevice::setVolumeCallback(std::function<void(int)> cb)
+{
+    std::lock_guard<std::mutex> lock(m_volMx);
+    m_volCb = std::move(cb);
+}
+
+void CALLBACK MicDevice::VolumeTrampoline(ULONG /*port*/, int percent, void *ctx)
+{
+    if (ctx != nullptr)
+        static_cast<MicDevice *>(ctx)->NotifyVolume(percent);
+}
+
+void MicDevice::NotifyVolume(int percent)
+{
+    // 取一份副本再调：回调期间本对象可能正在 stop()（库在 Remove 过程中仍会回调），
+    // 持锁执行外部代码风险更大。回调本身很短 —— 后端只做"值没变就跳过"+ 广播；
+    // "高频改动只处理最后一次"由界面侧的防抖负责（见 MainWindow.QueueMicVolumeApply）。
+    std::function<void(int)> cb;
+    {
+        std::lock_guard<std::mutex> lock(m_volMx);
+        cb = m_volCb;
+    }
+    if (cb)
+        cb(percent);
+}
+
+bool MicDevice::setFile(const std::string& utf8Path)
+{
+    if (m_port == 0)
+        return false;      // 未挂载：配置已存，重挂后生效
+    const std::wstring wp = vcam::Utf8ToWide(utf8Path);
+    // 空路径 = 改回库内合成音（库的约定），所以不做非空判断，原样传下去。
+    const LONG rc = VCamMicDevSetFile(m_port, wp.c_str());
+    vcam::LogLine("[Mic] port=%lu 音源改为 %s（rc=0x%08lX）",
+                  m_port, utf8Path.empty() ? "库内合成音" : utf8Path.c_str(),
+                  (unsigned long)rc);
+    return rc == 0;
+}
+
 void MicDevice::detachAsync()
 {
     /* 与复合后端同策略：设备移除放独立线程，端口位【在设备真正移除之后】才归还 ——
@@ -128,6 +177,7 @@ void MicDevice::detachAsync()
     const ULONG port = m_port;
     m_port = 0;
     m_running.store(false);
+    setVolumeCallback(nullptr);      // 同上：卸载过程中不再回报音量
     if (port == 0) return;
 
     const bool purge = m_purgeGhosts;

@@ -260,6 +260,7 @@ void CameraManager::LoadFromConfig(const std::vector<CameraCfg>& cfgs)
         cam.audioVolume   = (c.audioVolume >= 0 && c.audioVolume <= 100) ? c.audioVolume : 100;
         cam.videoGuid     = c.videoGuid;
         cam.audioGuid     = c.audioGuid;
+        cam.audioFile     = c.audioFile;
         cam.status = "idle";
         if (cam.id >= m_nextId)
             m_nextId = cam.id + 1;
@@ -295,6 +296,7 @@ void CameraManager::FillConfig(std::vector<CameraCfg>& out) const
         cfg.audioVolume   = c.audioVolume;
         cfg.videoGuid     = c.videoGuid;
         cfg.audioGuid     = c.audioGuid;
+        cfg.audioFile     = c.audioFile;
         out.push_back(std::move(cfg));
     }
 }
@@ -327,6 +329,7 @@ int CameraManager::Add(const CameraCfg& cfg)
     cam.audioVolume   = (cfg.audioVolume >= 0 && cfg.audioVolume <= 100) ? cfg.audioVolume : 100;
     cam.videoGuid     = cfg.videoGuid;
     cam.audioGuid     = cfg.audioGuid;
+    cam.audioFile     = cfg.audioFile;
     cam.status = "idle";
     m_cams.push_back(std::move(cam));
     LogLine("[Cam] added cam id=%d type=%s name=%s %dx%d@%d", cam.id, cam.type.c_str(),
@@ -412,6 +415,9 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
         cam->videoGuid = cfg.videoGuid;
     if (!cfg.audioGuid.empty())
         cam->audioGuid = cfg.audioGuid;
+    // 纯麦克风的音源文件：空串是【有意义的值】（= 改回库内合成音），所以无条件赋值；
+    // 摄像头没有这一项，传空串等于不变。
+    cam->audioFile = cfg.audioFile;
     cam->status   = "idle";
 
     LogLine("[Cam] updated cam id=%d type=%s name=%s %dx%d@%d", id, cam->type.c_str(),
@@ -472,6 +478,29 @@ bool CameraManager::SetMicVolume(int id, int volume)
     return true;
 }
 
+void CameraManager::OnMicVolumeChanged(int id, int percent)
+{
+    if (percent < 0)   percent = 0;
+    if (percent > 100) percent = 100;
+
+    MicVolumeCb cb;
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        Cam* cam = FindLocked(id);
+        if (!cam)
+            return;                        // 已经删掉了：丢弃
+        if (cam->audioVolume == percent)
+            return;                        // 值没变（多半是"界面改音量"的回声）：不打扰界面
+        cam->audioVolume = percent;        // 记进内存：之后刷新列表 / 重新挂载都用新值
+        cb = m_micVolumeCb;
+    }
+    // 锁外广播：回调来自设备库的控制线程，广播里要写客户端管道，别把控制器锁占住。
+    // 【这里不打日志】：拖动系统音量滑块一次会来上百个 SET_CUR，逐条打印会把日志
+    // 刷满（复合设备那条链路当初也是为这个屏蔽高频日志的）；界面侧另有防抖回填。
+    if (cb)
+        cb(id, percent);
+}
+
 json CameraManager::ListJson() const
 {
     // 两段式：先在锁内取快照（含设备的 shared_ptr 副本），再在锁外查询引擎状态。
@@ -528,6 +557,8 @@ json CameraManager::ListJson() const
             {"audioVolume", r.cam.audioVolume},
             {"videoGuid", r.cam.videoGuid},
             {"audioGuid", r.cam.audioGuid},
+            // 纯麦克风的音源文件（空 = 库内合成音）；编辑麦克风时回填
+            {"audioFile", r.cam.audioFile},
             {"status", st},
             {"clientConnected", clientConnected},
             // 本摄像头独立的编码参数（-1 = 跟随全局）；编辑对话框用它预填
@@ -555,6 +586,7 @@ bool CameraManager::Attach(int id, std::string* err)
     // —— 表现为"点挂载后界面卡住、状态列不刷新"。
     CamConfig cfg;
     std::string type;
+    std::string audioFile;      // 纯麦克风（type=mic）的音源文件，锁外交给设备用
     std::shared_ptr<UsbipServer> server;
     {
         std::lock_guard<std::mutex> lock(m_mx);
@@ -572,6 +604,8 @@ bool CameraManager::Attach(int id, std::string* err)
             return true;   // 已有一次挂载在进行，交给它
 
         type   = cam->type;
+        // 纯麦克风的音源文件：start() 成功后要在锁外交给库，先在这里取出来
+        audioFile = cam->audioFile;
         cfg  = (type == "net") ? ToNetCamConfig(*cam, m_codec)
                                : ToLocalConfig(*cam, m_codec, m_isoMode, m_purgeGhosts);
         // 网络摄像头共用一台服务器：取 shared_ptr 副本，锁外使用期间不会被
@@ -644,6 +678,20 @@ bool CameraManager::Attach(int id, std::string* err)
         if (err) *err = why;
         FinishAttaching(id, nullptr, "error");
         return false;
+    }
+
+    // 纯麦克风：音源文件（可选）在设备起来后交给新麦克风库播放。
+    // 走的是库的运行期接口（VCamMicDevSetFile），不必把路径塞进 CamConfig 重挂设备；
+    // 失败只记日志 —— 库会保持原来的音源（合成音），麦克风本身仍然可用。
+    if (type == "mic") {
+        if (auto* mic = dynamic_cast<MicDevice*>(dev.get())) {
+            if (!audioFile.empty())
+                mic->setFile(audioFile);
+            // 音量被外部改动（Windows 音量滑块）时回报：更新配置值 + 广播给界面。
+            // 捕获 id 而不是 Cam*：设备在挂期间摄像头可能被删掉，回调里会重新查表。
+            const int micId = id;
+            mic->setVolumeCallback([this, micId](int pct) { OnMicVolumeChanged(micId, pct); });
+        }
     }
 
     const int slot = dev->attachInfo();

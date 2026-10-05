@@ -39,26 +39,39 @@
             </Setter>
         </Style>
 
-        <!-- 主按钮（添加摄像头） -->
-        <Style x:Key="PrimaryButton" TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource Accent}"/>
-            <Setter Property="Foreground" Value="White"/>
+        <!-- bool -> Visibility：操作列弹层按"麦克风 / 摄像头"二选一显示内容 -->
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
+        <!-- 行内小开关按钮（操作列：音量 / 播放位置）。外观与 IconButton 完全一致，
+             多一个"已打开"高亮态，用来表示弹层是它弹出的。 -->
+        <Style x:Key="IconToggleButton" TargetType="ToggleButton">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Padding" Value="6,3"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
+                    <ControlTemplate TargetType="ToggleButton">
                         <Border x:Name="bd" Background="{TemplateBinding Background}"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                CornerRadius="4" Padding="{TemplateBinding Padding}"
+                                BorderThickness="1" BorderBrush="Transparent">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="{StaticResource AccentHover}"/>
+                                <Setter TargetName="bd" Property="Background" Value="#DBEAFE"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#93C5FD"/>
+                                <Setter Property="Foreground" Value="#1D4ED8"/>
                             </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.85"/>
+                            <!-- 弹层开着时保持高亮，一眼看出它属于哪个按钮 -->
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#BFDBFE"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#60A5FA"/>
+                                <Setter Property="Foreground" Value="#1E40AF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.35"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -191,11 +204,19 @@
             <DockPanel LastChildFill="False">
                 <TextBlock DockPanel.Dock="Left" Text="VNewCam" FontSize="15" FontWeight="Bold"
                            Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                <!-- 与其它工具条按钮同一风格（不再用主按钮蓝色块），图标用矢量几何 -->
                 <Button DockPanel.Dock="Left" Command="{Binding AddCameraCommand}" ToolTip="添加摄像头"
-                        Style="{StaticResource PrimaryButton}" Margin="0,0,8,0">
+                        Style="{StaticResource ToolbarButton}">
                     <StackPanel Orientation="Horizontal">
-                        <Path Data="M19,13 L13,13 L13,19 L11,19 L11,13 L5,13 L5,11 L11,11 L11,5 L13,5 L13,11 L19,11 Z" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <Path Data="M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                         <TextBlock Text="添加摄像头" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button DockPanel.Dock="Left" Command="{Binding AddMicCommand}" ToolTip="添加麦克风"
+                        Style="{StaticResource ToolbarButton}">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Data="M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock Text="添加麦克风" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
                 <Button DockPanel.Dock="Left" Command="{Binding OpenSettingsCommand}" ToolTip="设置"
@@ -357,10 +378,23 @@
                       MouseDoubleClick="OnCameraRowDoubleClick">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="130" ElementStyle="{StaticResource CellText}"/>
-                    <DataGridTextColumn Header="类型" Binding="{Binding TypeText}" Width="70" ElementStyle="{StaticResource CellText}"/>
-                    <DataGridTextColumn Header="规格" Binding="{Binding Spec}" Width="110" ElementStyle="{StaticResource CellText}"/>
-                    <!-- 帧格式最长为 "H.264+MJPEG" / "H.265+MJPEG"（11 字符），80 会被截断 -->
-                    <DataGridTextColumn Header="帧格式" Binding="{Binding FormatText}" Width="130" ElementStyle="{StaticResource CellText}"/>
+                    <!-- 类型 = 图标 + 文字：摄像头图标/麦克风图标 + 本地/网络。
+                         图标用矢量几何（不用文字图标：Win7 没有 Segoe MDL2 字体，会整列空白）。 -->
+                    <DataGridTemplateColumn Header="类型" Width="86">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="{Binding TypeIconGeom}" Width="14" Height="14"
+                                          Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"
+                                          Fill="{StaticResource TextSecondary}"/>
+                                    <TextBlock Text="{Binding TypeText}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <!-- "规格"与"帧格式"合并成一列：摄像头显示"视频规格 + 帧格式"，
+                         麦克风显示音频规格（"48000Hz 单声道"）—— 麦克风没有视频规格。 -->
+                    <DataGridTextColumn Header="规格 / 格式" Binding="{Binding SpecFormatText}" Width="200" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTextColumn Header="USB" Binding="{Binding UsbText}" Width="60" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTextColumn Header="驱动" Binding="{Binding DriverText}" Width="90" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTemplateColumn Header="视频文件" Width="*">
@@ -422,9 +456,9 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <!-- 操作列：4 个图标按钮（各约 28px，编辑前另有 12px 间隔）+
-                         单元格内边距，128 会把"删除"挤到看不见；168 留出余量 -->
-                    <DataGridTemplateColumn Header="操作" Width="168">
+                    <!-- 操作列：5 个图标按钮（各约 28px，编辑 / 音量前各有 12px 间隔）+
+                         单元格内边距；新增了一个按钮，168 会挤到看不见，放宽到 200 -->
+                    <DataGridTemplateColumn Header="操作" Width="200">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -533,6 +567,55 @@
                                         </Button.Style>
                                         <Path Data="M6,19 A2,2 0 0,0 8,21 L16,21 A2,2 0 0,0 18,19 L18,7 L6,7 Z M8,9 L16,9 L16,19 L8,19 Z M15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 L19,4 Z" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                     </Button>
+                                    <!-- 滑块弹层：点一下弹出可拖动的滑块。
+                                         麦克风 = 音量，竖向（上下）拖 —— 0..100，停手 400ms 后下发
+                                           setMicVolume（复用行详情那套防抖与去重）；
+                                         摄像头 = 播放位置，横向（左右）拖 —— 占位，暂未实现。 -->
+                                    <ToggleButton x:Name="AdjustBtn" Margin="12,0,0,0"
+                                                  Style="{StaticResource IconToggleButton}"
+                                                  ToolTip="{Binding AdjustToolTip}">
+                                        <!-- 图标随类型变：麦克风 = 喇叭，摄像头 = 位置（不是音量） -->
+                                        <Path Data="{Binding AdjustIconGeom}"
+                                              Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center"
+                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
+                                    </ToggleButton>
+                                    <Popup IsOpen="{Binding IsChecked, ElementName=AdjustBtn, Mode=TwoWay}"
+                                           PlacementTarget="{Binding ElementName=AdjustBtn}" Placement="Bottom"
+                                           StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                                        <Border Background="White" CornerRadius="6" Padding="10,8" Margin="0,4,0,0"
+                                                BorderBrush="{StaticResource BorderLight}" BorderThickness="1">
+                                            <StackPanel>
+                                                <!-- 麦克风：音量 —— 竖向（上下拖动） -->
+                                                <StackPanel Width="120"
+                                                            Visibility="{Binding IsMic, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="麦克风音量" Margin="0,0,0,6"
+                                                               Foreground="{StaticResource TextSecondary}"/>
+                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                        <Slider Orientation="Vertical" Height="110" Width="26"
+                                                                Minimum="0" Maximum="100"
+                                                                Value="{Binding AudioVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                ValueChanged="OnMicVolumeSliderChanged"
+                                                                Thumb.DragStarted="OnMicVolumeDragStarted"
+                                                                Thumb.DragCompleted="OnMicVolumeDragCompleted"
+                                                                PreviewMouseLeftButtonDown="OnMicVolumeMouseDown"
+                                                                IsSnapToTickEnabled="True" TickFrequency="1"/>
+                                                        <TextBlock Width="34" Margin="6,0,0,0"
+                                                                   VerticalAlignment="Bottom"
+                                                                   Foreground="{StaticResource TextSecondary}"
+                                                                   Text="{Binding AudioVolume, StringFormat={}{0}%}"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                                <!-- 摄像头：播放位置（占位，可拖动但暂不生效）—— 横向（左右拖动） -->
+                                                <StackPanel Width="190"
+                                                            Visibility="{Binding IsCameraLike, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="播放位置（暂未实现）" Margin="0,0,0,4"
+                                                               Foreground="{StaticResource TextSecondary}"/>
+                                                    <Slider Orientation="Horizontal" Minimum="0" Maximum="100" Value="0"
+                                                            IsSnapToTickEnabled="True" TickFrequency="1"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </Popup>
                                 </StackPanel>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>

@@ -11,6 +11,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace VNewCam.ViewModels
 {
@@ -67,23 +68,86 @@ namespace VNewCam.ViewModels
         public string Type
         {
             get => _type;
-            set { if (Set(ref _type, value)) OnPropertyChanged(nameof(TypeText)); }
+            set
+            {
+                if (Set(ref _type, value))
+                {
+                    OnPropertyChanged(nameof(TypeText));
+                    OnPropertyChanged(nameof(TypeIconGeom));
+                    OnPropertyChanged(nameof(IsMic));
+                    OnPropertyChanged(nameof(IsCameraLike));
+                    OnPropertyChanged(nameof(SpecFormatText));
+                    // 操作列按钮的图标 / 提示也随类型变（喇叭 vs 位置）
+                    OnPropertyChanged(nameof(AdjustIconGeom));
+                    OnPropertyChanged(nameof(AdjustToolTip));
+                    // 麦克风与摄像头的"文件 / 状态"不同源（麦克风看音源文件），一起刷新
+                    OnPropertyChanged(nameof(VideoText));
+                    OnPropertyChanged(nameof(VideoPathsToolTip));
+                    OnPropertyChanged(nameof(FileMissing));
+                    OnPropertyChanged(nameof(StatusToolTip));
+                    OnPropertyChanged(nameof(StatusText));
+                }
+            }
         }
+        /// <summary>类型列文字：网络 / 本地（麦克风也是"本地"）。</summary>
         public string TypeText => Type == "net" ? "网络" : "本地";
+
+        /// <summary>纯麦克风设备（type=mic，只出一台 UAC，后端走新麦克风库 MicDevice）。</summary>
+        public bool IsMic => Type == "mic";
+        /// <summary>摄像头（本地 / 网络）。操作列弹层按它二选一：摄像头 = 播放位置，麦克风 = 音量。</summary>
+        public bool IsCameraLike => !IsMic;
+
+        // 类型列图标（矢量几何，不用字体图标）：摄像头 = mdi:video，麦克风 = mdi:microphone。
+        // 用 Path 而不是 Segoe MDL2 Assets 字形 —— Win7 上没有该字体，整列图标会空白。
+        private static readonly Geometry CameraIconGeom =
+            Geometry.Parse("M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z");
+        private static readonly Geometry MicIconGeom =
+            Geometry.Parse("M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z");
+
+        /// <summary>类型列图标：麦克风 / 摄像头。</summary>
+        public Geometry TypeIconGeom => IsMic ? MicIconGeom : CameraIconGeom;
+
+        // 操作列"音量 / 播放位置"按钮的图标：麦克风 = 喇叭；摄像头 = 位置（横向轨道 + 滑块）。
+        // 摄像头那个不是音量，别跟着用喇叭图标。
+        private static readonly Geometry VolumeIconGeom =
+            Geometry.Parse("M14,3.23V5.29C16.89,6.15 19,8.83 19,12C19,15.17 16.89,17.85 14,18.71V20.77C18,19.86 21,16.28 21,12C21,7.72 18,4.14 14,3.23M16.5,12C16.5,10.23 15.5,8.71 14,7.97V16C15.5,15.29 16.5,13.77 16.5,12M3,9V15H7L12,20V4L7,9H3Z");
+        private static readonly Geometry PositionIconGeom =
+            Geometry.Parse("M2,11 L22,11 L22,13 L2,13 Z M10,7 L14,7 L14,17 L10,17 Z");
+
+        /// <summary>操作列按钮图标：麦克风 = 喇叭（音量），摄像头 = 位置（轨道 + 滑块）。</summary>
+        public Geometry AdjustIconGeom => IsMic ? VolumeIconGeom : PositionIconGeom;
+
+        /// <summary>操作列按钮的悬浮提示。</summary>
+        public string AdjustToolTip => IsMic ? "调节音量" : "调节播放位置（暂未实现）";
 
         private string _name = "";
         public string Name { get => _name; set => Set(ref _name, value); }
 
         private int _width, _height, _fps;
-        public int Width  { get => _width;  set { if (Set(ref _width, value))  OnPropertyChanged(nameof(Spec)); } }
-        public int Height { get => _height; set { if (Set(ref _height, value)) OnPropertyChanged(nameof(Spec)); } }
-        public int Fps    { get => _fps;    set { if (Set(ref _fps, value))    OnPropertyChanged(nameof(Spec)); } }
+        public int Width  { get => _width;  set { if (Set(ref _width, value))  NotifySpec(); } }
+        public int Height { get => _height; set { if (Set(ref _height, value)) NotifySpec(); } }
+        public int Fps    { get => _fps;    set { if (Set(ref _fps, value))    NotifySpec(); } }
+
+        /// <summary>规格类派生属性一起通知：列表里"规格 / 格式"是合并列，
+        /// 麦克风走的音频规格也在同一个属性里。</summary>
+        private void NotifySpec()
+        {
+            OnPropertyChanged(nameof(Spec));
+            OnPropertyChanged(nameof(SpecFormatText));
+        }
 
         private string _format = "yuy2";
         public string Format
         {
             get => _format;
-            set { if (Set(ref _format, value)) OnPropertyChanged(nameof(FormatText)); }
+            set
+            {
+                if (Set(ref _format, value))
+                {
+                    OnPropertyChanged(nameof(FormatText));
+                    OnPropertyChanged(nameof(SpecFormatText));
+                }
+            }
         }
 
         private string _usbVersion = "";
@@ -172,14 +236,28 @@ namespace VNewCam.ViewModels
         public int AudioRate
         {
             get => _audioRate;
-            set { if (Set(ref _audioRate, value)) OnPropertyChanged(nameof(AudioSpecText)); }
+            set
+            {
+                if (Set(ref _audioRate, value))
+                {
+                    OnPropertyChanged(nameof(AudioSpecText));
+                    OnPropertyChanged(nameof(SpecFormatText));
+                }
+            }
         }
 
         private int _audioChannels = 1;
         public int AudioChannels
         {
             get => _audioChannels;
-            set { if (Set(ref _audioChannels, value)) OnPropertyChanged(nameof(AudioSpecText)); }
+            set
+            {
+                if (Set(ref _audioChannels, value))
+                {
+                    OnPropertyChanged(nameof(AudioSpecText));
+                    OnPropertyChanged(nameof(SpecFormatText));
+                }
+            }
         }
 
         /// <summary>麦克风规格显示："48000Hz 单声道" / "24000Hz 立体声"。</summary>
@@ -215,7 +293,33 @@ namespace VNewCam.ViewModels
             set => Set(ref _audioGuid, value);
         }
 
+        // ---- 纯麦克风（type == "mic"）的音源文件 ----
+        // 音频文件（wav/mp3/aac/flac…）；空 = 后端新麦克风库内的合成音（440Hz 测试音）。
+        // 麦克风没有视频文件，列表的"视频文件"列显示的就是它。
+        private string _audioFile = "";
+        public string AudioFile
+        {
+            get => _audioFile;
+            set
+            {
+                if (Set(ref _audioFile, value))
+                {
+                    OnPropertyChanged(nameof(VideoText));
+                    OnPropertyChanged(nameof(VideoPathsToolTip));
+                    OnPropertyChanged(nameof(FileMissing));
+                    OnPropertyChanged(nameof(StatusToolTip));
+                    OnPropertyChanged(nameof(StatusText));
+                }
+            }
+        }
+
         public string Spec => $"{Width}x{Height}@{Fps}";
+
+        /// <summary>列表"规格 / 格式"合并列。
+        /// 摄像头 = 视频规格 + 帧格式（"1280x720@30  MJPEG"）；
+        /// 麦克风 = 音频规格（"48000Hz 单声道"）—— 麦克风没有视频规格 / 帧格式。</summary>
+        public string SpecFormatText => IsMic ? AudioSpecText : $"{Spec}  {FormatText}";
+
         public string FormatText => Format.ToLowerInvariant() switch
         {
             "mjpeg"       => "MJPEG",
@@ -236,18 +340,24 @@ namespace VNewCam.ViewModels
             "vcambus" => "vcambus",
             _ => "自动",
         };
-        /// <summary>视频文件显示名：空 = 彩条；多个文件显示"首文件 等 N 个"。</summary>
-        public string VideoText => _videoPaths.Count switch
-        {
-            0 => "彩条",
-            1 => Path.GetFileName(_videoPaths[0]),
-            _ => $"{Path.GetFileName(_videoPaths[0])} 等 {_videoPaths.Count} 个",
-        };
+        /// <summary>视频文件显示名：空 = 彩条；多个文件显示"首文件 等 N 个"。
+        /// 纯麦克风没有视频文件，这里显示它的音源文件（空 = 库内合成音）。</summary>
+        public string VideoText => IsMic
+            ? (string.IsNullOrEmpty(_audioFile) ? "库内合成音" : Path.GetFileName(_audioFile))
+            : _videoPaths.Count switch
+            {
+                0 => "彩条",
+                1 => Path.GetFileName(_videoPaths[0]),
+                _ => $"{Path.GetFileName(_videoPaths[0])} 等 {_videoPaths.Count} 个",
+            };
 
-        /// <summary>悬浮提示：完整播放列表（一行一个）。顺序即播放顺序。</summary>
-        public string VideoPathsToolTip => _videoPaths.Count == 0
-            ? "彩条（未关联视频文件）"
-            : "播放顺序：\n" + string.Join("\n", _videoPaths.Select((p, i) => $"{i + 1}. {p}"));
+        /// <summary>悬浮提示：摄像头 = 完整播放列表（一行一个，顺序即播放顺序）；
+        /// 麦克风 = 音源文件全路径。</summary>
+        public string VideoPathsToolTip => IsMic
+            ? (string.IsNullOrEmpty(_audioFile) ? "库内合成音（440Hz 测试音）" : "音源文件：" + _audioFile)
+            : (_videoPaths.Count == 0
+                ? "彩条（未关联视频文件）"
+                : "播放顺序：\n" + string.Join("\n", _videoPaths.Select((p, i) => $"{i + 1}. {p}")));
 
         private string _status = "idle";
         public string Status
@@ -280,15 +390,23 @@ namespace VNewCam.ViewModels
             }
         }
 
-        /// <summary>关联的视频文件是否缺失（彩条摄像头没有关联文件，恒为 false）。
-        /// 播放列表里【任意一个】文件被删掉/改名即为 true，状态列显示"不可用"。</summary>
-        public bool FileMissing => _videoPaths.Count > 0 && _videoPaths.Any(p => !FileOk(p));
+        /// <summary>关联的文件是否缺失（彩条摄像头 / 无音源的麦克风恒为 false）。
+        /// 摄像头：播放列表里【任意一个】文件被删掉/改名即为 true；
+        /// 麦克风：它的音源文件被删掉/改名即为 true。
+        /// 为 true 时状态列显示"不可用"、加载按钮一并禁用。</summary>
+        public bool FileMissing => IsMic
+            ? (!string.IsNullOrEmpty(_audioFile) && !FileOk(_audioFile))
+            : (_videoPaths.Count > 0 && _videoPaths.Any(p => !FileOk(p)));
 
-        /// <summary>状态列悬浮提示：文件缺失时逐个列出缺哪个文件。</summary>
+        /// <summary>状态列悬浮提示：文件缺失时列出缺的那个文件。</summary>
         public string StatusToolTip
         {
             get
             {
+                if (IsMic)
+                    return string.IsNullOrEmpty(_audioFile) || FileOk(_audioFile)
+                        ? ""
+                        : "音源文件不存在：\n" + _audioFile;
                 if (_videoPaths.Count == 0)
                     return "";
                 var missing = _videoPaths.Where(p => !FileOk(p)).ToList();

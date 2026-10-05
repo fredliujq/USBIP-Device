@@ -117,6 +117,7 @@ namespace VNewCam.ViewModels
         public RelayCommand DetachCameraCommand { get; }
         public RelayCommand EditCameraCommand { get; }
         public RelayCommand AddCameraCommand { get; }
+        public RelayCommand AddMicCommand { get; }
         public RelayCommand OpenSettingsCommand { get; }
         public RelayCommand OpenDriverManagerCommand { get; }
         public RelayCommand AboutCommand { get; }
@@ -125,6 +126,8 @@ namespace VNewCam.ViewModels
 
         /// <summary>窗口订阅，弹出对应对话框。</summary>
         public event Action? AddCameraRequested;
+        /// <summary>添加麦克风：窗口订阅后弹出"添加麦克风"对话框。</summary>
+        public event Action? AddMicRequested;
         public event Action? OpenSettingsRequested;
         public event Action? OpenDriverManagerRequested;
         /// <summary>打开设置窗口的"关于本项目"页。</summary>
@@ -139,6 +142,12 @@ namespace VNewCam.ViewModels
         /// <summary>驱动安装/卸载进度：(id, step, total, desc)。驱动管理对话框订阅用于推进进度条。
         /// 安装流程含 3s + 10s 固定等待，不上报的话 UI 会长时间停在"正在安装"像卡死。</summary>
         public event Action<string, int, int, string>? DriverProgress;
+
+        /// <summary>麦克风音量被外部（Windows 音量滑块）改动：(id)。
+        /// 窗口订阅它清掉"上次下发的值"记录 —— 否则用户把界面滑块拖回系统设过的那个值时，
+        /// 会被去重逻辑跳过，界面显示与实际增益对不上。
+        /// 注：拖动产生的【高频改动已由设备库内合并】（约 150ms 一次），界面不必再节流。</summary>
+        public event Action<int>? MicVolumeChangedExternally;
 
         public MainViewModel(Dispatcher uiDispatcher)
         {
@@ -155,6 +164,7 @@ namespace VNewCam.ViewModels
             AttachCameraCommand = new RelayCommand(p => _ = AttachCameraAsync(p, true), p => p is int);
             DetachCameraCommand = new RelayCommand(p => _ = AttachCameraAsync(p, false), p => p is int);
             AddCameraCommand = new RelayCommand(_ => AddCameraRequested?.Invoke());
+            AddMicCommand = new RelayCommand(_ => AddMicRequested?.Invoke());
             EditCameraCommand = new RelayCommand(p =>
             {
                 if (p is CameraItemVm c)
@@ -649,7 +659,8 @@ namespace VNewCam.ViewModels
                 return;
 
             foreach (var c in Cameras)
-                c.CanUse = c.Type != "local" || any;
+                // 本地摄像头与纯麦克风都挂在 VCamBus 上，都要本机驱动；网络摄像头不需要。
+                c.CanUse = (c.Type != "local" && c.Type != "mic") || any;
         }
 
         /// <summary>组装"本摄像头编码参数"片段（-1 = 跟随全局设置）。</summary>
@@ -709,6 +720,8 @@ namespace VNewCam.ViewModels
                     // 设备 GUID：后端没回传时保留列表项已有的（编辑后不丢）
                     existing.VideoGuid = (string?)o["videoGuid"] ?? existing.VideoGuid;
                     existing.AudioGuid = (string?)o["audioGuid"] ?? existing.AudioGuid;
+                    // 纯麦克风的音源文件：后端没回传该键时保留列表项已有的（编辑后不丢）
+                    existing.AudioFile = (string?)o["audioFile"] ?? existing.AudioFile;
                     existing.Status = (string?)o["status"] ?? "idle";
                     // 网络模式客户端 attach/detach 状态（本地模式默认 true 无影响）
                     existing.ClientConnected = (bool)(o["clientConnected"] ?? true);
@@ -736,6 +749,7 @@ namespace VNewCam.ViewModels
                     AudioVolume = (int)(o["audioVolume"] ?? 100),
                     VideoGuid = (string?)o["videoGuid"] ?? "",
                     AudioGuid = (string?)o["audioGuid"] ?? "",
+                    AudioFile = (string?)o["audioFile"] ?? "",
                     Status = (string?)o["status"] ?? "idle",
                     ClientConnected = (bool)(o["clientConnected"] ?? true),
                 });
@@ -796,7 +810,8 @@ namespace VNewCam.ViewModels
                                               int h264BrKbps = -1,
                                               bool audioEnabled = false, int audioRate = 48000,
                                               int audioChannels = 1, int audioVolume = 100,
-                                              string videoGuid = "", string audioGuid = "")
+                                              string videoGuid = "", string audioGuid = "",
+                                              string audioFile = "")
         {
             // 连接断开时先自动重连（含清理残留后端进程再重启），避免"后台不可用"
             if (!_ipc.IsConnected && !await EnsureBackendAsync())
@@ -825,6 +840,8 @@ namespace VNewCam.ViewModels
                 // 把它当实例 ID 下发给驱动 —— 重插/改配置都被认作同一台设备。
                 ["videoGuid"] = videoGuid,
                 ["audioGuid"] = audioGuid,
+                // 纯麦克风（type=mic）的音源文件：空 = 后端新麦克风库内的合成音
+                ["audioFile"] = audioFile,
             };
             var resp = await _ipc.SendAsync("addCamera", prms);
             return resp?["result"]?["id"]?.GetValue<int>() ?? -1;
@@ -849,7 +866,8 @@ namespace VNewCam.ViewModels
                                                                     int audioChannels = 1,
                                                                     int audioVolume = 100,
                                                                     string videoGuid = "",
-                                                                    string audioGuid = "")
+                                                                    string audioGuid = "",
+                                                                    string audioFile = "")
         {
             // 连接断开时先自动重连（含清理残留后端进程再重启）
             if (!_ipc.IsConnected && !await EnsureBackendAsync())
@@ -877,6 +895,8 @@ namespace VNewCam.ViewModels
                 // 视频 GUID 恒有，音频 GUID 仅在启用麦克风时非空（首启用时生成）。
                 ["videoGuid"] = videoGuid,
                 ["audioGuid"] = audioGuid,
+                // 纯麦克风的音源文件：空串是【有意义的值】（改回库内合成音），照发
+                ["audioFile"] = audioFile,
             };
             var resp = await _ipc.SendAsync("updateCamera", prms, 20000);
             if (resp is null)
@@ -957,6 +977,28 @@ namespace VNewCam.ViewModels
             return (w, h, fps, fmt, hasAudio, audioRate, audioCh);
         }
 
+        /// <summary>探测音频文件（添加麦克风用）：走后端新麦克风库的只读探测
+        /// （VCamMicDevProbeFile —— 只读容器 / 流信息，不建解码器，很快），返回文件的
+        /// 采样率 / 声道 / 解码位深。打不开、或文件里没有音频流返回 null。</summary>
+        public async Task<(int Rate, int Channels, int Bits)?> ProbeAudioAsync(string path)
+        {
+            // 断线先自动重连，避免把"没连上后台"误报成"打不开该音频文件"
+            if (!_ipc.IsConnected && !await EnsureBackendAsync())
+                return null;
+            var resp = await _ipc.SendAsync("probeAudio", new JsonObject { ["path"] = path }, 15000);
+            var r = resp?["result"] as JsonObject;
+            if (r is null)
+                return null;
+            int rate = (int)(r["rate"] ?? 0);
+            if (rate <= 0)
+                return null;
+            int ch = (int)(r["channels"] ?? 1);
+            if (ch <= 0)
+                ch = 1;
+            int bits = (int)(r["bits"] ?? 16);
+            return (rate, ch, bits);
+        }
+
         private async Task RemoveCameraAsync(object? p)
         {
             if (p is not int id)
@@ -1034,6 +1076,24 @@ namespace VNewCam.ViewModels
                                                evt["step"]?.GetValue<int>() ?? 0,
                                                evt["total"]?.GetValue<int>() ?? 0,
                                                (string?)evt["desc"] ?? "");
+                        break;
+                    // 麦克风音量被"系统音量滑块"改动：直接同步到列表滑块（界面跟着动）。
+                    // 高频改动已由设备库内合并（每个值不再逐条推上来），这里不必节流。
+                    // 程序性赋值不会回发 setMicVolume（见 MainWindow），不会形成回环。
+                    case "micVolume":
+                        {
+                            int mid = evt["id"]?.GetValue<int>() ?? -1;
+                            int mvol = evt["volume"]?.GetValue<int>() ?? -1;
+                            if (mid >= 0 && mvol >= 0)
+                            {
+                                var item = Cameras.FirstOrDefault(c => c.Id == mid);
+                                if (item is not null)
+                                {
+                                    item.AudioVolume = Math.Max(0, Math.Min(100, mvol));
+                                    MicVolumeChangedExternally?.Invoke(mid);
+                                }
+                            }
+                        }
                         break;
                     case "log":
                         var line = (string?)evt["line"];

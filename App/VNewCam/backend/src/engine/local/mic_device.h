@@ -17,6 +17,8 @@
 
 #include <windows.h>
 #include <atomic>
+#include <functional>
+#include <mutex>
 #include <string>
 
 #include "ICamTransport.h"
@@ -38,6 +40,16 @@ public:
     // 运行期调麦克风音量（0..100，100 = 原始）。库内增益立即生效。
     bool setMicVolume(int percent) override;
 
+    // 运行期换音源：音频文件（wav/mp3/aac/flac…，UTF-8 路径；空 = 改回库内合成音）。
+    // 库内解码 + 按本设备采样率/声道重采样成 S16，读完自动从头循环。挂载后调用。
+    bool setFile(const std::string& utf8Path);
+
+    // 音量变更通知（0..100）：库内增益被改动时触发 —— 主要是 Windows 音量滑块
+    // （UAC FeatureUnit SET_CUR），也包括我们自己调 setMicVolume。后端据此把新值
+    // 广播给界面（否则"系统调音量，界面滑块不动"）。
+    // 回调在【库的控制线程】上触发，实现里不要回调本类 / 本库接口。
+    void setVolumeCallback(std::function<void(int)> cb);
+
     // 最后一次 start() 的失败原因（成功时为空）。
     const std::string& lastError() const { return m_lastError; }
 
@@ -45,7 +57,14 @@ private:
     // 卸载麦克风（VCamMicDevRemove + 归还端口）。同步。
     void RemoveSync();
 
+    // 库的音量回调是 C 函数指针（this 作 ctx），这里转成上层要的 std::function
+    static void CALLBACK VolumeTrampoline(ULONG port, int percent, void *ctx);
+    void NotifyVolume(int percent);
+
     ULONG m_port = 0;                       // 麦克风端口（库回报）
+    // 音量回调：库线程会触发，stop()/detachAsync 会置空 —— 用锁保护取副本
+    std::mutex m_volMx;
+    std::function<void(int)> m_volCb;
     std::atomic<bool> m_running{ false };
     // 设备移除后是否清理幽灵节点（来自 CamConfig::purgeGhosts，挂载时记录）
     bool m_purgeGhosts = true;

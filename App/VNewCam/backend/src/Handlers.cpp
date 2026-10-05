@@ -6,6 +6,8 @@
 #include "Log.h"
 #include "Protocol.h"
 #include "frame_source.h"   // 视频文件探测走 C 接口（不要在 exe 里构造 DLL 的 C++ 类）
+#include "micdev.h"                 // 新麦克风设备库（VCamMicDevProbeFile，只读探测）
+#include "vcam_device_common.h"     // vcam::Utf8ToWide
 
 // 后端版本号（main.cpp 全局命名空间定义）。声明必须在 namespace vcam 之外，
 // 与定义处命名空间一致，否则链接器找不到 vcam::kVersion。
@@ -91,6 +93,8 @@ static CameraCfg ParseCameraCfg(const json& p)
     c.audioVolume   = p.value("audioVolume", 100);
     c.videoGuid     = p.value("videoGuid", std::string());
     c.audioGuid     = p.value("audioGuid", std::string());
+    // 纯麦克风（type=mic）的音源音频文件；空 = 库内合成音（440Hz 测试音）
+    c.audioFile     = p.value("audioFile", std::string());
     // 本摄像头独立的编码参数：-1 = 跟随全局。范围在这里就收一次，
     // 免得越界值一路落到库里被静默截断。
     if (p.contains("codec") && p["codec"].is_object()) {
@@ -120,6 +124,12 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
     drv.SetProgressCallback([&ipc](const char* id, int step, int total, const char* desc) {
         ipc.Broadcast({{"evt", kEvtDriverProgress},
                        {"id", id}, {"step", step}, {"total", total}, {"desc", desc}});
+    });
+
+    // 麦克风音量被 Windows 音量滑块改动 -> micVolume 事件广播给所有 UI：
+    // 界面音量滑块跟着动（库内增益此刻已经生效，这里只把新值同步出去）。
+    cams.SetMicVolumeCb([&ipc](int id, int percent) {
+        ipc.Broadcast({{"evt", kEvtMicVolume}, {"id", id}, {"volume", percent}});
     });
 
     ipc.SetHandler(kCmdPing, [](const json&, std::string&) -> json {
@@ -434,6 +444,24 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
         out["audioRate"]     = info.audioRate;
         out["audioChannels"] = info.audioChannels;
         return out;
+    });
+
+    // 探测音频文件：返回 {rate, channels, bits}，供"添加麦克风"选完文件自动回填
+    // 采样率 / 声道。走新麦克风库的 VCamMicDevProbeFile —— 只读容器 / 流信息、
+    // 不解码，很快；而且与库内实际播放是同一套解析，回填值一定对得上。
+    ipc.SetHandler(kCmdProbeAudio, [](const json& p, std::string& err) -> json {
+        const std::string path = p.value("path", std::string());
+        if (path.empty()) {
+            err = "缺少 path 参数";
+            return {};
+        }
+        ULONG rate = 0, channels = 0, bits = 0;
+        const std::wstring wpath = vcam::Utf8ToWide(path);
+        if (VCamMicDevProbeFile(wpath.c_str(), &rate, &channels, &bits) != 0) {
+            err = "打不开该音频文件（或文件里没有音频流）";
+            return {};
+        }
+        return {{"rate", (int)rate}, {"channels", (int)channels}, {"bits", (int)bits}};
     });
 }
 

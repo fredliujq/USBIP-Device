@@ -47,6 +47,12 @@ typedef struct _MIC_ISO_FETCH_DATA {
 
 #define MIC_MAX_SLOTS 16
 
+/* 音量合并周期(ms)：主机拖动系统音量滑块时每个位置都发一次 SET_CUR（实测一次拖动
+ * 上百个）。若每个都立即生效 + 通知宿主，宿主那侧就是上百次回调（广播 / 刷界面 /
+ * 写日志全被打爆）。所以【在库内统一合并】：只记最新值，由音量线程按这个周期
+ * 应用一次；拖完最后一次也一定会补上（见 MicVolumeThread）。 */
+#define MIC_VOL_APPLY_MS 150
+
 typedef struct _MicSlot {
     int              used;
     ULONG            port;
@@ -57,6 +63,15 @@ typedef struct _MicSlot {
     int              toneHz;
     int              tonePercent;
     volatile LONG    volume;       /* 0..100，100 = 原始音量（VCamMicDevSetVolume） */
+    VCAM_MICDEV_VOLUME_CB volCb;   /* 音量变更回调（宿主同步界面用）；NULL = 不通知 */
+    void            *volCtx;
+    /* ---- 音量合并（拖动系统音量滑块的高频 SET_CUR）----
+     * 控制线程只写 volPending，音量线程按周期取走并应用 + 通知宿主。
+     * 都是 4 字节原子读写，不需要额外的锁。 */
+    volatile LONG    volPending;   /* -1 = 没有待应用的值；否则 0..100 */
+    volatile LONG    volQuit;
+    HANDLE           hVolEvt;      /* 收尾时立刻唤醒音量线程 */
+    HANDLE           hVolTh;
     /* PUSH 精确平均速率：44100 等 1ms 字节数不整除（44100*2*2/1000=176.4），
      * 固定送整数部分（176）会少送 0.23% —— 音频变调、播放头落后墙钟，
      * 以音频为时钟的视频帧率跟着少 0.2（实测 bug）。
@@ -406,6 +421,29 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
                             evt.DataLen,
                             (rc != 0) ? "STALL" : (hostToDev ? "SET-OK" : "GET-OK"),
                             (unsigned long)outLen);
+
+                /* 【关键】UAC 的 FeatureUnit Volume / Mute 只是"存值"，本身不作用于数据流
+                 * （见 micdev.h：usbaudio.sys 不给等时 IN 流加增益）。所以系统音量滑块发来的
+                 * SET_CUR 必须在这里折算成库内增益 —— 否则表现就是"拖动系统音量，麦克风音量
+                 * 毫无变化"（实测：日志里 SET-OK，声音一点没变）。
+                 * 映射：Volume 单位 1/256 dB，0 = 0 dB（最大）= 100%，0x8000 = -128 dB = 0%
+                 * （与描述符里 GET_MIN/MAX/RES 声明的一致），中间按 dB 线性插值；Mute 生效
+                 * 时直接 0%。 */
+                if (rc == 0 && hostToDev && evt.Setup[5] == UAC_ID_FU &&
+                    (evt.Setup[3] == UAC_FU_VOLUME_CONTROL ||
+                     evt.Setup[3] == UAC_FU_MUTE_CONTROL)) {
+                    LONG pct = 100 + (((LONG)s->uac.Volume) * 100) / 32768;
+                    if (pct < 0)   pct = 0;
+                    if (pct > 100) pct = 100;
+                    if (s->uac.Mute) pct = 0;
+                    /* 这里【不】立即生效、也【不】通知宿主：拖动滑块一次会来上百个
+                     * SET_CUR，逐条应用 / 逐条回调就是把下游（广播、界面、日志）打爆。
+                     * 统一交给音量线程按周期合并 —— 只应用并上报"最新值"，
+                     * 拖完最后一次也一定会补上（见 MicVolumeThread）。
+                     * UAC 的 Volume/Mute 已由 UacClassControl 存好，主机 GET_CUR
+                     * 读到的仍是它自己设的值，这里延迟的只是"增益 + 通知"。 */
+                    InterlockedExchange(&s->volPending, pct);
+                }
                 if (rc != 0) {
                     VcamReply(s->hEvt, s->port, evt.Seq, 0x00000004UL, NULL, 0);  /* STALL */
                 } else if (outLen == 0) {
@@ -436,11 +474,52 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
     return 0;
 }
 
+/* ---- 音量线程：把拖动滑块产生的高频改动合并成"每周期一次、报最新值" ----
+ * 控制线程（UAC 类请求）只把最新百分比写进 volPending；本线程每 MIC_VOL_APPLY_MS
+ * 取走一次：有改动就应用增益并通知宿主，没有就什么都不做。
+ * 效果：拖动一次界面上百个值 → 宿主只收到每秒约 6~7 次回调，且最后一个值必到。 */
+static DWORD WINAPI MicVolumeThread(LPVOID param)
+{
+    MicSlot *s = (MicSlot *)param;
+
+    while (InterlockedCompareExchange(&s->volQuit, 0, 0) == 0) {
+        LONG pct;
+        /* 等一个合并周期；收尾时 MicSlotStop 置事件立刻唤醒（不用等满周期） */
+        if (WaitForSingleObject(s->hVolEvt, MIC_VOL_APPLY_MS) != WAIT_TIMEOUT)
+            break;
+        pct = InterlockedExchange(&s->volPending, -1);
+        if (pct < 0)
+            continue;                      /* 本周期没有改动：不打扰宿主 */
+
+        s->volume = pct;                   /* 应用最新值（推流线程下一个包即生效） */
+        /* 通知宿主。此处【不持库锁】，所以回调里可以安全地调本库接口；
+         * volCb 由宿主挂载后注册、卸载前注销，这里直接读（指针写是原子的）。 */
+        if (s->volCb != NULL)
+            s->volCb(s->port, (int)pct, s->volCtx);
+    }
+    return 0;
+}
+
 /* ---- 停止（发信号 + 收尾） ---- */
 static LONG MicSlotStop(MicSlot *s)
 {
     InterlockedExchange(&s->quit, 1);
     InterlockedExchange(&s->streaming, 0);
+
+    /* 音量线程：置退出标志 + 立刻唤醒（别让它白等一个合并周期），再等它收尾。
+     * 放在最前面：它只碰 volPending / s->volume，先停掉就不会再有回调发出去。 */
+    InterlockedExchange(&s->volQuit, 1);
+    if (s->hVolEvt != NULL)
+        SetEvent(s->hVolEvt);
+    if (s->hVolTh != NULL) {
+        WaitForSingleObject(s->hVolTh, 2000);
+        CloseHandle(s->hVolTh);
+        s->hVolTh = NULL;
+    }
+    if (s->hVolEvt != NULL) {
+        CloseHandle(s->hVolEvt);
+        s->hVolEvt = NULL;
+    }
 
     MicSrcLock();
     if (s->src != NULL) { MicSourceClose(s->src); s->src = NULL; }
@@ -504,6 +583,7 @@ LONG VCamMicDevAdd(const VCAM_MICDEV_DESC *desc, ULONG *outPort)
     }
     if (s == NULL) { MicUnlock(); return (LONG)0xC000009A; }
     memset(s, 0, sizeof(*s));
+    s->volPending  = -1;                   /* 音量合并：-1 = 无待应用值（memset 给的是 0） */
 
     s->hubType     = d.Usb3 ? 2 : 1;
     s->rate        = d.SampleRate;
@@ -599,6 +679,16 @@ LONG VCamMicDevAdd(const VCAM_MICDEV_DESC *desc, ULONG *outPort)
             return (LONG)0xC0000001;
         }
     }
+    /* 音量合并线程：拖动系统音量滑块的高频 SET_CUR 在【库内】统一合并，
+     * 宿主不必自己节流（见 MicVolumeThread） */
+    s->hVolEvt = CreateEventW(NULL, TRUE, FALSE, NULL);      /* 手动重置：收尾时置位 */
+    s->hVolTh  = (s->hVolEvt != NULL)
+               ? CreateThread(NULL, 0, MicVolumeThread, s, 0, NULL) : NULL;
+    if (s->hVolTh == NULL) {
+        MicSlotStop(s);
+        MicUnlock();
+        return (LONG)0xC0000001;
+    }
 
     VCamLogLine("[VCamMicDev] port=%lu 麦克风已挂载，等待外部应用打开", realPort);
     MicUnlock();
@@ -650,6 +740,45 @@ LONG VCamMicDevSetVolume(ULONG port, int percent)
     s = MicFind(port);
     if (s == NULL) { MicUnlock(); return (LONG)0xC000000D; }
     s->volume = (percent < 0) ? 0 : ((percent > 100) ? 100 : percent);
+    /* 宿主显式设值 = 最新意图：丢掉拖动残留的待应用值，别让它稍后把这里覆盖回去 */
+    InterlockedExchange(&s->volPending, -1);
+    /* 反向同步到 UAC 的 FeatureUnit Volume（1/256 dB）：主机 GET_CUR 才能读到当前增益，
+     * 否则 Windows 音量面板打开时显示的位置和实际增益对不上（滑块会跳回最大值）。
+     * 映射与 CTRL 侧互为逆运算：100% -> 0 dB，0% -> -128 dB。 */
+    {
+        LONG db256 = ((s->volume - 100) * 32768) / 100;   /* 0 .. -32768 */
+        if (db256 < -32768) db256 = -32768;
+        s->uac.Volume = (SHORT)db256;
+    }
+    /* 也通知宿主。宿主自己调 SetVolume 时同样会收到 —— 由宿主按"值没变就不广播"
+     * 去重（后端就是这么做的），因此不会形成回环。 */
+    if (s->volCb != NULL)
+        s->volCb(s->port, (int)s->volume, s->volCtx);
+    MicUnlock();
+    return 0;
+}
+
+/* ---- 音量变更回调 / 读回当前音量 ---- */
+
+LONG VCamMicDevSetVolumeCallback(ULONG port, VCAM_MICDEV_VOLUME_CB cb, void *ctx)
+{
+    MicSlot *s;
+    MicLock();
+    s = MicFind(port);
+    if (s == NULL) { MicUnlock(); return (LONG)0xC000000D; }
+    s->volCb  = cb;
+    s->volCtx = ctx;
+    MicUnlock();
+    return 0;
+}
+
+LONG VCamMicDevGetVolume(ULONG port, int *percent)
+{
+    MicSlot *s;
+    MicLock();
+    s = MicFind(port);
+    if (s == NULL) { MicUnlock(); return (LONG)0xC000000D; }
+    if (percent != NULL) *percent = (int)s->volume;
     MicUnlock();
     return 0;
 }

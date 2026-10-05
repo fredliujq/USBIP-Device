@@ -50,6 +50,8 @@ struct Cam {
     // 设备 GUID（每台设备一个，驱动当实例 ID；空 = 未提供）。见 Config.h 说明。
     std::string videoGuid;
     std::string audioGuid;
+    // 纯麦克风（type == "mic"）的音源文件；空 = 新麦克风库内的合成音（440Hz 测试音）。
+    std::string audioFile;
 };
 
 class CameraManager {
@@ -136,6 +138,16 @@ public:
     using LogSink = void(*)(const std::string& line, void* ctx);
     void SetLogSink(LogSink sink, void* ctx);
 
+    // 麦克风音量变更（Windows 音量滑块 / 库内改动）回调：Handlers 注册它做 IPC 广播，
+    // 把新值同步回界面滑块（否则"系统调音量，UI 滑块不动"）。
+    // 【回调在设备库的控制线程上触发】—— 实现里只做广播，不要再回调本类 / 设备库。
+    using MicVolumeCb = std::function<void(int id, int percent)>;
+    void SetMicVolumeCb(MicVolumeCb cb)
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        m_micVolumeCb = std::move(cb);
+    }
+
     // 停止网络服务器并卸载全部本地摄像头（同步，可重复调用）。
     // Shutdown 已做过就不再重复：main 显式调过之后，析构函数不会再跑一遍
     // （退出期日志模块的静态状态可能已销毁，重复执行有风险，见 VNC-21）。
@@ -150,6 +162,8 @@ private:
     void SetStatusLocked(int id, const std::string& status);
     void EmitChangedLocked();
     Cam* FindLocked(int id);
+    // 麦克风音量被外部（Windows 音量滑块）改动：更新配置值并上报给界面
+    void OnMicVolumeChanged(int id, int percent);
 
     // 确保 USB/IP 服务器在运行（只负责启停服务器；摄像头注册由 Attach 增量进行）。
     // 失败时把原因写进 err（如端口被占用）。
@@ -168,6 +182,7 @@ private:
     mutable std::mutex m_mx;
     LogSink m_logSink = nullptr;
     void* m_logCtx = nullptr;
+    MicVolumeCb m_micVolumeCb;            // 麦克风音量变更上报（Handlers 注册）
 
     // ---- 引擎状态 ----
     int m_usbipPort = 3240;

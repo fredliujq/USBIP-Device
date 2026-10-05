@@ -91,6 +91,23 @@ VCAM_MICDEV_API LONG  VCamMicDevProbeFile(const wchar_t *path, ULONG *rate,
  * 等时 IN 流加增益），真正的音量控制走这里。 */
 VCAM_MICDEV_API LONG  VCamMicDevSetVolume(ULONG port, int percent);
 
+/* ---- 音量变更通知（宿主用它把"系统音量"同步回界面）----
+ * 触发时机：主机 UAC FeatureUnit SET_CUR（Windows 音量滑块 / 静音），以及宿主自己
+ * 调用 VCamMicDevSetVolume。percent 与 VCamMicDevSetVolume 同口径（0..100）。
+ *
+ * 【库内已统一合并，宿主不要再自己节流】：拖动系统音量滑块一次会来上百个 SET_CUR，
+ * 本库只按约 150ms 的周期把"最新值"通知一次（拖完最后一个值也一定会补上），回调
+ * 频率是每秒几次而不是上百次。宿主拿到值直接转发即可。
+ *
+ * 【在库的音量线程上回调，不持有库内部锁】：回调里可以调用本库接口，但别长时间
+ * 阻塞（会把合并周期拖慢）。不需要时用 cb = NULL 取消。 */
+typedef void (CALLBACK *VCAM_MICDEV_VOLUME_CB)(ULONG port, int percent, void *ctx);
+VCAM_MICDEV_API LONG  VCamMicDevSetVolumeCallback(ULONG port,
+                                                  VCAM_MICDEV_VOLUME_CB cb, void *ctx);
+/* 读回当前音量（0..100）；未挂载返回 0xC000000D。
+ * 用途：宿主启动 / 重新挂载后对齐界面显示值，不必自己记账。 */
+VCAM_MICDEV_API LONG  VCamMicDevGetVolume(ULONG port, int *percent);
+
 /* ---- 外部 PCM 提供者 ----
  * 设了它以后，推流线程每 1ms 不再用库内音源（文件 / 合成音），而是调用 fn 取一包
  * PCM（S16 交错，bytes 字节；返回实际写入字节数）。
