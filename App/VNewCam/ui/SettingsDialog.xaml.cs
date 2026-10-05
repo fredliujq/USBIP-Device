@@ -52,8 +52,8 @@ namespace VNewCam
 
         // ---- 编解码参数页 ----
 
-        /// <summary>参数所在分组：MJPEG / H.264（常显）/ 高级（默认折叠）。</summary>
-        private enum CodecGroup { Mjpeg, H264, Advanced }
+        /// <summary>参数所在分组：MJPEG（常显）/ 高级（默认折叠）。</summary>
+        private enum CodecGroup { Mjpeg, Advanced }
 
         /// <summary>编解码参数一项。
         /// Default 是"未配置"时界面上显示的取值 —— 界面不再允许留空。
@@ -71,28 +71,7 @@ namespace VNewCam
                 + "【全局默认】摄像头可在“添加/编辑摄像头”里单独设画质覆盖本项。",
                 95, CodecGroup.Mjpeg, 1, 100),
 
-            // ---------------- H.264（常显）----------------
-            new("h264Crf", "H.264 质量（CRF 1-51）",
-                "恒定质量，越小越清晰、码流越大。默认 28。\n"
-                + "不接受 0（x264 的 crf=0 是数学无损，体积不可控）。\n"
-                + "【全局默认】摄像头可在“添加/编辑摄像头”里单独设质量覆盖本项。",
-                28, CodecGroup.H264, 1, 51),
-
             // ---------------- 高级（默认折叠）----------------
-            new("h264BrKbps", "H.264 平均码率（kbps）",
-                "默认 0 = 用上面的 CRF 质量模式；填大于 0 改走定码率（ABR）。\n"
-                + "【全局默认】摄像头可在“添加/编辑摄像头”里单独设码率覆盖本项。",
-                0, CodecGroup.Advanced, 0, 1000000),
-            new("h264KeyInt", "H.264 GOP（帧）",
-                "两个 IDR 之间的帧数。默认 0 = 跟随标称帧率（即每秒一个 IDR）。"
-                + "注意单位是“帧”，只有编码跑满标称帧率时才等价于“每秒一个”。"
-                + "开流后前 3 秒会按墙钟每秒强制一个 IDR（覆盖播放器接入窗口），之后才按本项走。",
-                0, CodecGroup.Advanced, 0, 3600),
-            new("h264VbvKbps", "H.264 单帧预算（kbps）",
-                "封住单帧字节上限，避免个别大帧排空太慢（影响时延与平滑度）。"
-                + "默认 -1 = 按分辨率自动（4K@60 约 415 KB/帧）；0 = 不限制；大于 0 = 固定值。"
-                + "它不决定 IDR 间隔 —— 帧率跟不上导致的“等几秒才出图”与此项无关。",
-                -1, CodecGroup.Advanced, -1, 1000000),
             new("idrBurstMs", "开流密集 IDR 时长（ms）",
                 "开流后这段时间内按墙钟每秒强制一个 IDR，覆盖播放器接入窗口；"
                 + "过了窗口就交回 GOP，不再额外插 IDR（IDR 是帧内编码，码率是 P 帧的好几倍，"
@@ -112,16 +91,6 @@ namespace VNewCam
         // 高级参数区（默认折叠，点标题展开）
         private Button? _advToggle;
         private StackPanel? _advPanel;
-
-        // 单帧预算的实时换算（见 UpdateVbvPreview）
-        private TextBox? _vbvBox;
-        private TextBlock? _vbvPreview;
-
-        /// <summary>单个 ISO URB 的承载量参考值（kB）。
-        /// 来源：网络（USB/IP）路径的实测「128 pkts * 3070B ~ 393KB」，那里出现过
-        /// "397KB 的帧装不进一个 URB"的实际问题。
-        /// 注：参考值原先写在已删除的 engine/net/FrameSource.cpp 注释里，现移到这里。</summary>
-        private const double kTransportCapacityKb = 393.0;
 
         // ================= 生命周期 =================
 
@@ -229,8 +198,6 @@ namespace VNewCam
                 }
             }
 
-            UpdateVbvPreview();   // 载入后先按当前值刷一次换算提示
-
             var asm = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
             AboutVersionText.Text = $"界面程序 v{asm?.ToString(3) ?? "?"}\n" +
                                     $"后台 {_vm.BackendVersionText}";
@@ -302,16 +269,15 @@ namespace VNewCam
             }
         }
 
-        /// <summary>生成编解码参数页：MJPEG 一组、H.264 一组（质量常显），
-        /// H.264 的其余参数收进默认折叠的“高级”。</summary>
+        /// <summary>生成编解码参数页：MJPEG 一组（常显），
+        /// 其余（开流 IDR 窗口 / 推帧周期）收进默认折叠的“高级”。
+        /// 【H.264/GOP 那几项已删除】产品从不自己做 H.264/H.265 编码（目标格式与源
+        /// 编码相同就直通，不同就转 MJPEG/YUY2），库内编码器的参数也没有任何调用方，
+        /// 留着只会让人以为能调画质。</summary>
         private void BuildCodecRows()
         {
             CodecPanel.Children.Add(GroupHeader("MJPEG"));
             foreach (var f in CodecFields.Where(f => f.Group == CodecGroup.Mjpeg))
-                CodecPanel.Children.Add(FieldCard(f));
-
-            CodecPanel.Children.Add(GroupHeader("H.264"));
-            foreach (var f in CodecFields.Where(f => f.Group == CodecGroup.H264))
                 CodecPanel.Children.Add(FieldCard(f));
 
             // 高级：平时折叠，点一下展开
@@ -331,8 +297,8 @@ namespace VNewCam
             CodecPanel.Children.Add(_advPanel);
         }
 
-        private const string kAdvancedTitleCollapsed = "▸ 高级（GOP / 码率控制 / IDR）";
-        private const string kAdvancedTitleExpanded  = "▾ 高级（GOP / 码率控制 / IDR）";
+        private const string kAdvancedTitleCollapsed = "▸ 高级（开流 IDR / 推帧周期）";
+        private const string kAdvancedTitleExpanded  = "▾ 高级（开流 IDR / 推帧周期）";
 
         private void ToggleAdvancedPanel()
         {
@@ -385,22 +351,6 @@ namespace VNewCam
                 TextWrapping = TextWrapping.Wrap,
             });
 
-            // 单帧预算是唯一一个"填错量级就完全跑不起来"的项 —— 它填的是 kbps，
-            // 而链路真正卡的是"每帧字节数"，两者差一个帧率因子（150 与 150000 差
-            // 1000 倍）。所以给它加一行实时换算，填完立刻能看到结果。
-            if (f.Key == "h264VbvKbps")
-            {
-                _vbvBox = box;
-                _vbvPreview = new TextBlock
-                {
-                        Margin = new Thickness(0, 2, 0, 0),
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = (Brush)FindResource("TextSecondary"),
-                };
-                panel.Children.Add(_vbvPreview);
-                _vbvBox.TextChanged += (_, _) => UpdateVbvPreview();
-            }
-
             return new Border { Style = (Style)FindResource("Card"), Child = panel };
         }
 
@@ -412,62 +362,7 @@ namespace VNewCam
                 if (_codecBoxes.TryGetValue(f.Key, out var box))
                     box.Text = f.Default.ToString();
             }
-            UpdateVbvPreview();
             BottomHint.Text = "已恢复默认值，点“保存”写回配置。";
-        }
-
-        /// <summary>把"kbps"换算成链路真正卡的"每帧字节数"，并与单帧承载参考值对比。
-        ///
-        /// 换算：kB/帧 = kbps ÷ fps ÷ 8（kbps 是每秒千比特，除以帧率得每帧千比特，
-        /// 再除以 8 得千字节）。代码里也是这么算的：perFrame = vbvKbps / fps，
-        /// 结果直接喂给 x264 的 vbv-bufsize。
-        ///
-        /// 帧率取当前挂载的本地摄像头里**最低**的那个 —— 帧率越低，同一个 kbps 对应的
-        /// 每帧字节数越大，是最坏情况。没有本地摄像头时按 60 fps 计。</summary>
-        private void UpdateVbvPreview()
-        {
-            if (_vbvPreview is null)
-                return;
-
-            double fps = 60;
-            var localFps = _vm.Cameras.Where(c => c.Type == "local" && c.Fps > 0)
-                                      .Select(c => (double)c.Fps).ToList();
-            if (localFps.Count > 0)
-                fps = localFps.Min();
-
-            string text = _vbvBox?.Text.Trim() ?? "";
-            if (!int.TryParse(text, out int kbps))
-            {
-                _vbvPreview.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
-                _vbvPreview.Text = "请填整数：-1 = 按分辨率自动（默认）；0 = 不限制；大于 0 = 固定 kbps";
-                return;
-            }
-            if (kbps < 0)
-            {
-                _vbvPreview.Foreground = (Brush)FindResource("TextSecondary");
-                _vbvPreview.Text =
-                    $"按分辨率自动：4K 自动档约 415 KB/帧，高于单帧承载参考 "
-                    + $"{kTransportCapacityKb:0} KB（该参考来自网络路径的实测，仅供参考）。";
-                return;
-            }
-            if (kbps == 0)
-            {
-                _vbvPreview.Foreground = (Brush)FindResource("TextSecondary");
-                _vbvPreview.Text = "0 = 不限制（帧无上限）。";
-                return;
-            }
-
-            double kb = kbps / fps / 8.0;
-            bool over = kb > kTransportCapacityKb;
-            _vbvPreview.Foreground = over
-                ? new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26))
-                : (Brush)FindResource("TextSecondary");
-            // 只报数、不下因果结论：这个参考值来自网络路径的实测，拿它断言
-            // "超了就一定出问题"是错的（曾经这么写过，误导过一次排查）。
-            _vbvPreview.Text = $"{fps:0} fps 时每帧上限 ≈ {kb:0} KB"
-                             + (over
-                                ? $"，高于单帧承载参考 {kTransportCapacityKb:0} KB"
-                                : $"，低于单帧承载参考 {kTransportCapacityKb:0} KB");
         }
 
         // ================= 驱动管理页（原 DriverInstallDialog 的逻辑） =================

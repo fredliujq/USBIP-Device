@@ -82,13 +82,10 @@ bool Config::Load()
                 cfg.audioGuid     = c.value("audioGuid", std::string());
                 // 纯麦克风的音源文件（空 = 库内合成音）：缺省无此键，老配置不受影响
                 cfg.audioFile     = c.value("audioFile", std::string());
-                // 每摄像头独立的编码参数：缺省 -1 = 跟随全局
-                if (c.contains("codec") && c["codec"].is_object()) {
-                    const auto& cc = c["codec"];
-                    cfg.codec.mjpegQuality = cc.value("mjpegQuality", -1);
-                    cfg.codec.h264Crf      = cc.value("h264Crf",      -1);
-                    cfg.codec.h264BrKbps   = cc.value("h264BrKbps",   -1);
-                }
+                // 每摄像头独立的编码参数（只有 MJPEG 画质）：缺省 -1 = 跟随全局。
+                // 老配置里残留的 h264Crf / h264BrKbps 键直接忽略（字段已移除）。
+                if (c.contains("codec") && c["codec"].is_object())
+                    cfg.codec.mjpegQuality = c["codec"].value("mjpegQuality", -1);
                 SanitizeCameraCodec(cfg.codec);
                 cameras.push_back(std::move(cfg));
             }
@@ -113,14 +110,11 @@ bool Config::Load()
         purgeGhosts = j.value("purgeGhosts", true);
 
         // 编解码参数：缺失/为 null 一律回到 -1（未设置）。用 -1 而不是 0 作默认，
-        // 是因为 0 在多项上是有意义的显式值（VbvKbps=0 关闭上限、IdrHoldMs=0 关闭 hold）。
+        // 是因为 0 在多项上是有意义的显式值（IdrHoldMs=0 关闭 hold、IdrBurstMs=0 关闭）。
+        // 老配置里残留的 h264KeyInt / h264Crf / h264BrKbps / h264VbvKbps 键直接忽略。
         codec = CodecCfg{};
         if (j.contains("codec") && j["codec"].is_object()) {
             const auto& c = j["codec"];
-            codec.h264KeyInt    = c.value("h264KeyInt",    -1);
-            codec.h264Crf       = c.value("h264Crf",       -1);
-            codec.h264BrKbps    = c.value("h264BrKbps",    -1);
-            codec.h264VbvKbps   = c.value("h264VbvKbps",   -1);
             codec.mjpegQuality  = c.value("mjpegQuality",  -1);
             codec.idrHoldMs     = c.value("idrHoldMs",     -1);
             codec.idrBurstMs    = c.value("idrBurstMs",    -1);
@@ -149,10 +143,6 @@ void Config::SanitizeCodec()
         return v < lo ? lo : (v > hi ? hi : v);
     };
 
-    codec.h264KeyInt    = opt (codec.h264KeyInt,    1, 3600);      // 帧；取 1 帧~2 分钟
-    codec.h264Crf       = opt (codec.h264Crf,       1, 51);        // x264 CRF 1..51
-    codec.h264BrKbps    = opt (codec.h264BrKbps,    1, 1000000);   // kbps
-    codec.h264VbvKbps   = flag(codec.h264VbvKbps,   0, 1000000);   // 0 = 不限制
     codec.mjpegQuality  = opt (codec.mjpegQuality,  1, 100);
     codec.idrHoldMs     = flag(codec.idrHoldMs,     0, 60000);     // 0 = 关闭
     codec.idrBurstMs    = flag(codec.idrBurstMs,    0, 60000);     // 0 = 关闭
@@ -177,12 +167,9 @@ int Config::ClampOpt(int v, int lo, int hi)
 
 void Config::SanitizeCameraCodec(CamCodecCfg& cc)
 {
-    // h264BrKbps 的 0 是【有意义的显式值】（0 = 用上面的 CRF 质量模式），
-    // 所以只有 <0 才表示"跟随全局"，不能和另外两项一样归到 -1。
+    // 现在只剩 MJPEG 画质一项（H.264 的 CRF / 码率覆盖已移除）。
+    // 越界一律归到 -1（跟随全局）或钳到端点，见 ClampOpt。
     cc.mjpegQuality = ClampOpt(cc.mjpegQuality, 1, 100);
-    cc.h264Crf      = ClampOpt(cc.h264Crf,      1, 51);
-    if (cc.h264BrKbps >= 0)
-        cc.h264BrKbps = cc.h264BrKbps > 1000000 ? 1000000 : cc.h264BrKbps;
 }
 
 bool Config::Save() const
@@ -195,10 +182,6 @@ bool Config::Save() const
         j["isoMode"]               = isoMode;
         j["purgeGhosts"]           = purgeGhosts;
         j["codec"] = {
-            {"h264KeyInt",    codec.h264KeyInt},
-            {"h264Crf",       codec.h264Crf},
-            {"h264BrKbps",    codec.h264BrKbps},
-            {"h264VbvKbps",   codec.h264VbvKbps},
             {"mjpegQuality",  codec.mjpegQuality},
             {"idrHoldMs",     codec.idrHoldMs},
             {"idrBurstMs",    codec.idrBurstMs},
@@ -231,8 +214,6 @@ bool Config::Save() const
                 // 每摄像头独立的编码参数（-1 = 跟随全局）
                 {"codec", {
                     {"mjpegQuality", c.codec.mjpegQuality},
-                    {"h264Crf",      c.codec.h264Crf},
-                    {"h264BrKbps",   c.codec.h264BrKbps},
                 }},
             });
         }

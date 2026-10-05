@@ -197,27 +197,14 @@ namespace VNewCam.ViewModels
         public string VideoPath => _videoPath;
 
         // ---- 本摄像头独立的编码参数 ----
-        // -1 = 跟随全局（设置 → 编解码参数）。只有 MJPEG 画质、H.264 质量、H.264
-        // 码率这三项按摄像头区分，其余一律用全局值。
+        // -1 = 跟随全局（设置 → 编解码参数）。只有 MJPEG 画质按摄像头区分：
+        // H.264 / H.265 与源视频编码相同即直通，产品自身不做 H.264/H.265 编码，
+        // 因此没有按摄像头区分的 H.264 参数。
         private int _mjpegQuality = -1;
         public int MjpegQuality
         {
             get => _mjpegQuality;
             set => Set(ref _mjpegQuality, value);
-        }
-
-        private int _h264Crf = -1;
-        public int H264Crf
-        {
-            get => _h264Crf;
-            set => Set(ref _h264Crf, value);
-        }
-
-        private int _h264BrKbps = -1;
-        public int H264BrKbps
-        {
-            get => _h264BrKbps;
-            set => Set(ref _h264BrKbps, value);
         }
 
         // ---- 虚拟麦克风（UAC，可选）----

@@ -166,7 +166,7 @@ namespace VNewCam
                                               dlg.ResHeight, dlg.Fps, dlg.VideoPaths,
                                               dlg.Format, dlg.UsbVersion, dlg.UvcVersion,
                                               dlg.Driver,
-                                              dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps,
+                                              dlg.MjpegQuality,
                                               dlg.AudioEnabled, dlg.AudioRate, dlg.AudioChannels,
                                               100,   // audioVolume：新建默认原始音量（列表滑块可调）
                                               dlg.VideoGuid, dlg.AudioGuid);
@@ -207,7 +207,7 @@ namespace VNewCam
             int id = await _vm.AddCameraAsync("mic", dlg.MicName, 640, 480, 30,
                                               new List<string>(), "yuy2", dlg.UsbVersion, "",
                                               "vcambus",
-                                              -1, -1, -1,
+                                              -1,
                                               false, dlg.AudioRate, dlg.AudioChannels,
                                               dlg.AudioVolume,
                                               "", dlg.AudioGuid,
@@ -241,7 +241,7 @@ namespace VNewCam
             var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, "mic", dlg.MicName, 640, 480, 30,
                                                         new List<string>(), "yuy2", dlg.UsbVersion, "",
                                                         "vcambus",
-                                                        -1, -1, -1,
+                                                        -1,
                                                         false, dlg.AudioRate, dlg.AudioChannels,
                                                         dlg.AudioVolume,
                                                         "", dlg.AudioGuid,
@@ -284,7 +284,7 @@ namespace VNewCam
             var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, dlg.CameraType, dlg.CameraName, dlg.ResWidth,
                                                         dlg.ResHeight, dlg.Fps, dlg.VideoPaths, dlg.Format,
                                                         dlg.UsbVersion, dlg.UvcVersion, dlg.Driver,
-                                                        dlg.MjpegQuality, dlg.H264Crf, dlg.H264BrKbps,
+                                                        dlg.MjpegQuality,
                                                         dlg.AudioEnabled, dlg.AudioRate, dlg.AudioChannels,
                                                         cam.AudioVolume, dlg.VideoGuid, dlg.AudioGuid);
             if (!ok)

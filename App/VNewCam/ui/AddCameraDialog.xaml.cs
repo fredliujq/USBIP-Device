@@ -69,6 +69,55 @@ namespace VNewCam
         /// 否则这条配置当初没启用音频时，编辑态永远看不到"是否添加声音"。</summary>
         private string _editProbePath = "";
 
+        // ---- 源视频编码（探测得到，用于"帧格式 ↔ 源编码"联动）----
+        // _codecPath 是"被探测过的那条路径"：用户手工改了文件框 / 清空之后，_codec 就
+        // 不再可信 —— 宁可当"未知"（不限制帧格式），也不能拿旧文件的编码去卡新文件。
+        private string _codecPath = "";
+        private string _codec = "";        // 小写 ffmpeg 编码名："h264" / "h265" / 其它
+
+        /// <summary>当前要保存的那个源文件的编码；未知返回空串（= 不限制帧格式）。
+        /// 添加模式看文件框，编辑模式看原播放列表首项（编辑态文件框是禁用的）。</summary>
+        private string ProbedCodec()
+        {
+            var want = _editPaths is null ? VideoPath : _editProbePath;
+            if (want.Length == 0 || _codecPath != want)
+                return "";
+            return _codec;
+        }
+
+        /// <summary>记下"某个文件是哪种编码"，并据此刷新帧格式可用性。
+        /// 只更新可用性、不改已保存的格式值（编辑态回填期尤其不能改，见 VNC-03）。</summary>
+        private void ApplySourceCodec(string path, string? fmt)
+        {
+            var f = (fmt ?? "").Trim().ToLowerInvariant();
+            if (f == "hevc") f = "h265";        // 探测侧可能返回 ffmpeg 的编码名
+            _codecPath = path ?? "";
+            _codec     = f;
+            UpdateFormatAvailability(userDriven: false);
+        }
+
+        /// <summary>帧格式（idx：3=H.264 / 4=H.265）能不能配当前源视频。
+        /// 只有源本身是【同名编码】才允许 —— 264 素材配 264 摄像头、265 配 265 才是
+        /// 直通；一旦源与格式不是同一种，出 264/265 码流就得在库内先解码再重新编码，
+        /// 而产品不做这件事（那套编码参数已从产品移除）。所以：
+        ///   源是 H.264 -> 只能配 H.264 格式（配 H.265 也不许）；
+        ///   源是 H.265 -> 只能配 H.265 格式；
+        ///   源是别的编码（MJPEG / MPEG4 / …）-> 264 / 265 两种格式都不许。
+        /// 源未知（彩条 / 还没探测过）不限制。
+        /// 【只卡 264/265 格式】：264/265 素材配 MJPEG / YUY2 / NV12 仍是正常用法
+        /// （解码后现编），不在这里限制。</summary>
+        private bool FormatAllowedForSource(int idx)
+        {
+            string c = ProbedCodec();
+            if (c.Length == 0)
+                return true;                 // 彩条 / 源未知：不限制
+            if (idx == 3)
+                return c == "h264";
+            if (idx == 4)
+                return c == "h265";
+            return true;                     // 非 264/265 格式：一律允许
+        }
+
         // ---- 设备 GUID ----
         // 每台【设备】一个 GUID（不是每个配置一个）：视频设备（UVC/CC10）一个，
         // 启用麦克风时音频设备（UAC/CC20）再单独一个 —— 两者【不共用】。
@@ -141,21 +190,16 @@ namespace VNewCam
         public string Driver => DriverBox.SelectedItem is ComboBoxItem { Tag: string tag } ? tag : "";
 
         // ---- 本摄像头独立的画质 ----
-        // 界面只有一个"画质"输入框，量纲随帧格式变：MJPEG 1-100，H.264 CRF 1-51。
-        // 双格式不参与：MJPEG 与 H.264 两种量纲没法用一个框表达，故该格式下画质框
-        // 禁用（见 UpdateCodecVisibility），两项一律 -1 = 跟随全局。
-        // -1 = 跟随全局（设置 → 编解码参数）。平均码率不再按摄像头设置，恒 -1（跟随全局）。
+        // 界面只有一个"画质"输入框，且只有 MJPEG 用它（1-100）。H.264 / H.265 / 双格式
+        // 都没有可调项：目标是 H.264/H.265 时与源视频编码相同即直通、不经过编码器，
+        // 产品自身不做 H.264/H.265 编码，所以没有"本摄像头画质"这回事。
+        // -1 = 跟随全局（设置 → 编解码参数）。平均码率不按摄像头设置。
 
-        /// <summary>画质输入框的原始值：空 / 非法 = -1（跟随全局），越界按当前量纲夹紧。</summary>
-        private int QualityOpt => ParseOptInt(QualityBox.Text, 1,
-                                              FormatBox.SelectedIndex == 2 ? 100 : 51);
+        /// <summary>画质输入框的原始值：空 / 非法 = -1（跟随全局），越界夹到 1-100。</summary>
+        private int QualityOpt => ParseOptInt(QualityBox.Text, 1, 100);
 
-        // 按【下拉索引】而不是格式串取值：H.264 勾了"同时提供 MJPEG"后 Format 是
-        // "h264+mjpeg"，此时两路量纲不同（MJPEG 1-100 / CRF 1-51），一个框表达不了 →
-        // 画质框禁用、两项都 -1 = 跟随全局（见 UpdateCodecVisibility）。
+        // 按【下拉索引】取值：只有 MJPEG（索引 2）有本摄像头独立的画质。
         public int MjpegQuality => FormatBox.SelectedIndex == 2 ? QualityOpt : -1;
-        public int H264Crf      => FormatBox.SelectedIndex == 3 ? QualityOpt : -1;
-        public int H264BrKbps   => -1;
 
         // ---- 虚拟麦克风（UAC，可选）----
         // 仅当所选视频文件【含音轨】时，麦克风卡与"是否添加声音"勾选框才出现；
@@ -205,18 +249,22 @@ namespace VNewCam
             }
         }
 
-        /// <summary>编辑模式：视频文件框被禁用、不会再触发探测，所以"文件是否含音轨"要
-        /// 在这里单独探一次 —— 否则这条配置当初没勾"添加声音"时，编辑态就永远看不到
-        /// 那个勾选框，也就改不了麦克风配置。只探测，不改动任何视频相关设置。</summary>
-        private async System.Threading.Tasks.Task RevealAudioForEditAsync()
+        /// <summary>编辑模式：视频文件框被禁用、不会再触发 OnBrowseVideo，所以在这里
+        /// 单独探一次源文件，两个用途：
+        ///   ① 文件是否含音轨 —— 否则这条配置当初没勾"添加声音"时，编辑态就永远看不到
+        ///      那个勾选框，也就改不了麦克风配置；
+        ///   ② 源编码 —— 帧格式的可用性要按它判断（见 UpdateFormatAvailability）。
+        /// 只读探测，不改动已保存的分辨率 / 帧率 / 帧格式。</summary>
+        private async System.Threading.Tasks.Task ProbeEditSourceAsync()
         {
             if (_editPaths is null || _editProbePath.Length == 0)
                 return;                                  // 添加模式 / 彩条：无需处理
-            if (AudioEnableCheck.IsChecked == true)
-                return;                                  // 已启用音频：构造里已展开
 
             var info = await _vm.ProbeVideoAsync(_editProbePath);
-            if (info is { HasAudio: true })
+            if (info is not { } v)
+                return;
+            ApplySourceCodec(_editProbePath, v.Format);  // 源编码：只影响格式可用性
+            if (AudioEnableCheck.IsChecked != true && v.HasAudio)
                 ApplyAudioAvailability(true);            // 露出勾选框（默认不勾，用户自行决定）
         }
 
@@ -246,20 +294,14 @@ namespace VNewCam
         private bool _loading;
 
         // ---- 全局画质（设置 → 编解码参数），用于预填上面的"画质"输入框 ----
-        // 取值口径与设置页一致：未配置 / 越界都按界面默认值（MJPEG 95、CRF 28）显示，
+        // 取值口径与设置页一致：未配置 / 越界都按界面默认值（MJPEG 95）显示，
         // 免得出现"设置页写着 95、添加摄像头却是空白"这种对不上的情况。
+        // （H.264 的 CRF / 码率两项已从产品里移除：产品不做 H.264 编码。）
         private int _globalMjpegQuality = 95;
-        private int _globalH264Crf = 28;
 
         /// <summary>最近一次由程序自动填进"画质"框的文本。用户改动后就不一致了，
         /// 据此区分"自动预填的值"与"用户自己填的值"。</summary>
         private string _autoQuality = "";
-
-        /// <summary>框内那个数值属于哪个量纲（2=MJPEG 1-100 / 3=H.264 CRF 1-51）。
-        /// 帧格式在两种量纲之间切换时必须重填全局值，不能只靠范围判断 ——
-        /// 28 在 1-51 里合法、在 1-100 里也合法，H.264(CRF=28) 改成 MJPEG 时会被
-        /// 当成"MJPEG 质量 28"原样带过去（实测画质明显糊）。</summary>
-        private int _qualityUnitIdx = -1;
 
         // ---- 能做"本地摄像头"的驱动 id（界面侧的唯一真源）----
         // 本地摄像头挂在哪条虚拟总线上，取决于装了哪个驱动；历史上可选项有两个：
@@ -316,19 +358,11 @@ namespace VNewCam
                 "1.1" => 1,
                 _     => 2,      // 空 / 未知 / "1.5" 都按 1.5（描述符现状）
             };
-            // 本摄像头独立的画质（一个框，按格式取对应字段；-1 显示为留空）。
+            // 本摄像头独立的画质（只有 MJPEG 有；-1 显示为留空）。
             // 先清掉"自动预填"标记：下面填的是本摄像头【已保存】的值，不能被当自动值再覆盖
             // —— 否则保存过 95 的摄像头会被全局值静默改写。
             _autoQuality = "";
-            SetOptInt(QualityBox, cam.Format.ToLowerInvariant() switch
-            {
-                "mjpeg"                          => cam.MjpegQuality,
-                "h264" or "h264+mjpeg" or "h264+nv12" => cam.H264Crf,
-                _                                => -1,
-            });
-            // 框里填的是本摄像头已保存的值，量纲就是当前帧格式的量纲 ——
-            // 不记下来的话，下面第一次 ApplyGlobalQuality 会把它当"跨量纲的旧值"清掉。
-            _qualityUnitIdx = FormatBox.SelectedIndex switch { 2 => 2, 3 => 3, _ => -1 };
+            SetOptInt(QualityBox, cam.Format.ToLowerInvariant() == "mjpeg" ? cam.MjpegQuality : -1);
             // 设备 GUID：编辑模式【沿用该摄像头已有的】，改配置不变。
             // 旧配置（升级前没有 GUID）为空的，这里补生成一次，随保存落库固定下来。
             _videoGuid = string.IsNullOrEmpty(cam.VideoGuid) ? Guid.NewGuid().ToString() : cam.VideoGuid;
@@ -435,7 +469,7 @@ namespace VNewCam
             Loaded += async (_, _) =>
             {
                 await LoadGlobalQualityAsync();
-                await RevealAudioForEditAsync();
+                await ProbeEditSourceAsync();
             };
         }
 
@@ -448,42 +482,25 @@ namespace VNewCam
                 int mq = codec["mjpegQuality"]?.GetValue<int>() ?? -1;
                 if (mq is >= 1 and <= 100)
                     _globalMjpegQuality = mq;
-                int crf = codec["h264Crf"]?.GetValue<int>() ?? -1;
-                if (crf is >= 1 and <= 51)
-                    _globalH264Crf = crf;
             }
             ApplyGlobalQuality();
         }
 
-        /// <summary>按当前帧格式把对应的全局画质填进输入框。
+        /// <summary>把全局 MJPEG 画质填进"画质"输入框（该框只服务 MJPEG）。
         /// 只在框内为空、或框内还是上次自动填的值时填写 —— 用户自己输入的值不覆盖。
-        /// 例外：框内的值对当前帧格式无效（例如把 70 从 MJPEG 切到 H.264，CRF 只有 1-51），
-        /// 留着只会让"确定"被校验拦下，这种也改填全局值。
-        /// 双格式不适用（框已禁用、内容恒为空，见 UpdateCodecVisibility）。</summary>
+        /// 例外：框内的值非法（不在 1-100），留着只会让"确定"被校验拦下，这种也改填全局值。
+        /// 其它格式下这个框是禁用的（内容恒为空，见 UpdateCodecVisibility），本条不会被调用到。</summary>
         private void ApplyGlobalQuality()
         {
             if (CodecPanel is null || QualityBox is null)
                 return;
-            bool mjpeg = FormatBox.SelectedIndex == 2;   // 2=MJPEG，3=H.264
-            int v = mjpeg ? _globalMjpegQuality : _globalH264Crf;
-            int hi = mjpeg ? 100 : 51;
 
-            // 【量纲变了必须重填】例如 H.264(CRF=28) 改成 MJPEG：28 落在 1-100 里也合法，
-            // 若照"值没超范围就保留"的规则，它会被当成 MJPEG 质量 28 存下去 —— 画质明显
-            // 发糊（实测 id=16 就是这么来的）。量纲一换，框里那个数就失去意义，一律重填。
-            // 只需区分"两种量纲"：2 = MJPEG(1-100)，3 = H.264 CRF(1-51)
-            int unit = mjpeg ? 2 : 3;
-            bool unitChanged = (_qualityUnitIdx != -1 && _qualityUnitIdx != unit);
-            _qualityUnitIdx = unit;
+            var cur = QualityBox.Text.Trim();
+            if (cur.Length > 0 && cur != _autoQuality &&
+                int.TryParse(cur, out int cv) && cv >= 1 && cv <= 100)
+                return;
 
-            if (!unitChanged) {
-                var cur = QualityBox.Text.Trim();
-                if (cur.Length > 0 && cur != _autoQuality &&
-                    int.TryParse(cur, out int cv) && cv >= 1 && cv <= hi)
-                    return;
-            }
-
-            QualityBox.Text = v.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            QualityBox.Text = _globalMjpegQuality.ToString(System.Globalization.CultureInfo.InvariantCulture);
             _autoQuality = QualityBox.Text;
         }
 
@@ -546,17 +563,24 @@ namespace VNewCam
             // 画质区【常驻】：以前整块隐藏，切到 YUY2 / NV12 / H.265 就"画质不见了"，
             // 位置一变更容易被当成丢控件。现在改为始终占位，不适用时置灰 + 文字说明。
             int idx = FormatBox.SelectedIndex;
-            bool show = idx is 2 or 3;
+            bool show = idx == 2;              // 只有 MJPEG 有可调画质
             CodecPanel.Visibility = Visibility.Visible;
             if (!show)
             {
-                QualityLabel.Text = idx == 4 ? "画质（H.265 只直通，无编码参数）"
-                                             : "画质（未压缩，无编码参数）";
+                // 3=H.264 / 4=H.265：与源视频编码相同即直通，产品自身不做 H.264/H.265
+                // 编码，所以没有"本摄像头画质"；双格式（+MJPEG）同样不在这里设。
+                // 其余（YUY2 / NV12）根本不过编码器。
+                bool frameBased = idx is 3 or 4;
+                QualityLabel.Text = frameBased
+                    ? (DualMjpeg ? "画质（双格式：MJPEG 腿用全局值）"
+                                 : $"画质（H.{(idx == 3 ? "264" : "265")} 只直通，无编码参数）")
+                    : "画质（未压缩，无编码参数）";
                 QualityBox.IsEnabled = false;
                 QualityBox.Text = "";
                 QualityBox.Tag = "该格式无编码参数";
-                QualityBox.ToolTip = idx == 4
-                    ? "H.265 只能直通（库内没有 HEVC 编码器），没有可调的画质 / 码率。"
+                QualityBox.ToolTip = frameBased
+                    ? "格式与源视频编码相同即直通（零转码），编码参数不参与；"
+                    + "编码参数只在「设置 → 编解码参数」里设。"
                     : "YUY2 / NV12 是未压缩格式，不经过编码器，没有可调的画质 / 码率。";
             }
 
@@ -572,28 +596,12 @@ namespace VNewCam
             if (!show)
                 return;
 
-            if (DualMjpeg)
-            {
-                // 双格式：MJPEG 是 1-100、H.264 是 CRF 1-51，两种量纲没法用一个输入框
-                // 表达 —— 填哪个都会误导另一半。所以框置灰、清空，两项一律 -1（跟随
-                // 全局设置，见 MjpegQuality / H264Crf 的取值）。
-                QualityLabel.Text = "画质（双格式：跟随全局设置）";
-                QualityBox.IsEnabled = false;
-                QualityBox.Tag = "跟随全局设置";
-                QualityBox.ToolTip = "双格式下 MJPEG 与 H.264 的量纲不同，无法用一项表达；"
-                                   + "请在「设置 → 编解码参数」里分别设置";
-                // 清空并把"自动预填"标记复位：之后切到单格式才会重新预填全局值
-                QualityBox.Text = "";
-                _autoQuality = "";
-                return;
-            }
-
-            // 量纲随帧格式变：MJPEG 1-100；H.264 CRF 1-51。
-            QualityLabel.Text = idx == 2 ? "画质（1-100）" : "画质（CRF 1-51）";
+            // 走到这里只剩 MJPEG（索引 2）。
+            QualityLabel.Text = "画质（1-100）";
             QualityBox.IsEnabled = true;
             QualityBox.Tag = "留空 = 跟随全局设置";
             QualityBox.ToolTip = "默认取「设置 → 编解码参数」里的全局值，可在此单独修改";
-            // 换帧格式时，框里若还是自动预填的值就换成新量纲对应的全局值
+            // 框里若还是自动预填的值就换成当前的全局值
             ApplyGlobalQuality();
         }
 
@@ -610,17 +618,31 @@ namespace VNewCam
         ///
         /// <paramref name="userDriven"/> 必须区分【用户操作】与【构造期回填】：
         /// 回填阶段只允许更新可用性、不许改值，否则编辑摄像头时会把已保存的
-        /// H.264 / 双格式静默改成 MJPEG 并落库（VNC-03）。</summary>
+        /// H.264 / 双格式静默改成 MJPEG 并落库（VNC-03）。
+        ///
+        /// 除模式外还要看【源视频编码】（见 FormatAllowedForSource）：H.264 / H.265
+        /// 格式只有配【同名编码】的源才可选 —— 源是 MJPEG/MPEG4 等于两种都不给，
+        /// 264 源不给 265 格式、265 源不给 264 格式。原因是那些组合都要在库内重新
+        /// 编码，而产品不做。264/265 素材配 MJPEG / YUY2 / NV12 不受此处限制。</summary>
         private void UpdateFormatAvailability(bool userDriven)
         {
             bool h264Supported = LocalRadio.IsChecked == true;   // 本地 = VCamBus
-            FmtH264.IsEnabled = h264Supported;
+            // H.264 / H.265 还要看源编码（见 FormatAllowedForSource）：只有同名编码才
+            // 可选 —— 源是 264 就只能配 264、是 265 只能配 265、是别的编码两种都不给。
+            FmtH264.IsEnabled = h264Supported && FormatAllowedForSource(3);
             // NV12 / H.265 同样只有本地 VCamBus 路线支持（网络 USB/IP 只有 YUY2 / MJPEG）
             FmtNv12.IsEnabled = h264Supported;
-            FmtH265.IsEnabled = h264Supported;
-            // 只有用户自己切了模式，才把不支持的格式降回 MJPEG（索引 2）
-            if (userDriven && !h264Supported && FormatBox.SelectedIndex is 1 or 3 or 4)
-                FormatBox.SelectedIndex = 2;
+            FmtH265.IsEnabled = h264Supported && FormatAllowedForSource(4);
+            // 只有用户自己切了模式 / 换了源，才把"当前选不中"的格式降回 MJPEG（索引 2）：
+            // 网络只支持 YUY2 / MJPEG，或与源编码不对应（含 264 源配 265 格式这种跨配）。
+            if (userDriven)
+            {
+                int idx = FormatBox.SelectedIndex;
+                bool badByMode  = !h264Supported && idx is 1 or 3 or 4;
+                bool badByCodec = idx is 3 or 4 && !FormatAllowedForSource(idx);
+                if (badByMode || badByCodec)
+                    FormatBox.SelectedIndex = 2;
+            }
         }
 
         /// <summary>选择视频文件（只能选一个）。选完后按它自动填分辨率 / 帧率 / 帧格式 ——
@@ -663,8 +685,9 @@ namespace VNewCam
                 "h265" or "hevc"    => 4,
                 _                   => 2,
             };
-            // 这是探测完视频后的程序设值，不是用户切驱动，不能触发降级
-            UpdateFormatAvailability(userDriven: false);
+            // 记住源编码并按它刷新帧格式可用性（源不是 H.264/H.265 时，这两种格式
+            // 会被禁用）。这是探测完视频后的程序设值，不是用户切驱动，不触发降级。
+            ApplySourceCodec(dlg.FileName, v.Format);
             // 文件是否含音轨：有才出现"是否添加声音"，没有则整张麦克风卡隐藏。
             ApplyAudioAvailability(v.HasAudio);
             // 音频参数自动填进配置：用文件的真实采样率/声道 —— 麦克风声明率与文件
@@ -711,8 +734,31 @@ namespace VNewCam
             if (Fps > 240)
             { Warn("帧率超出范围（1-240）"); return; }
 
-            // ---- 画质（只有一个输入框，量纲随帧格式变：MJPEG 1-100 / H.264 CRF 1-51）----
-            // 双格式时这个框是禁用的（内容为空、保存为"跟随全局"），不需要校验。
+            // ---- 帧格式 ↔ 源视频编码 ----
+            // 帧格式是 H.264 / H.265 时，源视频必须是【同名编码】：264 素材配 264 摄像头、
+            // 265 配 265 才是直通；源与格式不同（MJPEG 源配 264，或 264 素材配 265 摄像头
+            // 这种跨配）都要在库内先解码再重新编码成 264/265，而产品不做这件事
+            // （那套编码参数已从产品移除）。264/265 素材配 MJPEG / YUY2 / NV12 不受限制
+            // —— 那是"解码后现编"，属正常用法。
+            // 源未知（未选文件 = 彩条，或文件框里的路径没探测过）不限制。
+            int fmtIdx = FormatBox.SelectedIndex;
+            if (fmtIdx is 3 or 4 && !FormatAllowedForSource(fmtIdx))
+            {
+                string src = ProbedCodec();
+                Warn(src is "h264" or "h265"
+                    ? $"源视频是 {src.ToUpperInvariant()}，帧格式只能选对应的 "
+                      + $"H.{(src == "h264" ? "264" : "265")} —— 配 "
+                      + $"H.{(fmtIdx == 3 ? "264" : "265")} 摄像头要把源重新编码，产品不做。\n"
+                      + "也可以改用 MJPEG / YUY2 / NV12 格式（解码后现编）。"
+                    : $"源视频不是 H.264/H.265（探测到 {src}），不能选 "
+                      + "H.264 / H.265 格式的摄像头（那需要把源重新编码，产品不做）。\n"
+                      + "请改用 MJPEG / YUY2 / NV12 格式。");
+                return;
+            }
+
+            // ---- 画质（只在 MJPEG 下可填，1-100）----
+            // 其它格式（H.264/H.265/双格式/YUY2/NV12）下这个框是禁用的（保存为"跟随全局"），
+            // 不需要校验。
             if (CodecPanel.Visibility == Visibility.Visible && QualityBox.IsEnabled)
             {
                 var q = QualityBox.Text.Trim();
@@ -720,10 +766,8 @@ namespace VNewCam
                 {
                     if (!int.TryParse(q, out int qv))
                     { Warn("画质必须是整数"); return; }
-                    bool mjpeg = FormatBox.SelectedIndex == 2;
-                    int hi = mjpeg ? 100 : 51;
-                    if (qv < 1 || qv > hi)
-                    { Warn($"画质必须在 1-{hi} 之间（{(mjpeg ? "MJPEG" : "H.264 CRF")}）"); return; }
+                    if (qv < 1 || qv > 100)
+                    { Warn("画质必须在 1-100 之间（MJPEG）"); return; }
                 }
             }
 

@@ -201,7 +201,7 @@ struct Transcoder {
     AVFrame *yuv = NULL;
     SwsContext *sws = NULL;
 
-    int open(const AVCodecParameters *par, int fps, bool forceIDR)
+    int open(const AVCodecParameters *par, int fps)
     {
         const AVCodec *dc = avcodec_find_decoder(par->codec_id);
         dec = avcodec_alloc_context3(dc);
@@ -222,7 +222,7 @@ struct Transcoder {
 
 
 
-        const int gop = forceIDR ? 1 : fps;   
+        const int gop = fps;   // 规范 GOP：每秒一个 IDR
         enc->gop_size = gop;
         enc->keyint_min = gop;
         enc->max_b_frames = 0;      
@@ -237,9 +237,9 @@ struct Transcoder {
             if (perFrame < 96)   perFrame = 96;
             if (perFrame > 8192) perFrame = 8192;
             char xp[160];
-            snprintf(xp, sizeof(xp), "crf=%d:vbv-maxrate=%d:vbv-bufsize=%d%s",
-                     forceIDR ? 19 : 28, perFrame * fps, perFrame,
-                     forceIDR ? "" : ":sc_threshold=0");
+            snprintf(xp, sizeof(xp),
+                     "crf=28:vbv-maxrate=%d:vbv-bufsize=%d:sc_threshold=0",
+                     perFrame * fps, perFrame);
             av_opt_set(enc->priv_data, "x264-params", xp, 0);
         }
         if (avcodec_open2(enc, ec, NULL) < 0) return -1;
@@ -274,13 +274,11 @@ static void usage(void)
     printf(
         "H264Camera - H.264 virtual camera over VCamBus\n"
         "Usage:\n"
-        "  H264Camera.exe <video-file> [-c] [-i] [-b] [-w <ms>]\n"
+        "  H264Camera.exe <video-file> [-c] [-b] [-w <ms>]\n"
         "\n"
         "  <video-file>  input file; video stream MUST be H.264 (other codecs exit)\n"
         "  -c            transcode: decode + re-encode with libx264 (spec GOP:\n"
         "                one IDR per second, CRF 28, same as VNewCam backend)\n"
-        "  -i            every-frame IDR (implies -c): all-I diagnostic mode,\n"
-        "                mirrors backend h264KeyInt=1; large bitrate, test only\n"
         "  -b            prebuffer ~2s AT CAMERA LOAD TIME (not at open time),\n"
         "                then on host connect push that buffer immediately and\n"
         "                continue reading the file right after it (seamless).\n"
@@ -307,11 +305,9 @@ int wmain(int argc, wchar_t **argv)
 
     const wchar_t *path = NULL;
     int transcode = 0;
-    int everyIDR = 0;
     int buffer2s = 0;
     for (int i = 1; i < argc; ++i) {
         if (_wcsicmp(argv[i], L"-c") == 0) { transcode = 1; continue; }
-        if (_wcsicmp(argv[i], L"-i") == 0) { everyIDR = 1; transcode = 1; continue; }
         if (_wcsicmp(argv[i], L"-b") == 0) { buffer2s = 1; continue; }
         if (_wcsicmp(argv[i], L"-w") == 0) {
             if (i + 1 < argc) g_idrHoldMs = _wtoi(argv[++i]);
@@ -324,9 +320,8 @@ int wmain(int argc, wchar_t **argv)
     }
     if (path == NULL) { usage(); return 1; }
 
-    const char *modeName = !transcode      ? "passthrough (直通)"
-                           : everyIDR      ? "transcode every-frame-IDR (每帧IDR转码)"
-                                           : "transcode spec-GOP (规范转码, 1s IDR)";
+    const char *modeName = !transcode ? "passthrough (直通)"
+                                      : "transcode spec-GOP (规范转码, 1s IDR)";
     printf("mode   : %s%s\n", modeName,
            buffer2s ? " + buffer2s" : "");
     if (buffer2s) printf("         head IDR hold: %d ms (-w)\n", g_idrHoldMs);
@@ -373,9 +368,8 @@ int wmain(int argc, wchar_t **argv)
     if (fpsInt < 1) fpsInt = 1;
 
     printf("input : %dx%d @ %.3f fps  (H.264 %s)\n", W, H, fps,
-           !transcode ? "passthrough" :
-           everyIDR ? "transcode, libx264 every-frame-IDR (crf19, diag)" :
-                      "transcode, libx264 spec-GOP(1s IDR) crf28");
+           !transcode ? "passthrough"
+                      : "transcode, libx264 spec-GOP(1s IDR) crf28");
 
     
     std::vector<uint8_t> paramSets;
@@ -383,7 +377,7 @@ int wmain(int argc, wchar_t **argv)
     bool avcc = false;
     Transcoder tc;
     if (transcode) {
-        if (tc.open(st->codecpar, fpsInt, everyIDR != 0) != 0) {
+        if (tc.open(st->codecpar, fpsInt) != 0) {
             printf("[ERR] transcoder init failed\n");
             avformat_close_input(&fmt);
             return 5;

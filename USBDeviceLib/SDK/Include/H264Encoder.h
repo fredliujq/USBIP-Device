@@ -39,8 +39,8 @@ public:
     //                 [512 kbps, 50 Mbps], matching the UVC frame descriptor
     //                 dwMin/dwMaxBitRate estimate).
     //   keyInterval : IDR interval in frames; 0 = fps*2.
-    //   crf         : 恒定质量 1..51（越小越清晰）。<=0 = 取默认值
-    //                 （长 GOP 28 / 每帧 IDR 19），与 VCAM_SOURCE_DESC.Crf 同契约。
+    //   crf         : 恒定质量 1..51（越小越清晰）。<=0 = 默认 28，
+    //                 与 VCAM_SOURCE_DESC.Crf 同契约。
     //   vbvKbps     : 单帧预算 kbps。<0 = 按分辨率自动；0 = 不限制；>0 = 固定值。
     //   colourRange / colourMatrix / colourPrim / colourTrc : SPS VUI colour
     //     metadata written into the bitstream. Pass 0 / UNSPEC to auto-infer

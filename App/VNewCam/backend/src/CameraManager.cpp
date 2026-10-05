@@ -24,42 +24,31 @@ namespace {
 //
 // 两套结构对"未设置"的表达不同，必须在这里换算，不能原样搬运：
 //   CodecCfg（配置层）：-1 = 未设置；0 在多项上是合法的显式值
-//                      （VbvKbps=0 不限制、IdrHoldMs=0 关闭、IdrBurstMs=0 关闭）
-//   CamConfig（引擎层）：与 VCAM_SOURCE_DESC 同契约 —— Crf<=0 = 库内默认，
-//                      VbvKbps / IdrHoldMs / IdrBurstMs <0 = 库内默认
-// 所以只有 VbvKbps / IdrHoldMs / IdrBurstMs 这三项可以直接透传（含 0），
+//                      （IdrHoldMs=0 关闭、IdrBurstMs=0 关闭）
+//   CamConfig（引擎层）：IdrHoldMs / IdrBurstMs <0 = 库内默认
+// 所以只有 IdrHoldMs / IdrBurstMs 这两项可以直接透传（含 0），
 // 其余要先把 -1 归到"引擎默认值"。
+// 【H.264 编码参数（GOP / CRF / 码率 / 单帧预算）已移除】产品不做 H.264/H.265
+// 编码（同编码直通、否则转 MJPEG/YUY2），这些字段在引擎侧也没有读取者。
 // 全局编解码参数 -> CamConfig。
 void ApplyCodecToCamConfig(CamConfig& cfg, const CodecCfg& codec)
 {
     cfg.mjpegQuality  = codec.mjpegQuality > 0 ? codec.mjpegQuality : 0;
-    cfg.h264KeyInt    = codec.h264KeyInt    > 0 ? codec.h264KeyInt : 0;
-    cfg.h264Crf       = codec.h264Crf       > 0 ? codec.h264Crf    : 0;
-    cfg.h264BrKbps    = codec.h264BrKbps    > 0 ? codec.h264BrKbps : 0;
     cfg.pushPeriodPct = codec.pushPeriodPct > 0 ? codec.pushPeriodPct : 0;
     cfg.dumpH264      = codec.dumpH264      > 0 ? 1 : 0;
-    // 这三项的 -1 / 0 / >0 在两层语义一致，直接透传
-    cfg.h264VbvKbps   = codec.h264VbvKbps;
+    // 这两项的 -1 / 0 / >0 在两层语义一致，直接透传
     cfg.idrHoldMs     = codec.idrHoldMs;
     cfg.idrBurstMs    = codec.idrBurstMs;
 }
 
 // 用【摄像头自己的】编码参数覆盖 cam 级结果。
 //
-// 只有三项可按摄像头区分（见 Config.h 的 CamCodecCfg）：
-//   MJPEG 画质 / H.264 质量(CRF) / H.264 码率；其余一律用全局值。
-// -1 表示"跟随全局"，此时保留 ApplyCodecToCamConfig 已经填好的全局结果。
-//
-// 注意 h264BrKbps 的 0 是【有意义的显式值】（0 = 用 CRF 质量模式），
-// 不能当成"未设置"跳过 —— 否则摄像头永远改不回质量模式。
+// 现在只剩一项可按摄像头区分（见 Config.h 的 CamCodecCfg）：MJPEG 画质；
+// 其余一律用全局值。-1 表示"跟随全局"，此时保留 ApplyCodecToCamConfig 已填好的结果。
 void ApplyCameraCodecOverride(CamConfig& cfg, const CamCodecCfg& cc)
 {
     if (cc.mjpegQuality >= 0)
         cfg.mjpegQuality = cc.mjpegQuality;
-    if (cc.h264Crf >= 0)
-        cfg.h264Crf = cc.h264Crf;
-    if (cc.h264BrKbps >= 0)
-        cfg.h264BrKbps = cc.h264BrKbps;
 }
 
 // 播放列表首项（videoPath 兼容镜像用；列表为空返回空串）
@@ -93,7 +82,7 @@ CamConfig ToLocalConfig(const Cam& c, const CodecCfg& codec,
     cfg.uvcVersion = c.uvcVersion.empty() ? "1.5" : c.uvcVersion;
     cfg.isoMode    = isoMode;                   // 等时传输模式（全局项，见上）
     ApplyCodecToCamConfig(cfg, codec);          // 全局参数
-    ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖这三项
+    ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖（MJPEG 画质）
     // 虚拟麦克风（UAC）+ 设备 GUID（只有本地 vcambus 路径会挂 CC20 / 用 GUID）
     cfg.audioEnabled  = c.audioEnabled;
     cfg.audioRate     = c.audioRate;
@@ -123,7 +112,7 @@ CamConfig ToNetCamConfig(const Cam& c, const CodecCfg& codec)
     // 网络路径此前把 MJPEG 质量写死 50，配置对它不起作用；现在同本地一起走
     // ApplyCodecToCamConfig（未设置给 0，由库内按分辨率自动分档）。
     ApplyCodecToCamConfig(cfg, codec);          // 全局参数
-    ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖这三项
+    ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖（MJPEG 画质）
     return cfg;
 }
 
@@ -601,8 +590,6 @@ json CameraManager::ListJson() const
             // 本摄像头独立的编码参数（-1 = 跟随全局）；编辑对话框用它预填
             {"codec", {
                 {"mjpegQuality", r.cam.codec.mjpegQuality},
-                {"h264Crf",      r.cam.codec.h264Crf},
-                {"h264BrKbps",   r.cam.codec.h264BrKbps},
             }},
         });
     }

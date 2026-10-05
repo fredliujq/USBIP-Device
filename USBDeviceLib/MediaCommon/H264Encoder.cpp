@@ -160,14 +160,7 @@ bool H264Encoder::open(int width, int height, int fps, int bitrateBps,
     }
 
     // ---- rate control ----------------------------------------------
-    // 每帧 IDR(gop==1,全 I 帧序列)不能用 ABR:zerolatency 无 lookahead,
-    // 平均码率控制把每帧突发预算拍平——I 帧比 P 帧贵数倍,ABR 只能靠
-    // 抬高 QP 平摊,动态内容逐帧糊/块状("画质完全不可接受"的元凶)。
-    // 全 I 帧流改用 CRF 恒定质量(感知质量恒定,类高质量 MJPEG 序列),
-    // 再叠默认帧预算 VBV 防大 I 帧超单帧周期排空(VCamIsoCtxPushFrame
-    // 覆盖/截断的旧风险,§11)。显式指定平均码率(bitrateBps>0)或长
-    // GOP(gop>1,诊断用)仍走 ABR,与旧行为一致。
-    const bool  iOnly = (gop <= 1);
+    // 显式给平均码率(bitrateBps>0)走 ABR，否则走 CRF 恒定质量(见下)。
     const int64_t br  = (bitrateBps > 0) ? (int64_t)bitrateBps : 0;
 
     // CRF / VBV 一律由形参传入（见 H264Encoder.h 的注释），库内不再 getenv：
@@ -179,17 +172,14 @@ bool H264Encoder::open(int width, int height, int fps, int bitrateBps,
     x264Extra[0] = '\0';
 
     // ---- rate control ----------------------------------------------
-    // 三档：显式 ABR(bitrateBps>0) > 默认质量模式(CRF)。
+    // 两档：显式 ABR(bitrateBps>0) > 默认质量模式(CRF)。
     // §17 定案：转码须产出与直通素材同域的规范码流，对齐
     // H264Camera\TestVideo_TRANSCODE_SPEC.txt —— GOP 每秒一个 IDR(调用方
     // 已传 gop=fps)，码率"贴源不浪费"= CRF 恒定质量(默认 28，SPEC 同值)。
     // 旧的 auto ABR(0.125bit/pix，1080p30≈7.8Mbps)比 SPEC 源片(2.75Mbps)
     // 高近 3 倍，纯属浪费带宽且把每帧 P 帧码率顶高；质量模式改回 CRF 后
     // 码率由内容自适应，动态画面同样有保障(嫌糊可调低 crf)。
-    // 每帧 IDR(gop==1，诊断对照用)不能用 ABR：zerolatency 无 lookahead 时
-    // ABR 把每帧突发预算拍平，I 帧比 P 帧贵数倍只能靠抬 QP 平摊 → 逐帧糊；
-    // 因此 iOnly 也走 CRF，默认 q=19(类高质量 MJPEG 序列)。长 GOP 默认 q=28
-    // 与 SPEC 一致。两档都叠帧预算 VBV 防大 IDR 超单帧周期排空
+    // 默认档再叠单帧预算 VBV，防大 IDR 超单帧周期排空
     // (VCamIsoCtxPushFrame 覆盖/截断旧风险，§11)。
     if (br > 0) {
         // 显式平均码率(bitrateBps>0)：严格按给定值，可选自定义 VBV。
@@ -204,12 +194,11 @@ bool H264Encoder::open(int width, int height, int fps, int bitrateBps,
             e->ctx->rc_buffer_size = perFrame * 1000;
         }
     } else {
-        // 默认质量模式：CRF 恒定质量 + 按分辨率缩放的帧预算 VBV。
-        // 长 GOP 每秒一个 IDR；每帧 IDR 只是诊断对照(§17 已判不可作生产)。
+        // 默认质量模式：CRF 恒定质量 + 按分辨率缩放的单帧预算 VBV。
         e->ctx->bit_rate       = 0;
         e->ctx->rc_max_rate    = 0;
         e->ctx->rc_buffer_size = 0;
-        // 每帧 IDR 的位需求随像素线性增长——旧默认 vbv-maxrate=24000 /
+        // I 帧的位需求随像素线性增长——旧默认 vbv-maxrate=24000 /
         // vbv-bufsize=24000/fps 把 4K 也锁死在 1080p 的 ~24Mbps 天花板:
         // 4K@30/4K@60 每帧被迫超高 QP,帧间 QP 剧烈波动,表现为逐帧闪烁
         // (VLC 显示 1K 与 4K@30 同为 ~20Mbps 就是撞同一顶的铁证)。
@@ -217,7 +206,7 @@ bool H264Encoder::open(int width, int height, int fps, int bitrateBps,
         // 按 width*height 线性外推: 4K@30 → ~416KB/帧 / maxrate≈100Mbps。
         // vbvKbps: >0 用固定值(不缩放), 0 = 完全关闭(帧无上限), <0 = 按分辨率自动。
         // crf <= 0 一律走默认（x264 的 crf=0 是数学无损，不作为"最清晰"使用）。
-        const int q = (crf > 0) ? crf : (iOnly ? 19 : 28);
+        const int q = (crf > 0) ? crf : 28;
         if (vbvKbps == 0) {
             snprintf(x264Extra, sizeof(x264Extra), "crf=%d", q);
         } else {
@@ -235,13 +224,12 @@ bool H264Encoder::open(int width, int height, int fps, int bitrateBps,
             snprintf(x264Extra, sizeof(x264Extra),
                      "crf=%d:vbv-maxrate=%d:vbv-bufsize=%d", q, kb, perFrame);
         }
-        // 长 GOP 严格周期 IDR(对齐 SPEC "-sc_threshold 0")：关闭 x264 场景
-        // 剪切，避免场景突变把 IDR 提前/打乱 GOP 节奏——UVC H.264 规范不
-        // 要求每帧 IDR，但要求接收方可预期地从每个 IDR 起播，周期应稳定。
-        if (!iOnly)
-            snprintf(x264Extra + strlen(x264Extra),
-                     sizeof(x264Extra) - strlen(x264Extra),
-                     ":sc_threshold=0");
+        // 严格周期 IDR(对齐 SPEC "-sc_threshold 0")：关闭 x264 场景剪切，
+        // 避免场景突变把 IDR 提前/打乱 GOP 节奏——UVC H.264 只要求接收方
+        // 可预期地从每个 IDR 起播，周期应当稳定。
+        snprintf(x264Extra + strlen(x264Extra),
+                 sizeof(x264Extra) - strlen(x264Extra),
+                 ":sc_threshold=0");
     }
     // UVC D1 要求每个 IDR 前注入 SPS/PPS。libx264 在未设 GLOBAL_HEADER 时
     // 默认 repeat_headers=1（内联），但显式设置以防某些 FFmpeg 版本默认值不同。

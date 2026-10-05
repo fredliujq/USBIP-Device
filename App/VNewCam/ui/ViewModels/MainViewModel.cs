@@ -663,13 +663,13 @@ namespace VNewCam.ViewModels
                 c.CanUse = (c.Type != "local" && c.Type != "mic") || any;
         }
 
-        /// <summary>组装"本摄像头编码参数"片段（-1 = 跟随全局设置）。</summary>
-        private static JsonObject CamCodecJson(int mjpegQuality, int h264Crf, int h264BrKbps)
+        /// <summary>组装"本摄像头编码参数"片段（-1 = 跟随全局设置）。
+        /// 只剩 MJPEG 画质一项：H.264/H.265 与源编码相同即直通，产品自身不做
+        /// H.264/H.265 编码，所以没有按摄像头区分的编码参数。</summary>
+        private static JsonObject CamCodecJson(int mjpegQuality)
             => new()
             {
                 ["mjpegQuality"] = mjpegQuality,
-                ["h264Crf"] = h264Crf,
-                ["h264BrKbps"] = h264BrKbps,
             };
 
         /// <summary>读取摄像头自带的编码参数（-1 = 跟随全局设置）。</summary>
@@ -678,8 +678,6 @@ namespace VNewCam.ViewModels
             if (o["codec"] is not JsonObject cc)
                 return;
             vm.MjpegQuality = (int)(cc["mjpegQuality"] ?? -1);
-            vm.H264Crf      = (int)(cc["h264Crf"] ?? -1);
-            vm.H264BrKbps   = (int)(cc["h264BrKbps"] ?? -1);
         }
 
         /// <summary>增量更新摄像头列表：只更新状态字段，不重建列表（避免选中/滚动闪烁）。</summary>
@@ -800,14 +798,13 @@ namespace VNewCam.ViewModels
         }
 
         /// <summary>新增摄像头。
-        /// mjpegQuality / h264Crf / h264BrKbps 是本摄像头【独立】的编码参数，
-        /// 传 -1 表示跟随全局（设置 → 编解码参数）。</summary>
+        /// mjpegQuality 是本摄像头【独立】的 MJPEG 画质（H.264/H.265 直通，没有
+        /// 按摄像头区分的编码参数），传 -1 表示跟随全局（设置 → 编解码参数）。</summary>
         public async Task<int> AddCameraAsync(string type, string name, int w, int h, int fps,
                                               IReadOnlyList<string> videoPaths, string format,
                                               string usbVersion, string uvcVersion,
                                               string driver = "auto",
-                                              int mjpegQuality = -1, int h264Crf = -1,
-                                              int h264BrKbps = -1,
+                                              int mjpegQuality = -1,
                                               bool audioEnabled = false, int audioRate = 48000,
                                               int audioChannels = 1, int audioVolume = 100,
                                               string videoGuid = "", string audioGuid = "",
@@ -828,7 +825,7 @@ namespace VNewCam.ViewModels
                 ["usbVersion"] = usbVersion,
                 ["uvcVersion"] = uvcVersion,
                 ["driver"] = driver,
-                ["codec"] = CamCodecJson(mjpegQuality, h264Crf, h264BrKbps),
+                ["codec"] = CamCodecJson(mjpegQuality),
                 // 虚拟麦克风（UAC，可选）：文件含音轨且用户勾选"是否添加声音"时才为 true。
                 // 后端据此在挂载时额外挂一台 CC20 音频设备。
                 ["audioEnabled"] = audioEnabled,
@@ -859,8 +856,6 @@ namespace VNewCam.ViewModels
                                                                     string usbVersion, string uvcVersion,
                                                                     string driver,
                                                                     int mjpegQuality = -1,
-                                                                    int h264Crf = -1,
-                                                                    int h264BrKbps = -1,
                                                                     bool audioEnabled = false,
                                                                     int audioRate = 48000,
                                                                     int audioChannels = 1,
@@ -885,7 +880,7 @@ namespace VNewCam.ViewModels
                 ["usbVersion"] = usbVersion,
                 ["uvcVersion"] = uvcVersion,
                 ["driver"] = driver,
-                ["codec"] = CamCodecJson(mjpegQuality, h264Crf, h264BrKbps),
+                ["codec"] = CamCodecJson(mjpegQuality),
                 // 虚拟麦克风（UAC）：是否启用 / 采样率 / 声道 / 音量。
                 ["audioEnabled"] = audioEnabled,
                 ["audioRate"] = audioRate,

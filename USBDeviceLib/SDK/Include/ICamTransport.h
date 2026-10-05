@@ -69,11 +69,9 @@ struct CamConfig {
 
     // ---- 编解码参数：全部由 backend 从配置（CodecCfg）显式填入 ----
     // 引擎不读 VCAM_* 环境变量，参数一律显式传入。
-    // 各字段"未设置"的取值与 VCAM_SOURCE_DESC 保持一致（见 vcam_source.h）。
-    int h264KeyInt    = 0;    // H.264 GOP（帧）；0 = 每秒一个 IDR
-    int h264Crf       = 0;    // 1..51，越小越清晰；<=0 = 库内默认 28
-    int h264BrKbps    = 0;    // >0 走 ABR；0 = CRF 质量模式
-    int h264VbvKbps   = -1;   // 单帧预算 kbps：<0 = 按分辨率自动；0 = 不限制；>0 = 固定
+    // 【H.264 编码参数（GOP / CRF / 码率 / 单帧预算）已移除】产品不做 H.264/H.265
+    // 编码：目标格式与源视频编码相同就直通，不同就转 MJPEG / YUY2，因此这些字段
+    // 没有任何读取者，配置里也不再存在。
     int idrHoldMs     = -1;   // 开流后重复推首帧的时长：<0 = 库内默认 300ms；0 = 关闭
     int idrBurstMs    = -1;   // 开流后密集 IDR 窗口：<0 = 库内默认 3000ms；0 = 关闭
     int pushPeriodPct = 0;    // 推帧周期百分比：0 = 100（精确帧周期）

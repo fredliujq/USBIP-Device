@@ -8,15 +8,15 @@
 
 namespace vcam {
 
-// 每摄像头【独立】的编码参数：只有 MJPEG 画质、H.264 质量(CRF)、H.264 码率
-// 这三项按摄像头区分，其余（GOP / 单帧预算 / IDR / 推帧周期）一律用全局的
-// CodecCfg —— 那些是"链路层"参数，逐摄像头调没有意义，只会让配置难维护。
+// 每摄像头【独立】的编码参数：现在只剩 MJPEG 画质一项。
+// 原先还有 H.264 质量(CRF) / H.264 码率 —— 已随"H.264 编码参数"一起移除：
+// 目标是 H.264/H.265 时与源视频编码相同即直通、不经过编码器，产品自身不做
+// H.264/H.265 编码，所以这两项没有任何消费者。
+// 其余（IDR / 推帧周期）一律用全局的 CodecCfg —— 那些是"链路层"参数。
 //
 // -1 = 跟随全局（设置 → 编解码参数）；>=0 = 本摄像头单独设置的值。
 struct CamCodecCfg {
     int mjpegQuality = -1;   // MJPEG 画质 1..100
-    int h264Crf      = -1;   // H.264 恒定质量 1..51，越小越清晰
-    int h264BrKbps   = -1;   // H.264 平均码率 kbps；>0 走定码率，0 = 用 CRF 质量模式
 };
 
 struct CameraCfg {
@@ -68,18 +68,17 @@ struct CameraCfg {
 // 这些参数原先只能靠进程环境变量设置（VCAM_H264_CRF 等），普通用户在界面上
 // 看不到、也改不了。现在落到配置文件里持久化。
 //
-// 传递链路：CodecCfg ->（CameraManager）-> CamConfig ->（引擎）->
-// VCAM_SOURCE_DESC / H264Encoder::open()，全程显式传参，不经环境变量。
+// 传递链路：CodecCfg ->（CameraManager）-> CamConfig ->（引擎），全程显式传参，
+// 不经环境变量。
+//
+// 【H.264 编码参数已移除】原 h264KeyInt / h264Crf / h264BrKbps / h264VbvKbps 四项
+// 已删除：引擎侧（复合库）根本不读它们，而产品自身不做 H.264/H.265 编码
+// （目标格式与源编码相同就直通，不同就转 MJPEG / YUY2），留着只会让人以为能调画质。
 //
 // 取值约定：一律用 -1 表示"未设置"，即沿用库内默认值。
-// 注意 0 在多项上是合法值（VbvKbps=0 表示关闭 VBV 上限、IdrHoldMs=0 表示关闭
-// 开流重复推帧、BrKbps=0 表示走 CRF 模式），所以"未设置"不能用 0 表示。
+// 注意 0 在多项上是合法值（IdrHoldMs=0 表示关闭开流重复推帧、IdrBurstMs=0 表示
+// 关闭开流密集 IDR），所以"未设置"不能用 0 表示。
 struct CodecCfg {
-    int h264KeyInt    = -1;   // H.264 GOP（帧）；>0 生效，未设置 = 每秒一个 IDR
-    int h264Crf       = -1;   // H.264 CRF 0..51，越小越清晰；未设置 = 库内默认 28
-    int h264BrKbps    = -1;   // H.264 平均码率 kbps；>0 走 ABR，0 = CRF 模式
-    int h264VbvKbps   = -1;   // H.264 单帧预算 kbps；>0 固定值，0 = 关闭上限，
-                              // 未设置 = 按分辨率自动(0.40 bit/px，4K 约 415KB/帧)
     int mjpegQuality  = -1;   // MJPEG 质量 1..100；未设置 = 库内默认 95
     int idrHoldMs     = -1;   // 开流后重复推首帧的时长 ms；0 = 关闭
     int idrBurstMs    = -1;   // 开流后"按墙钟每秒强制一个 IDR"的窗口长度 ms；
@@ -118,7 +117,7 @@ public:
     static constexpr const char* kIsoModePush = "push";
     static constexpr const char* kIsoModePull = "pull";
     static std::string SanitizeIsoMode(const std::string& v);
-    // 钳制摄像头自带的编码参数（mjpegQuality / h264Crf / h264BrKbps）
+    // 钳制摄像头自带的编码参数（mjpegQuality）
     static void SanitizeCameraCodec(CamCodecCfg& cc);
 
     // 网络服务器端口的合法区间（与 UI 一致，1..65535）

@@ -95,14 +95,10 @@ static CameraCfg ParseCameraCfg(const json& p)
     c.audioGuid     = p.value("audioGuid", std::string());
     // 纯麦克风（type=mic）的音源音频文件；空 = 库内合成音（440Hz 测试音）
     c.audioFile     = p.value("audioFile", std::string());
-    // 本摄像头独立的编码参数：-1 = 跟随全局。范围在这里就收一次，
-    // 免得越界值一路落到库里被静默截断。
-    if (p.contains("codec") && p["codec"].is_object()) {
-        const auto& cc = p["codec"];
-        c.codec.mjpegQuality = cc.value("mjpegQuality", -1);
-        c.codec.h264Crf      = cc.value("h264Crf",      -1);
-        c.codec.h264BrKbps   = cc.value("h264BrKbps",   -1);
-    }
+    // 本摄像头独立的编码参数（只有 MJPEG 画质）：-1 = 跟随全局。范围在这里就收一次，
+    // 免得越界值一路落到库里被静默截断。老客户端发来的 h264Crf / h264BrKbps 直接忽略。
+    if (p.contains("codec") && p["codec"].is_object())
+        c.codec.mjpegQuality = p["codec"].value("mjpegQuality", -1);
     Config::SanitizeCameraCodec(c.codec);
     return c;
 }
@@ -370,12 +366,9 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
                 {"isoMode", cfg.isoMode},
                 {"purgeGhosts", cfg.purgeGhosts},
                 {"pendingInstall", pi},
-                // 编解码参数：-1 表示"未设置"（沿用库内默认/环境变量），UI 显示为空
+                // 编解码参数：-1 表示"未设置"（沿用库内默认），UI 显示为空。
+                // H.264 的 GOP / CRF / 码率 / 单帧预算已移除（产品不做 H.264 编码）。
                 {"codec", {
-                    {"h264KeyInt",    cfg.codec.h264KeyInt},
-                    {"h264Crf",       cfg.codec.h264Crf},
-                    {"h264BrKbps",    cfg.codec.h264BrKbps},
-                    {"h264VbvKbps",   cfg.codec.h264VbvKbps},
                     {"mjpegQuality",  cfg.codec.mjpegQuality},
                     {"idrHoldMs",     cfg.codec.idrHoldMs},
                     {"idrBurstMs",    cfg.codec.idrBurstMs},
@@ -415,12 +408,9 @@ void RegisterHandlers(IpcServer& ipc, Config& cfg, CameraManager& cams, DriverMa
         if (p.contains("purgeGhosts") && p["purgeGhosts"].is_boolean())
             cfg.purgeGhosts = p["purgeGhosts"].get<bool>();
 
+        // H.264 的 GOP / CRF / 码率 / 单帧预算已移除：老客户端发来的这四个键直接忽略。
         if (p.contains("codec") && p["codec"].is_object()) {
             const auto& c = p["codec"];
-            if (c.contains("h264KeyInt"))    cfg.codec.h264KeyInt    = c["h264KeyInt"].get<int>();
-            if (c.contains("h264Crf"))       cfg.codec.h264Crf       = c["h264Crf"].get<int>();
-            if (c.contains("h264BrKbps"))    cfg.codec.h264BrKbps    = c["h264BrKbps"].get<int>();
-            if (c.contains("h264VbvKbps"))   cfg.codec.h264VbvKbps   = c["h264VbvKbps"].get<int>();
             if (c.contains("mjpegQuality"))  cfg.codec.mjpegQuality  = c["mjpegQuality"].get<int>();
             if (c.contains("idrHoldMs"))     cfg.codec.idrHoldMs     = c["idrHoldMs"].get<int>();
             if (c.contains("idrBurstMs"))    cfg.codec.idrBurstMs    = c["idrBurstMs"].get<int>();

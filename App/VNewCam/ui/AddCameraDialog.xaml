@@ -307,9 +307,9 @@
                                           ToolTip="UVC 未压缩格式，guidFormat=NV12，半平面 4:2:0，帧长 W*H*3/2。由源视频解码后输出，不编码。"/>
                             <ComboBoxItem Content="MJPEG（压缩传输）"/>
                             <ComboBoxItem x:Name="FmtH264" Content="H.264（仅 VCamBus）"
-                                          ToolTip="UVC 帧基格式（VS_FORMAT_FRAME_BASED），guidFormat=H264：UVC 1.0 / 1.1 / 1.5 下均实测可用。能否被某个应用采集取决于该应用自身的解码能力，未做穷举验证。"/>
+                                          ToolTip="UVC 帧基格式（VS_FORMAT_FRAME_BASED），guidFormat=H264：UVC 1.0 / 1.1 / 1.5 下均实测可用。源视频必须是 H.264（同编码直通）—— 源是 H.265 / MJPEG / MPEG4 等其它编码时本项不可选：那需要把源重新编码成 H.264，产品不做。能否被某个应用采集取决于该应用自身的解码能力，未做穷举验证。"/>
                             <ComboBoxItem x:Name="FmtH265" Content="H.265 / HEVC（仅直通，仅 VCamBus）"
-                                          ToolTip="UVC 帧基格式，guidFormat=H265（UVC 1.0 / 1.1 / 1.5 下均实测可用）。本库不提供 HEVC 编码器，仅当源文件本身是 HEVC 且分辨率一致时可直通；非 HEVC 源无帧输出。"/>
+                                          ToolTip="UVC 帧基格式，guidFormat=H265（UVC 1.0 / 1.1 / 1.5 下均实测可用）。源视频必须是 H.265/HEVC（同编码直通，且分辨率一致）—— 源是 H.264 / MJPEG / MPEG4 等其它编码时本项不可选：那需要把源重新编码成 H.265，产品不做。"/>
                         </ComboBox>
                     </StackPanel>
                     <!-- 画质：量纲随帧格式变（MJPEG 1-100，H.264 / 双格式 CRF 1-51）。
