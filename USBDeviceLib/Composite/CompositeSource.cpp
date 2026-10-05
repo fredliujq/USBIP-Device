@@ -457,9 +457,12 @@ void CCompositeSource::CloseFile()
     {
         std::lock_guard<std::mutex> lk(m_vidMx);
         m_needKey = false;        /* 源已关：下次开流重新按"首帧必须关键帧"走 */
-        m_outEnc.Reset();
         m_outEncFmt = -1;
         m_outEncKeyLeft = 0;
+        /* 编码器复位与推流线程的编码互斥（见 m_encMx 的说明）：本函数在解码线程里
+         * 被调用，而推流线程可能正在编码这一帧。 */
+        std::lock_guard<std::mutex> el(m_encMx);
+        m_outEnc.Reset();
     }
     /* 【加锁】音频挂起缓冲与虚拟麦线程的 FillAudio 共享，绝不能裸清。 */
     {
@@ -755,10 +758,15 @@ long long CCompositeSource::TrimAudioTo(long long targetUs)
 
 int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h)
 {
-    /* 【线程安全】提供方线程（UVC 推流）入口：与 CloseFile/OpenFile（解码线程在
-     * 文件末尾调用）互斥，保护 m_outEnc / m_outEncFmt / m_outEncKeyLeft / m_needKey
-     * / m_outVideo —— 否则文件切下一个时这些会被清掉/重建，正在编码的这一帧就崩。 */
-    std::lock_guard<std::mutex> vlock(m_vidMx);
+    /* 【线程安全 / 锁粒度】提供方线程（UVC 推流）入口，与 CloseFile/OpenFile
+     * （解码线程在文件末尾调用）互斥：m_vidMx 保护 m_outEncFmt / m_outEncKeyLeft /
+     * m_needKey / m_outVideo 这些【状态】。
+     * 【锁只护状态，不护大拷贝与编码】取到帧与出口参数后立刻 unlock()，再去做整帧
+     * memcpy 或 H.264/H.265 编码（可耗时数毫秒）—— 否则解码线程在文件末尾调
+     * CloseFile/NextFile 时会被这条拷贝/编码挡在外面（表现为切文件时一顿）。
+     * 编码器另有 m_encMx（见下面编码段）：CloseFile 的 m_outEnc.Reset() 与编码互斥；
+     * 两把锁【从不同时持有】，不存在死锁。 */
+    std::unique_lock<std::mutex> vlock(m_vidMx);
 
     /* 时间戳以音频为准：内容位置已落后音频已播位置的帧直接丢弃（晚开的
      * 消费者、瞬时卡顿都不让画面拖着声音走）。 */
@@ -811,17 +819,20 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
 
     if (ff == tgt) {
         /* 直送：格式已经对上 —— 压缩直通包、目标正好就是 YUY2 的解码帧、彩条帧
-         * 都走这里（不重新编码，直通的意义就在这）。 */
+         * 都走这里（不重新编码，直通的意义就在这）。
+         * 状态取进快照 base 后【放锁】再做整帧拷贝。 */
         const ULONG n2 = (ULONG)f->data.size();
+        const FgVideoHeader base = m_outVideo;
+        vlock.unlock();
         if (iBufferLen < (int)n2) { ReleaseVideoFrame(f); iBufferLen = 0; return 0; }
         memcpy(pBuffer, f->data.data(), n2);
         iBufferLen = (int)n2;
-        h = m_outVideo;
+        h = base;
         h.eFormat   = ff;
         h.iBitCount = (ff == FgVF_YUY2) ? 16 : 0;
         h.iFlags    = f->bKey ? FG_FRAME_FLAG_KEY : 0;
-        h.iWidth    = f->w ? f->w : m_outVideo.iWidth;
-        h.iHeight   = f->h ? f->h : m_outVideo.iHeight;
+        h.iWidth    = f->w ? f->w : base.iWidth;
+        h.iHeight   = f->h ? f->h : base.iHeight;
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
@@ -834,33 +845,42 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
          * "源 → 编码滤镜 → 渲染器"等价。
          * 编码失败返回 0（渲染器维持上一画面）—— 绝不能把 YUY2 当压缩帧送出去
          * （主机按压缩描述符解析原始像素只会花屏）。 */
-        const int fps = (m_outVideo.iFps > 0) ? m_outVideo.iFps : 30;
+        const FgVideoHeader base = m_outVideo;                 /* 快照：放锁后用 */
+        const int fps = (base.iFps > 0) ? base.iFps : 30;
         if (tgt != m_outEncFmt) {              /* 首次 / 主机换路：立刻出关键帧 */
             m_outEncFmt     = tgt;
             m_outEncKeyLeft = 0;
         }
         const bool wantKey = (m_outEncKeyLeft <= 0);
         if (++m_outEncKeyLeft > fps) m_outEncKeyLeft = 0;   /* 平时每秒一个 */
+        const int quality = m_jpegQuality.load(std::memory_order_relaxed);
 
-        m_outEnc.SetOutput(m_outVideo.iWidth, m_outVideo.iHeight, fps, tgt, m_jpegQuality);
+        /* 状态取完：放 m_vidMx（解码线程的 CloseFile/NextFile 不必再等编码完成），
+         * 编码期间用 m_encMx 与 CloseFile 里的 m_outEnc.Reset() 串行化。 */
+        vlock.unlock();
+
         int    encFmt = tgt;
         bool   encKey = false;
         size_t encLen = 0;
-        /* 【直接编进 pBuffer】不再经局部 vector 中转（原来"编进 vector → 再 memcpy
-         * 到 pBuffer"）。MJPEG 由 MjpegEncoder 直接写进 pBuffer；H.264/H.265 组装完
-         * 拷一次（组装必须在库内缓冲里做）。pBuffer 装不下时返回 false，
-         * 由这里维持上一画面。 */
-        if (!m_outEnc.EncodeTo(f->data.data(), f->data.size(), wantKey,
-                              pBuffer, (size_t)iBufferLen, encLen, encFmt, encKey)) {
-            ReleaseVideoFrame(f); iBufferLen = 0; return 0;
+        {
+            std::lock_guard<std::mutex> elock(m_encMx);
+            m_outEnc.SetOutput(base.iWidth, base.iHeight, fps, tgt, quality);
+            /* 【直接编进 pBuffer】不再经局部 vector 中转（原来"编进 vector → 再 memcpy
+             * 到 pBuffer"）。MJPEG 由 MjpegEncoder 直接写进 pBuffer；H.264/H.265 组装完
+             * 拷一次（组装必须在库内缓冲里做）。pBuffer 装不下时返回 false，
+             * 由这里维持上一画面。 */
+            if (!m_outEnc.EncodeTo(f->data.data(), f->data.size(), wantKey,
+                                   pBuffer, (size_t)iBufferLen, encLen, encFmt, encKey)) {
+                ReleaseVideoFrame(f); iBufferLen = 0; return 0;
+            }
         }
         iBufferLen = (int)encLen;
-        h = m_outVideo;
+        h = base;
         h.eFormat   = encFmt;
         h.iBitCount = 0;                       /* 压缩格式位深一律 0 */
         h.iFlags    = encKey ? FG_FRAME_FLAG_KEY : 0;
-        h.iWidth    = f->w ? f->w : m_outVideo.iWidth;
-        h.iHeight   = f->h ? f->h : m_outVideo.iHeight;
+        h.iWidth    = f->w ? f->w : base.iWidth;
+        h.iHeight   = f->h ? f->h : base.iHeight;
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);

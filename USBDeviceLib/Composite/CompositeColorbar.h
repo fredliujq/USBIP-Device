@@ -27,7 +27,9 @@ public:
 private:
     int      m_w = 0, m_h = 0, m_fps = 30;
     int      m_fmt = FgVF_YUY2;
-    int      m_quality = MJPEG_DEFAULT_QUALITY;       /* 全工程一份，见 MjpegEncoder.h */
+    /* MJPEG 质量：由 API 线程写（composite_set_mjpeg_quality → SetMjpegQuality），
+     * 解码线程在 Take 里读，故用原子量。默认值见 MjpegEncoder.h（全工程一份）。 */
+    std::atomic<int> m_quality{ MJPEG_DEFAULT_QUALITY };
     uint64_t m_idx = 0;                               /* 帧号（从 0 开始，每帧 +1） */
 
     std::vector<uint8_t> m_yuy2;                      /* 当前帧彩条（YUY2） */

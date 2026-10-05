@@ -19,7 +19,7 @@ void CCompositeColorbar::SetOutput(int w, int h, int fps, int eFormat)
 
 void CCompositeColorbar::SetMjpegQuality(int q)
 {
-    if (q > 0 && q <= 100) m_quality = q;
+    if (q > 0 && q <= 100) m_quality.store(q, std::memory_order_relaxed);
 }
 
 void CCompositeColorbar::Reset()

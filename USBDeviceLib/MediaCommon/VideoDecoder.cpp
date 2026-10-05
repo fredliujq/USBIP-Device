@@ -101,19 +101,25 @@ struct VideoDecoder::Impl {
             audioDropped += n;
             return;
         }
-        size_t h = ringHead;
-        for (size_t i = 0; i < n; ++i) {
-            audioRing[h] = data[i];
-            if (++h == audioCap) h = 0;
-        }
+        /* 【整段拷贝，最多绕回一次】原来是逐字节 for 循环：一个音频包几千字节、
+         * 每秒几十个包，纯浪费 CPU（读侧 readAudio 早就是分段 memcpy 了）。 */
+        const size_t first = (audioCap - ringHead < n) ? (audioCap - ringHead) : n;
+        std::memcpy(audioRing.data() + ringHead, data, first);
+        if (n > first)
+            std::memcpy(audioRing.data(), data + first, n - first);
+        size_t h = ringHead + n;
+        if (h >= audioCap) h -= audioCap;      /* n <= audioCap（上面已判过剩余空间） */
         ringHead = h;
         headPub.store(h, std::memory_order_release);
     }
-    // 消费者：前移读位置（无锁）。
+    // 消费者：前移读位置（无锁）。n < audioCap（一次取数远小于 2 秒缓冲），
+    // 故最多绕一圈，无需取模（原来的 % 在 audioCap==0 时还会除零）。
     void ringConsume(size_t n)
     {
-        size_t t = tailPub.load(std::memory_order_relaxed);
-        t = (t + n) % audioCap;
+        if (audioCap == 0 || n == 0)
+            return;
+        size_t t = tailPub.load(std::memory_order_relaxed) + n;
+        if (t >= audioCap) t -= audioCap;
         tailPub.store(t, std::memory_order_release);
     }
 

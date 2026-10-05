@@ -55,7 +55,7 @@ public:
     void SetMjpegQuality(int q)
     {
         if (q <= 0 || q > 100) return;
-        m_jpegQuality = q;
+        m_jpegQuality.store(q, std::memory_order_relaxed);
         m_bar.SetMjpegQuality(q);
     }
 
@@ -131,7 +131,10 @@ private:
      * GOP 才出图；平时每秒一个 IDR/IRAP，中间用 P 帧。 */
     int  m_outEncFmt = -1;        /* 上一次编码用的格式（-1 = 还没编过） */
     int  m_outEncKeyLeft = 0;     /* >0 = 还差这么多帧才到下一个关键帧 */
-    int  m_jpegQuality = MJPEG_DEFAULT_QUALITY;   /* 全工程一份，见 MjpegEncoder.h */
+    /* MJPEG 质量：由 API 线程写（composite_set_mjpeg_quality），推流/解码线程读，
+     * 所以用原子量（原来是个裸 int —— 值本身无害，但那是数据竞争）。
+     * 默认值见 MjpegEncoder.h（全工程一份）。 */
+    std::atomic<int> m_jpegQuality{ MJPEG_DEFAULT_QUALITY };
     /* ---- 子模块 ---- */
     CCompositeSink   m_sink;      /* 推流（= UvcSink） */
     CCompositeColorbar m_bar;     /* 彩条源（= Camera 库的 TakeColorbar） */
@@ -194,14 +197,20 @@ private:
      * FillVideo（UVC 推流线程）与 FillAudio（虚拟麦驱动线程，每 1ms 一次）会和
      * 解码线程在【文件末尾】调用的 CloseFile/OpenFile、以及 StartPlay/SeekMs 并发，
      * 而下面这些非原子状态是跨线程共享的：
-     *   m_vidMx → m_outEnc / m_outEncFmt / m_outEncKeyLeft / m_needKey / m_outVideo
+     *   m_vidMx → m_outEncFmt / m_outEncKeyLeft / m_needKey / m_outVideo（都是【状态】）
      *   m_audMx → m_audioPend / m_audioPendPos
      * 原 FilterGraph 源引擎靠"播放中从不 CloseFile（EOF 只 seek 回本文件）"规避了这个
      * 竞争；本库支持多文件列表后，文件末尾会在【解码线程】里 CloseFile/OpenFile，
      * 于是必须显式加锁 —— 否则虚拟麦/推流线程正在读写的数据被清空，进程崩溃。
-     * 两把锁分开：视频出口编码可能耗时数毫秒，不能拖住 1ms 周期的音频供数。 */
+     * 三把锁分开的原因：视频出口编码可能耗时数毫秒，不能拖住 1ms 周期的音频供数；
+     * 而编码本身也不能在持有 m_vidMx 时做（否则切文件要等编码完），故拆出 m_encMx。 */
     std::mutex m_vidMx;
     std::mutex m_audMx;
+    /* 编码器互斥：m_outEnc 只在【推流线程编码】与【解码线程 CloseFile 复位】两处
+     * 被触碰，两者必须串行（编码到一半被 Reset 会崩）。
+     * 加锁顺序（从不同时持有两把）：FillVideo = 先持 m_vidMx 取状态 → 放锁 →
+     * 持 m_encMx 编码；CloseFile = 持 m_vidMx 更新状态 → 内层持 m_encMx 复位。 */
+    std::mutex m_encMx;
 
     std::thread   thread;
     std::atomic<bool> quit;
