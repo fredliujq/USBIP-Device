@@ -72,9 +72,14 @@ VCAM_COMPOSITE_API void composite_set_video_out(composite_source_t* s, int w, in
  *   (H.264, MJPEG) / (MJPEG, H.264) / (H.265, MJPEG)
  * 其余组合落回单格式（按 idx1 声明一路）。
  * 传 -1 = 关闭双格式（默认）。必须在 composite_start 之前调用 —— 源打开时要按
- * "单格式还是双格式"决定是否直通（双格式强制解码，见下），start 之后设已来不及。
- * 【注意】双格式下库不做压缩直通（两路都可能被选中，必须始终持有解码画面），
- * 因此源是 H.264/H.265 时也会解码，CPU 比单格式直通高一些。 */
+ * "单格式还是双格式"决定直通策略，start 之后设已来不及。
+ * 【直通是动态的，不是"双格式一律不直通"】按【主机选中的那一路】逐包决定：
+ *   选中的路 == 源的编码（H.264 / H.265）→ 直通，压缩帧原样透传，零解码开销；
+ *   选中的路是另一路（如 MJPEG）        → 解码成 YUY2 后现场编码。
+ * 【已知代价】直通期间解码器没有喂数据，主机【中途】换到另一路时解码器是冷的，
+ * 要等下一个 IDR 才能重新起链 —— 表现为换路后黑屏一段（最长约一个 GOP）。
+ * 中途换路很少见，暂不处理。真要修请走"换路时 seek 回上一个 IDR + 全速追帧"，
+ * 【不要】改成双格式恒不直通 —— 那会让 H.264 那一路退化成"解码 + 重编码"。 */
 VCAM_COMPOSITE_API void composite_set_video_out2(composite_source_t* s, int format2);
 VCAM_COMPOSITE_API void composite_set_audio_out(composite_source_t* s, int rate, int channels);
 VCAM_COMPOSITE_API void composite_get_video_out(composite_source_t* s, COMP_VIDEO_HEADER* h);
