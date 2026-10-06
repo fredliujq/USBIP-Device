@@ -72,18 +72,16 @@ namespace VNewCam
                 95, CodecGroup.Mjpeg, 1, 100),
 
             // ---------------- 高级（默认折叠）----------------
-            new("idrBurstMs", "开流密集 IDR 时长（ms）",
-                "开流后这段时间内按墙钟每秒强制一个 IDR，覆盖播放器接入窗口；"
-                + "过了窗口就交回 GOP，不再额外插 IDR（IDR 是帧内编码，码率是 P 帧的好几倍，"
-                + "一直插很浪费）。转码跑不满帧率时，按帧数算的 GOP 在这段窗口里不可靠，"
-                + "所以需要它。默认 3000；0 = 关闭。",
-                3000, CodecGroup.Advanced, 0, 60000),
-            new("idrHoldMs", "开流重复推帧时长（ms）",
-                "开流后重复推首帧的时长，用于覆盖播放器的接入窗口。默认 300；0 = 关闭。",
-                300, CodecGroup.Advanced, 0, 60000),
-            new("pushPeriodPct", "推帧周期（%）",
-                "50-400，100 = 精确帧周期。默认 100。",
-                100, CodecGroup.Advanced, 50, 400),
+            // 【以下三项已从界面隐藏：后端配置里还在，但复合库【没有任何读取者】】
+            // 引擎只把 mjpegQuality 真正传进库（composite_set_mjpeg_quality），库对外
+            // 也没有 IDR hold / 推帧周期 / 落盘的 setter；库内的 IDR hold 用的是硬编码
+            // 常量 FG_UVC_IDR_HOLD_MS=300，pushPeriodPct 与 dumpH264 在库内连对应实现
+            // 都搜不到。摆出来只会让人以为能调，故隐藏；后端字段保留（老配置里的键仍
+            // 会被读出并忽略），等库侧真正实现再放出来：
+            //   idrBurstMs     开流密集 IDR 时长（ms）    默认 3000，0 = 关闭
+            //   idrHoldMs      开流重复推帧时长（ms）     默认 300，0 = 关闭
+            //   pushPeriodPct  推帧周期（%）              50-400，100 = 精确帧周期
+            //   dumpH264       H.264 码流落盘（诊断用）   从未进过界面
         };
 
         private readonly Dictionary<string, TextBox> _codecBoxes = new();
@@ -270,17 +268,22 @@ namespace VNewCam
         }
 
         /// <summary>生成编解码参数页：MJPEG 一组（常显），
-        /// 其余（开流 IDR 窗口 / 推帧周期）收进默认折叠的“高级”。
+        /// 其余收进默认折叠的“高级”。
         /// 【H.264/GOP 那几项已删除】产品从不自己做 H.264/H.265 编码（目标格式与源
-        /// 编码相同就直通，不同就转 MJPEG/YUY2），库内编码器的参数也没有任何调用方，
-        /// 留着只会让人以为能调画质。</summary>
+        /// 编码相同就直通，不同就转 MJPEG/YUY2），库内编码器的参数也没有任何调用方。
+        /// 【开流 IDR / 推帧周期那几项已隐藏】它们在复合库里同样没有读取者，见
+        /// CodecFields 里的说明。高级组内没有可见项时整块不渲染。</summary>
         private void BuildCodecRows()
         {
             CodecPanel.Children.Add(GroupHeader("MJPEG"));
             foreach (var f in CodecFields.Where(f => f.Group == CodecGroup.Mjpeg))
                 CodecPanel.Children.Add(FieldCard(f));
 
-            // 高级：平时折叠，点一下展开
+            // 高级：平时折叠，点一下展开（组内没有可见项就整块不渲染）
+            var adv = CodecFields.Where(f => f.Group == CodecGroup.Advanced).ToList();
+            if (adv.Count == 0)
+                return;
+
             _advToggle = new Button
             {
                 Content = kAdvancedTitleCollapsed,
@@ -292,7 +295,7 @@ namespace VNewCam
             CodecPanel.Children.Add(_advToggle);
 
             _advPanel = new StackPanel { Visibility = Visibility.Collapsed };
-            foreach (var f in CodecFields.Where(f => f.Group == CodecGroup.Advanced))
+            foreach (var f in adv)
                 _advPanel.Children.Add(FieldCard(f));
             CodecPanel.Children.Add(_advPanel);
         }
