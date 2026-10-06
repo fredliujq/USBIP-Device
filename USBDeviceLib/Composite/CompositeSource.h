@@ -24,6 +24,8 @@
 #include "CompositeUvcSink.h"
 #include "CompositeColorbar.h"
 
+#include <vector>
+
 /* ---- 核心：解封装 + 解码 + 双环 + 推流同步 ----
  * 【没有插件架构】不继承任何 IVideoSourcePlugin / IAudioSourcePlugin / IFgControl；
  * 对外由 composite_source.h 的那组 C 函数直接调下面这些成员。 */
@@ -110,7 +112,15 @@ private:
     SwsContext *sws;
     SwrContext *swr;
     bool swrDirty;
-    int  swsW, swsH, swsFmt;                            /* sws 复用条件：宽/高/源格式 */
+    int  swsW, swsH, swsFmt;                            /* sws 复用条件：源宽/高/源格式 */
+    int  swsOW, swsOH;                                  /* sws 复用条件：帧（设备）宽/高 */
+    int  swsDW, swsDH;                                  /* sws 复用条件：内容宽/高（letterbox 后） */
+    std::vector<uint8_t> m_blackRow;                    /* 一整行 YUY2 黑边（按需重建，解码线程用） */
+    /* 解码输出的尺寸 = 设备（出口）宽高：文件分辨率与摄像头分辨率不一致时，
+     * 解码帧必须先缩放到这个尺寸再进队列（见 DecodePacket 的 sws 段）。
+     * OpenFile 里在 m_vidMx 内从 m_outVideo 快照；解码线程只读这两个值，
+     * 不再裸读与推流线程共享的 m_outVideo。0 = 上层没给设备尺寸 → 跟随源。 */
+    int  m_decOutW, m_decOutH;
     FgAnnexB annexb;
     bool passthrough;                                   /* 【单格式】true = 压缩帧透传（不解码视频） */
     /* 源的编码（库内域 FgVF_*；-1 = 不是可直通的压缩格式）。双格式下用来判断

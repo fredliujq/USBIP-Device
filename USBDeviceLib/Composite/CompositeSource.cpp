@@ -329,6 +329,7 @@ CCompositeSource::CCompositeSource()
     frame = nullptr; pkt = nullptr;
     sws = nullptr; swr = nullptr;
     swrDirty = true; swsW = 0; swsH = 0; swsFmt = -1;
+    swsOW = 0; swsOH = 0; swsDW = 0; swsDH = 0; m_decOutW = 0; m_decOutH = 0;
     passthrough = false; codecV = codecA = 0;
     m_srcFmt = -1;
     m_reqFmt.store(-1, std::memory_order_relaxed);
@@ -397,11 +398,17 @@ int CCompositeSource::OpenFile(const char *utf8)
          * 选中"源编码"那一路就直通（零解码开销、画质无损），选另一路才解码，
          * 见 UsePassthroughNow()。 */
         passthrough = !IsDualFormat() && (m_srcFmt >= 0 && m_outVideo.eFormat == m_srcFmt);
-        if (m_outVideo.iWidth <= 0) {
-            /* 【加锁】m_outVideo 与推流线程的 FillVideo 共享（它按此宽度/高度出帧） */
+        {
+            /* 【加锁】m_outVideo 与推流线程的 FillVideo 共享（它按此宽度/高度出帧）。
+             * 顺带把"解码输出尺寸"快照下来 —— 解码线程据此把帧缩放到设备尺寸，
+             * 之后只读写快照，不再碰 m_outVideo（避免跨线程无保护访问）。 */
             std::lock_guard<std::mutex> lk(m_vidMx);
-            m_outVideo.iWidth  = vs->codecpar->width;
-            m_outVideo.iHeight = vs->codecpar->height;
+            if (m_outVideo.iWidth <= 0) {
+                m_outVideo.iWidth  = vs->codecpar->width;
+                m_outVideo.iHeight = vs->codecpar->height;
+            }
+            m_decOutW = m_outVideo.iWidth;
+            m_decOutH = m_outVideo.iHeight;
         }
     }
     if (aIdx >= 0) {
@@ -574,27 +581,84 @@ bool CCompositeSource::MakeVideoSample(AVPacket *p, long long ptsUs, long long d
         if (avcodec_send_packet(vctx, p) < 0) { ReleaseVideoFrame(f); return false; }
         if (avcodec_receive_frame(vctx, frame) < 0) { ReleaseVideoFrame(f); return false; }
         int w = frame->width, h = frame->height;
+        /* 【解码输出一律缩放到设备尺寸】摄像头参数（分辨率）与视频文件不一致时，
+         * 出口是按设备尺寸工作的：YUY2 直送按"设备一帧大小"校验缓冲并写帧头，
+         * MJPEG / H.264 编码器 open(设备w, 设备h) 后按【设备行距】读这段 YUY2。
+         * 若这里按源尺寸出帧，两边行距不同 → 每行起点逐行错位（撕裂 / 重影 /
+         * 花屏）；源更大时还会被出口判成"装不下"而不出图。所以统一缩放到设备
+         * 尺寸（m_decOutW/H 为 0 = 上层没给设备尺寸，退回源尺寸，保持旧行为）。 */
+        const int ow = (m_decOutW > 0) ? m_decOutW : w;
+        const int oh = (m_decOutH > 0) ? m_decOutH : h;
+        /* 【保持宽高比 + 居中黑边（letterbox / pillarbox）】直接把源拉伸到设备尺寸
+         * 会变形（16:9 的源塞进 4:3 的摄像头就是拉扁），所以按【较小的那个缩放比】
+         * 把画面完整装进设备尺寸，居中摆放，多出来的地方填黑。
+         * 内容与横向偏移都取偶数：YUY2 以 2 像素为一个宏像素（Y0 U Y1 V），奇数
+         * 宽/偏移会把色度错开半行，画面泛紫发绿。 */
+        int dw = ow, dh = oh;
+        if (w > 0 && h > 0) {
+            const double sx = (double)ow / (double)w;
+            const double sy = (double)oh / (double)h;
+            const double s  = (sx < sy) ? sx : sy;      /* 取小 = 完整装下，不裁画面 */
+            dw = ((int)(w * s + 0.5)) & ~1;
+            dh =  (int)(h * s + 0.5);
+            if (dw > ow) dw = ow;
+            if (dh > oh) dh = oh;
+            if (dw < 2)  dw = 2;
+            if (dh < 1)  dh = 1;
+        }
+        const int offX = ((ow - dw) / 2) & ~1;
+        const int offY = (oh - dh) / 2;
         /* 【只在容量不够时 resize】缓冲区由对象池复用：resize 变大会把新增元素清零
          * （4K 每帧 16MB），而下面 sws_scale 会整帧写满 —— 有效长度记在 f->len。 */
+        const size_t strideB = (size_t)ow * 2;
         {
-            const size_t need = (size_t)w * h * 2;
+            const size_t need = strideB * (size_t)oh;
             if (f->data.size() < need) f->data.resize(need);
             f->len = need;
         }
         /* 解码输出多为 YUV420P（平面格式），必须转成 UVC 需要的 YUY2
          * （打包格式）—— 之前直接把 Y 平面当 YUY2 拷，画面是花的。 */
-        if (sws == nullptr || swsW != w || swsH != h || swsFmt != frame->format) {
+        if (sws == nullptr || swsW != w || swsH != h || swsFmt != frame->format ||
+            swsOW != ow || swsOH != oh || swsDW != dw || swsDH != dh) {
             if (sws) { sws_freeContext(sws); sws = nullptr; }
             sws = sws_getContext(w, h, (AVPixelFormat)frame->format,
-                                 w, h, AV_PIX_FMT_YUYV422,
+                                 dw, dh, AV_PIX_FMT_YUYV422,
                                  SWS_BILINEAR, nullptr, nullptr, nullptr);
             swsW = w; swsH = h; swsFmt = frame->format;
+            swsOW = ow; swsOH = oh; swsDW = dw; swsDH = dh;
             if (sws == nullptr) { av_frame_unref(frame); ReleaseVideoFrame(f); return false; }
         }
-        uint8_t *dst[1] = { f->data.data() };
-        int dstStride[1] = { w * 2 };
+        /* 黑边：只填画面【外面】那圈（内容区紧接着被 sws 整块覆盖）。帧缓冲来自
+         * 对象池、上一帧的内容还在，不填就会露出上一画面。
+         * YUY2 的黑 = Y 0x00 + U/V 0x80（中性色度），字节序 Y0 U Y1 V → 00 80 00 80… */
+        if (offX > 0 || offY > 0 || dw < ow || dh < oh) {
+            if (m_blackRow.size() != strideB) {
+                m_blackRow.resize(strideB);
+                for (size_t i = 0; i + 1 < strideB; i += 2) {
+                    m_blackRow[i]     = 0x00;           /* Y */
+                    m_blackRow[i + 1] = 0x80;           /* U / V 中性 */
+                }
+            }
+            uint8_t *base = f->data.data();
+            for (int y = 0; y < offY; ++y)              /* 上边（整行） */
+                memcpy(base + (size_t)y * strideB, m_blackRow.data(), strideB);
+            for (int y = offY + dh; y < oh; ++y)        /* 下边（整行） */
+                memcpy(base + (size_t)y * strideB, m_blackRow.data(), strideB);
+            if (offX > 0) {
+                const size_t lb = (size_t)offX * 2;                 /* 左边 */
+                const size_t rb = (size_t)(ow - offX - dw) * 2;     /* 右边 */
+                for (int y = 0; y < dh; ++y) {
+                    uint8_t *row = base + (size_t)(offY + y) * strideB;
+                    memcpy(row, m_blackRow.data(), lb);
+                    if (rb) memcpy(row + strideB - rb, m_blackRow.data(), rb);
+                }
+            }
+        }
+        /* 直接把缩放结果写进内容区（靠指针偏移 + 整帧行距定位），不经过临时缓冲 */
+        uint8_t *dst[1] = { f->data.data() + (size_t)offY * strideB + (size_t)offX * 2 };
+        int dstStride[1] = { (int)strideB };
         sws_scale(sws, frame->data, frame->linesize, 0, h, dst, dstStride);
-        f->w = w; f->h = h; f->bKey = true;
+        f->w = ow; f->h = oh; f->bKey = true;
         f->srcFmt = FgVF_YUY2;                /* 解码帧：出口按目标格式编（或目标本就是 YUY2） */
         av_frame_unref(frame);
     }
