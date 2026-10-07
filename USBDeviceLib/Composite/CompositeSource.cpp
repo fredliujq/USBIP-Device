@@ -1254,6 +1254,18 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
         m_needKey     = false;
     }
 
+    /* 【开流前置：先把主机选中的那一路定下来】
+     * 主机的 COMMIT（VS_COMMIT_CONTROL）早于开流，设备层此刻已经有答案 —— 在这
+     * 里读一次，后面 OpenFile 与解码线程就都按【已确定】的通道跑。
+     * 不读的后果：解码线程带着"未确定"起步（m_reqFmt < 0），只能按 idx1 猜通道；
+     * 猜成源编码（H.264/H.265）就是直通，开头那个 IDR 被整包透传、不进解码器，
+     * 之后切到需要解码的那一路时要干等下一个 IDR（黑一个 GOP），音频也只能靠兜底
+     * 放行，锚定基准跟着错 → 音视频不同步。
+     * 读不到（返回 -1）不阻塞开流：保持 -1，由 UsePassthroughNow() 的"未确定先
+     * 解码"分支兜底，宁可多解几帧也不丢 IDR。 */
+    if (IsDualFormat())
+        m_reqFmt.store(m_sink.HostSelectedFmt(), std::memory_order_relaxed);
+
     /* 【有文件播文件、没文件出彩条】文件取自播放列表首项；列表空 = 彩条模式。
      * 配了文件但打不开时退回彩条（比黑屏好排查，也保证"挂上就有画面"）。 */
     {
@@ -1296,19 +1308,38 @@ bool CCompositeSource::UsePassthroughNow() const
 {
     if (!IsDualFormat() || m_srcFmt < 0) return passthrough;
     const int req = m_reqFmt.load(std::memory_order_relaxed);
-    const int tgt = (req >= 0) ? req : m_outVideo.eFormat;   /* 还没选定 → 按 idx1 */
-    return (tgt == m_srcFmt);
+    /* 【目标还没确定时绝不直通】
+     * req < 0 = 推流线程还没把主机选中的那一路写进来（解码线程通常比它更早开始
+     * 读包，每次开播开头都会经历这个状态，只有几十毫秒）。旧写法在这里退回 idx1，
+     * 而 idx1 往往正好等于源编码（H.264/H.265）→ 于是走直通：压缩包【原样透传，
+     * 不进解码器】，开头那个 IDR 就这么被透传掉了。等目标确定为另一路（如 MJPEG）
+     * 再切回解码时，解码器缺参考帧、一帧都吐不出来，必须干等到下一个 IDR —— 表现
+     * 是开播后黑屏一个 GOP（实测 1k@30-2.mp4 的 GOP 7 秒 → 169 条 vstarve ≈ 5.6 秒）。
+     * 先解码则无论后面切到哪一路都不会丢 IDR：直通是整包透传，不依赖解码器状态，
+     * 随时可以切过去。代价只是开头几帧多解一次（几十毫秒）。
+     * 【不影响同步】这一处只在上面那个几十毫秒的窗口里生效，决定的是"产出什么
+     * 格式的帧"；帧的 dts/pts 不变，音频时钟、开麦对齐、兜底放行一行没碰，稳定
+     * 播放阶段根本走不到这里。
+     * 注：这也解释了为什么只有"挂载后第一次播放"会黑 —— m_reqFmt 在 StartPlay 里
+     * 不重置，之后一直带着上一轮查到的正确值，只有第一次是"未确定"。 */
+    if (req < 0) return false;                               /* 未确定 → 先解码 */
+    return (req == m_srcFmt);
 }
 
-/* 当前目标输出格式 —— 推流线程调用；顺带把结果写给解码线程（m_reqFmt），
- * 它据此决定后续的包是直通还是解码。 */
+/* 当前目标输出格式 —— 推流线程调用（FillVideo / 彩条每帧）。
+ *
+ * 【不再每帧去设备层问"主机选了哪一路"】双格式的目标在开流那一刻就确定了
+ * （见 StartPlay 里的"开流前置"，那里读一次并写进 m_reqFmt）。播放过程中它不
+ * 会变：主机换路必然伴随关流再开流，下一次 StartPlay 会重新确定。
+ * 旧写法在这里每帧调 HostSelectedFmt()（内部每 250ms 真去调一次设备层的
+ * VCamCameraGetStreamCfg），那是一次同步调用，挂在推流线程的取帧路径上 ——
+ * 单格式没有这个调用（直接返回固定值），双格式有，这正是两条路径唯一的差别。 */
 int CCompositeSource::ResolveTargetFmt()
 {
     int tgt = m_outVideo.eFormat;
     if (IsDualFormat()) {
-        const int sel = m_sink.HostSelectedFmt();     /* 库内域；-1 = 未知 */
-        if (sel >= 0) tgt = sel;
-        m_reqFmt.store(tgt, std::memory_order_relaxed);
+        const int req = m_reqFmt.load(std::memory_order_relaxed);
+        if (req >= 0) tgt = req;                      /* 用开流时定下的那一路 */
     }
     return tgt;
 }
