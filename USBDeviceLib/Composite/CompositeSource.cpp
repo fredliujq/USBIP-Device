@@ -340,7 +340,7 @@ CCompositeSource::CCompositeSource()
     m_paceLastUs = -1;
     m_audioPlayedUs = 0; m_micActive = false;
     m_lastAudioDeliveredMs = 0; m_lastDecodedAudioUs = 0;
-    m_lastVideoDeliveredMs = 0; m_firstFrameMs = 0; m_audioAnchorPending = false;
+    m_lastVideoDeliveredMs = 0; m_audioAnchorPending = false;
     m_audioSilenceUs = 0; m_playStartMs = 0;
     m_lastPopPtsUs = 0; m_lastPopDtsUs = 0; m_wasActive = false;
 }
@@ -864,17 +864,6 @@ long long CCompositeSource::TrimAudioTo(long long targetUs)
     }
 }
 
-/* 【记一次视频交付】刷新"最近交付时刻"，并记下本代际【首帧】的时刻（只记第一次）。
- * 首帧时刻是接入窗口的【起算点】：窗口从它起算才是相对画面的 —— 机器快就早放行、
- * 慢就晚放行，与机器性能 / 文件大小 / 磁盘快慢无关。 */
-void CCompositeSource::MarkFrameDelivered()
-{
-    const ULONGLONG t = GetTickCount64();
-    m_lastVideoDeliveredMs.store(t, std::memory_order_relaxed);
-    ULONGLONG expect = 0;
-    m_firstFrameMs.compare_exchange_strong(expect, t, std::memory_order_relaxed);
-}
-
 int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h)
 {
     /* 【线程安全 / 锁粒度】提供方线程（UVC 推流）入口，与 CloseFile/OpenFile
@@ -954,7 +943,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         h.iHeight   = f->h ? f->h : base.iHeight;
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
-        MarkFrameDelivered();       /* 交付时刻 + 本代际首帧时刻（接入窗口从它起算） */
+        m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
         ReleaseVideoFrame(f);
         return 1;
     }
@@ -1002,7 +991,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         h.iHeight   = f->h ? f->h : base.iHeight;
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
-        MarkFrameDelivered();       /* 交付时刻 + 本代际首帧时刻（接入窗口从它起算） */
+        m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
         ReleaseVideoFrame(f);
         return 1;
     }
@@ -1036,24 +1025,11 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
      * 注意：主时钟（=音频已播位置）也跟着不推进，视频侧才有"一起从 0 起步"的效果。 */
     {
         const ULONGLONG vd = m_lastVideoDeliveredMs.load(std::memory_order_relaxed);
-        const ULONGLONG fm = m_firstFrameMs.load(std::memory_order_relaxed);
         const ULONGLONG st = m_playStartMs.load(std::memory_order_relaxed);
-        /* 【放行判据：等"状态"，不等"绝对时长"】
-         * 旧写法等的是"开播后 N ms"（N = FG_JOIN_HOLD_MAX_MS）—— 那只是个代理量。
-         * 真正必须保证的是「放行那一刻画面已经走到能与音频对齐的位置」，而画面走
-         * 到那一步要多久取决于机器速度 / 分辨率 / 磁盘 / 播放器接入快慢：同一个
-         * 常量在这台机器上够、换台机器就不够。实测 300ms 放行时画面才消费 1 帧
-         * （起始 dts 为负，lp=-66667），对齐条件不成立 → 时钟被锚到音频解码位置
-         * → 缓冲里已解码的帧整批被判落后丢掉，直通要丢到下一个 IDR（日志 208 条
-         * vdrop / 185 条 vstarve）。
-         * 现在等的是【状态】：画面已送出过帧 且 交付新鲜；接入窗口从【首帧】起算
-         * FG_JOIN_HOLD_MS（与渲染器 IDR hold 同长，且是相对画面的窗口）。
-         * 机器快 → 早放行，慢 → 晚放行，两者都能对齐。overTime 只作防死锁兜底
-         * （画面始终不出帧的异常情况）。 */
-        const bool vFresh   = (fm != 0) && ((nowMs - vd) < FG_MIC_FRESH_MS);
-        const bool inHold   = vFresh && ((nowMs - fm) < FG_JOIN_HOLD_MS);
-        const bool overTime = (st != 0) && ((nowMs - st) > FG_JOIN_HOLD_MAX_MS);
-        if (!overTime && (!vFresh || inHold)) {
+        const bool overTime  = (st != 0) && ((nowMs - st) > FG_JOIN_HOLD_MAX_MS);
+        const bool waiting   = (vd == 0);                              /* 首帧还没送出 */
+        const bool inHold    = !waiting && ((nowMs - vd) < FG_JOIN_HOLD_MS);
+        if (!overTime && (waiting || inHold)) {
             iBufferLen = 0;
             return 0;                       /* UAC 补静音；主时钟不推进 */
         }
@@ -1082,11 +1058,7 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
         const long long lp  = m_lastPopDtsUs.load(std::memory_order_relaxed);
         const long long dec = m_lastDecodedAudioUs.load(std::memory_order_relaxed);
         const long long ap  = m_audioPlayedUs.load(std::memory_order_relaxed);
-        /* 与上面放行判据【同一个口径】：看"画面是否已送出过帧且交付新鲜"，
-         * 而不是 lp > 0 —— 起始 dts 为负的文件（实测首帧 dts = -66667）会被
-         * lp > 0 判成"不可对齐"，从而走"清空环 + 等首块锚定"那条失败路径：
-         * 时钟跳到音频解码位置、与画面差出几百毫秒，正是开播批量丢帧的来源。 */
-        const bool vFresh = (m_firstFrameMs.load(std::memory_order_relaxed) != 0) &&
+        const bool vFresh = lp > 0 &&
             (nowMs - m_lastVideoDeliveredMs.load(std::memory_order_relaxed)) < FG_MIC_FRESH_MS;
 
         long long anchor = -1;
@@ -1236,7 +1208,6 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
     m_lastPopPtsUs.store(0, std::memory_order_relaxed);
     m_lastPopDtsUs.store(0, std::memory_order_relaxed);
     m_lastVideoDeliveredMs.store(0, std::memory_order_relaxed);
-    m_firstFrameMs.store(0, std::memory_order_relaxed);   /* 接入窗口重新从下一帧起算 */
     m_playStartMs.store(GetTickCount64(), std::memory_order_relaxed);
     m_micActive.store(false, std::memory_order_relaxed);
     m_lastAudioDeliveredMs.store(0, std::memory_order_relaxed);

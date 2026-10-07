@@ -77,7 +77,6 @@ public:
     bool MakeAudioSample(AVPacket *pkt, long long ptsUs);
 
     long long TrimAudioTo(long long targetUs);           /* 开流对齐：裁剪音频环到指定内容位置 */
-    void MarkFrameDelivered();                           /* 记一次视频交付：刷新交付时刻 + 记本代际首帧时刻 */
 
     /* 取数（供 composite_get_video / composite_get_audio 调用） */
     int  FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h);
@@ -251,10 +250,6 @@ private:
     std::atomic<ULONGLONG> m_lastAudioDeliveredMs;      /* 最近一次交付时刻（新鲜度） */
     std::atomic<long long> m_lastDecodedAudioUs;        /* 最新解码到的音频位置（开麦对齐用） */
     std::atomic<ULONGLONG> m_lastVideoDeliveredMs;      /* 最近一次视频交付时刻（判断摄像头是否在取帧） */
-    /* 本代际【首帧】的交付时刻（0 = 本次开播还没送出过帧）。
-     * 接入窗口从它起算（而不是从 StartPlay 起算）—— 这样窗口是【相对画面】的：
-     * 机器快/文件小就早放行，慢就晚放行，不依赖任何绝对时长，换机器不会失效。 */
-    std::atomic<ULONGLONG> m_firstFrameMs;
     /* 开麦瞬间"音频环被掏空"时置位：真正送出第一个音频块时再用该块的真实
      * 时间戳锚定主时钟。保证【主时钟 == 实际送出的音频内容位置】这一不变式。 */
     std::atomic<bool>      m_audioAnchorPending;
