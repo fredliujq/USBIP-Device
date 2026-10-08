@@ -27,6 +27,9 @@
 #include "uac_control.h"
 
 #pragma comment(lib, "winmm.lib")   /* timeBeginPeriod：1ms 定时精度 */
+#pragma comment(lib, "avrt.lib")    /* MMCSS：推流/取数线程注册 Pro Audio 优先级 */
+
+#include <avrt.h>
 
 /* ---- 等时 IOCTL / 结构：驱动常量，与 Camera/vcam_camera.c 里那份一致。
  * TODO：若再出现第三类等时设备，应把这几个常量上提到 common/vcam_app_api.h，
@@ -95,6 +98,8 @@ typedef struct _MicSlot {
     ULONG            pushBurstMaxMs;   /* 本窗口最大单拍毫秒数 */
     ULONG            pushJitterCount;  /* 本窗口内 1ms<send<2ms 的无害补齐次数 */
     ULONGLONG        pushBurstFirstMs; /* 本窗口首次 burst 时刻 */
+    ULONG            pushDebtDrop;     /* 本窗口积压丢弃次数（欠账>20ms 才丢） */
+    ULONGLONG        pushDebtFirstMs;  /* 本窗口首次积压丢弃时刻 */
     /* PULL 配量（按墙钟，见 ISO_FETCH 处理）：本次开流的墙钟起点与已交字节。
      * 索取频率实测只有约 660 次/秒（不是 1000），固定"每次一包"会少交 1/3。 */
     LONGLONG         pullStartQpc;
@@ -251,6 +256,7 @@ static DWORD WINAPI MicPushThread(LPVOID param)
     MicSlot *s = (MicSlot *)param;
     UCHAR   *pcm = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, 4096);
     HANDLE   hTimer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    HANDLE   hMmcss = NULL;
     LARGE_INTEGER due;
     LONG err = 0;
 
@@ -270,6 +276,16 @@ static DWORD WINAPI MicPushThread(LPVOID param)
     }
 
     timeBeginPeriod(1);
+    /* 【MMCSS "Pro Audio"】向系统登记音频线程优先级（登记保持到线程退出）：
+     * 摄像头解码/重编码、播放器渲染把 CPU 吃满时，1ms 节拍线程不再被普通
+     * 线程抢占推迟 —— 推迟正是"哒哒"咔哒声的来源（迟到 → 欠账 → 欠载）。 */
+    {
+        DWORD idx = 0;
+        hMmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &idx);
+        if (hMmcss == NULL)
+            VCamLogLine("[VCamMic] port=%lu MMCSS 注册失败 GetLastError=%lu（按普通优先级运行）",
+                        s->port, (unsigned long)GetLastError());
+    }
     if (hTimer != NULL) {
         due.QuadPart = -10000LL;                     /* 1ms（100ns 单位，负=相对） */
         SetWaitableTimer(hTimer, &due, 1, NULL, NULL, FALSE);
@@ -310,7 +326,17 @@ static DWORD WINAPI MicPushThread(LPVOID param)
                 elapsedUs = (ULONGLONG)((nowQ.QuadPart - s->pushStartQpc) * 1000000LL /
                                         s->pushFreq);
             const ULONGLONG target = (ULONGLONG)(elapsedUs * bps / 1000000ULL);
-            ULONG send = (target > s->pushBytes) ? (ULONG)(target - s->pushBytes) : 0;
+            ULONGLONG debt = (target > s->pushBytes) ? (target - s->pushBytes) : 0;
+            /* 【积压兜底】线程被长期饿（欠账 > 20ms，正常情况绝不会到）时丢掉
+             * 积压只欠最新 1ms —— 有界延迟换零咔哒。 */
+            if (debt > (ULONGLONG)s->bytesPerMs * 20) {
+                if (s->pushDebtDrop == 0)
+                    s->pushDebtFirstMs = GetTickCount64();
+                ++s->pushDebtDrop;
+                debt = (ULONGLONG)s->bytesPerMs;
+                s->pushBytes = target - debt;
+            }
+            ULONG send = (ULONG)debt;
             {
                 /* 【必须对齐到样本帧】frameBytes = ch*2：半帧会让解码器整个字节流
                  * 错位一个字节 = 全程噪音（实测 bug）。
@@ -320,7 +346,12 @@ static DWORD WINAPI MicPushThread(LPVOID param)
                 if (frameBytes > 0)
                     send -= send % frameBytes;
             }
-            if (send > s->bytesPerMs * 4) send = s->bytesPerMs * 4;  /* 欠账上限 */
+            /* 【每拍最多推 1ms】绝不突发多包 —— 突发会被驱动的单槽位钳制丢弃
+             * （内容跳变 = 哒哒声）。线程迟到产生的欠账在后续节拍内 1ms/拍
+             * 平滑补上：迟到变成有界延迟，而不是内容丢失。上限放宽一个样本帧，
+             * 容纳 44100Hz 等分数速率（176.4B/ms）的自然累积。 */
+            if (send > s->bytesPerMs + (s->ch * (s->bits / 8UL)))
+                send = s->bytesPerMs + (s->ch * (s->bits / 8UL));
             if (send > 4096)              send = 4096;               /* pcm 缓冲上限 */
             if (send > 0) {
                 /* 【临时诊断】两档计数：
@@ -378,22 +409,39 @@ static DWORD WINAPI MicPushThread(LPVOID param)
                    GetTickCount64() - s->pushBurstFirstMs >= 5000) {
             s->pushJitterCount = 0;
         }
+        /* 【临时诊断】积压丢弃 5 秒汇总：>20ms 的欠账被丢弃才会出现，
+         * 正常运行永远为 0。 */
+        if (s->pushDebtDrop > 0 &&
+            GetTickCount64() - s->pushDebtFirstMs >= 5000) {
+            VCamLogLine("[VCamMic] port=%lu 推流积压丢弃 %lu 次/5s（线程被饿 >20ms，"
+                        "系统严重过载）",
+                        s->port, (unsigned long)s->pushDebtDrop);
+            s->pushDebtDrop = 0;
+        }
         if (hTimer != NULL) WaitForSingleObject(hTimer, INFINITE);
         else Sleep(1);
     }
 
     if (hTimer != NULL) CloseHandle(hTimer);
     if (pcm != NULL) HeapFree(GetProcessHeap(), 0, pcm);
+    if (hMmcss != NULL) AvRevertMmThreadCharacteristics(hMmcss);
     timeEndPeriod(1);
     VCamLogLine("[VCamMic] port=%lu 推流线程退出", s->port);
     return 0;
 }
 
-/* ---- 事件线程：类请求应答 + SET_INTERFACE 开/关流 + PULL 取数 ---- */
+/* ---- 事件线程：类请求应答 + SET_INTERFACE 开/关流 + PULL 取数 ----
+ * PULL 模式下本线程负责应答 ISO_FETCH（供数）—— 同样注册 MMCSS：
+ * 迟到 = 主机等不到数据 = 咔哒。 */
 static DWORD WINAPI MicEvtThread(LPVOID param)
 {
     MicSlot *s = (MicSlot *)param;
     VCAM_APP_EVENT evt;
+    HANDLE hMmcss = NULL;
+    {
+        DWORD idx = 0;
+        hMmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &idx);
+    }
 
     while (InterlockedCompareExchange(&s->quit, 0, 0) == 0) {
         LONG r = VcamGetEventEx(s->hEvt, s->port, &evt);
@@ -562,6 +610,7 @@ static DWORD WINAPI MicEvtThread(LPVOID param)
             }
         }
     }
+    if (hMmcss != NULL) AvRevertMmThreadCharacteristics(hMmcss);
     return 0;
 }
 
@@ -747,7 +796,9 @@ LONG VCamMicAdd(const VCAM_MIC_DESC *desc, ULONG *outPort)
     if (s->hubType == 2) memcpy(ac.DeviceDesc, g_UacDeviceSS, 18);
     else                 memcpy(ac.DeviceDesc, g_UacDeviceHS, 18);
     ac.ConfigDescLen       = UacBuildConfig(ac.ConfigDesc, d.SampleRate, d.Channels, d.Bits);
-    ac.MaxTransferBytes    = s->bytesPerMs * 8UL + 64UL;   /* 驱动按它分配槽位缓冲 */
+    /* 【64ms 槽位缓冲】原 8ms：线程偶发被推迟 >8ms 时缓冲被抽干 → 主机拿到
+     * 短包 = 咔哒。64ms 配合"每拍最多推 1ms 不突发"，迟到变成有界延迟。 */
+    ac.MaxTransferBytes    = s->bytesPerMs * 64UL + 64UL;   /* 驱动按它分配槽位缓冲 */
     ac.TransferPeriodUs    = 1000UL;                       /* 1ms */
     ac.IsoMode             = (d.IsoMode == VCAM_MIC_ISO_PULL) ? VCAM_ISO_MODE_PULL
                                                              : VCAM_ISO_MODE_PUSH;
