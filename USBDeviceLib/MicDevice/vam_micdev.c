@@ -39,12 +39,20 @@ typedef struct _MicDevSlot {
     /* ---- 音源 ①：宿主直接提供（优先） ---- */
     VCAM_MICDEV_PCM_FN hostFn;
     void           *hostCtx;
-    /* ---- 音源 ②：音频文件 ---- */
-    MicSource      *src;           /* NULL = 用合成音 */
+    /* ---- 音源 ②：音频文件 ----
+     * 【生命周期】开播（主机开流）瞬间才打开、从头播放；停播立即关闭。
+     * filePath 记住当前音源，停播期间 src 恒为 NULL —— 绝不在停播状态下
+     * 持有解码器/继续推进内容（旧行为：挂载即打开、一直持有，停播后下次
+     * 开播从上次位置继续，等于"一直在不停的播放"）。 */
+    MicSource      *src;           /* NULL = 无文件音源（推合成音/静音） */
+    wchar_t         filePath[MAX_PATH];
     /* ---- 音源 ③：库内合成音 ---- */
     int             toneHz;
     int             tonePercent;
     double          phase;
+    /* ---- 设备层状态回调链：开播/关播边沿驱动音源打开/关闭（MicDevStateCb）---- */
+    VCAM_MIC_STATE_CB userStateCb;
+    void           *userStateCtx;
 } MicDevSlot;
 
 static MicDevSlot       g_Slots[MICDEV_MAX_SLOTS];
@@ -69,6 +77,41 @@ static void SrcLock(void)
     EnterCriticalSection(&g_srcCs);
 }
 static void SrcUnlock(void) { LeaveCriticalSection(&g_srcCs); }
+
+/* ---- 开播/关播边沿（设备层 StateCallback）：驱动音源文件的生命周期 ----
+ * 【开播才开流】OPENED = 主机开了等时流：此刻才打开音源文件，从头开始播放；
+ * 【停播即停】CLOSED = 主机关了流：立即关闭文件、停止供内容（推流线程本就
+ *   随 streaming 停推），绝不带着打开的解码器空转 —— 旧行为是挂载即打开、
+ *   一直持有，停播后内容位置继续向前，下次开播从半路接着播。 */
+static void CALLBACK MicDevStateCb(ULONG port, int state, void *ctx)
+{
+    MicDevSlot *sl = (MicDevSlot *)ctx;
+    if (sl == NULL || !sl->used) return;
+
+    if (state == VCAM_MIC_STATE_OPENED) {
+        if (sl->filePath[0] != L'\0' && sl->src == NULL) {
+            MicSource *nu = MicSourceOpen(sl->filePath, (int)sl->rate, (int)sl->ch);
+            SrcLock();
+            sl->src = nu;
+            SrcUnlock();
+            VCamLogLine("[VCamMicDev] port=%lu 开播：打开音源文件%s（从头播放）",
+                        port, (nu != NULL) ? L"" : L"失败→改推合成音/静音");
+        }
+    } else if (state == VCAM_MIC_STATE_CLOSED) {
+        SrcLock();
+        MicSource *old = sl->src;
+        sl->src = NULL;
+        SrcUnlock();
+        if (old != NULL) {
+            MicSourceClose(old);
+            VCamLogLine("[VCamMicDev] port=%lu 停播：停止推流并关闭音源文件", port);
+        }
+    }
+
+    /* 转发业务层自己的回调 */
+    if (sl->userStateCb != NULL)
+        sl->userStateCb(port, state, sl->userStateCtx);
+}
 
 static MicDevSlot *SlotFind(ULONG port)
 {
@@ -166,6 +209,8 @@ LONG VCamMicDevAdd(const VCAM_MICDEV_DESC *desc, ULONG *outPort)
     sl->ch          = d.Channels;
     sl->toneHz      = d.ToneHz;
     sl->tonePercent = d.TonePercent;
+    sl->userStateCb  = d.StateCallback;
+    sl->userStateCtx = d.CbCtx;
     DevUnlock();
 
     /* ② 交给设备层挂设备（描述符 / 类请求 / IOCTL 全在 Audio 库） */
@@ -177,8 +222,9 @@ LONG VCamMicDevAdd(const VCAM_MICDEV_DESC *desc, ULONG *outPort)
     ad.Bits          = d.Bits;
     ad.IsoMode       = d.IsoMode;
     ad.Name          = d.Name;
-    ad.StateCallback = d.StateCallback;
-    ad.CbCtx         = d.CbCtx;
+    /* 状态回调走本层包装（开播/关播驱动音源文件打开/关闭），再转发业务层 */
+    ad.StateCallback = MicDevStateCb;
+    ad.CbCtx         = sl;
     ad.HasDeviceGuid = d.HasDeviceGuid;
     ad.DeviceGuid    = d.DeviceGuid;
     /* 初始音量透传：设备层要在挂载前写进 UAC 状态（主机只在枚举时读一次） */
@@ -283,27 +329,50 @@ LONG VCamMicDevSetFile(ULONG port, const wchar_t *path)
     MicDevSlot *sl;
     MicSource  *nu = NULL;
     LONG        rc = 0;
+    const int   hasPath = (path != NULL && path[0] != L'\0');
+    /* 【开播才开流】流没在跑时只记录路径、不打开文件（开播瞬间才打开，
+     * 见 MicDevStateCb）；正在推流时的换文件才立即打开（热切换）。 */
+    const int   streaming = (VCamMicIsStreaming(port) == 1);
+
+    if (!hasPath) {
+        DevLock();
+        sl = SlotFind(port);
+        if (sl == NULL) { DevUnlock(); return (LONG)0xC000000D; }
+        sl->filePath[0] = L'\0';
+        DevUnlock();
+        return VCamMicDevSetTone(port, 0, 0);   /* 清路径 = 回到合成音/静音 */
+    }
 
     DevLock();
     sl = SlotFind(port);
     if (sl == NULL) { DevUnlock(); return (LONG)0xC000000D; }
-
-    if (path != NULL && path[0] != L'\0')
-        nu = MicSourceOpen(path, (int)sl->rate, (int)sl->ch);
-
-    if (nu != NULL || path == NULL || path[0] == L'\0') {
-        MicSource *old;
-        SrcLock();
-        old = sl->src;
-        sl->src = nu;                      /* NULL = 回到库内合成音 */
-        SrcUnlock();
-        if (old != NULL) MicSourceClose(old);
-        VCamLogLine("[VCamMicDev] port=%lu 音源切换：%ls", port,
-                    (nu != NULL) ? L"文件" : L"库内合成音");
-    } else {
-        rc = (LONG)0xC0000001;             /* 打不开：保持原音源不变 */
-    }
+    wcsncpy(sl->filePath, path, MAX_PATH - 1);
+    sl->filePath[MAX_PATH - 1] = L'\0';
     DevUnlock();
+
+    if (streaming) {
+        /* 热切换：立即打开并换上（打不开保持原音源不变） */
+        nu = MicSourceOpen(path, (int)sl->rate, (int)sl->ch);
+        if (nu != NULL) {
+            MicSource *old;
+            SrcLock();
+            old = sl->src;
+            sl->src = nu;
+            SrcUnlock();
+            if (old != NULL) MicSourceClose(old);
+            VCamLogLine("[VCamMicDev] port=%lu 推流中切换音源文件（立即生效）", port);
+        } else {
+            rc = (LONG)0xC0000001;         /* 打不开：保持原音源不变 */
+        }
+    } else {
+        /* 停播状态：关掉旧音源，路径已记录，开播瞬间自动打开（从头播放） */
+        SrcLock();
+        nu = sl->src;
+        sl->src = NULL;
+        SrcUnlock();
+        if (nu != NULL) MicSourceClose(nu);
+        VCamLogLine("[VCamMicDev] port=%lu 音源已记录（未开流，开播时打开）：%ls", port, path);
+    }
     return rc;
 }
 

@@ -904,18 +904,6 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 两把锁【从不同时持有】，不存在死锁。 */
     std::unique_lock<std::mutex> vlock(m_vidMx);
 
-    /* 【临时诊断】主时钟 vs 画面位置 周期采样（提交前移除） */
-    {
-        const ULONGLONG nowT = GetTickCount64();
-        if (m_vsyncLogMs == 0 || nowT - m_vsyncLogMs >= 500) {
-            m_vsyncLogMs = nowT;
-            SrcLog("[vsync] lp=%lld audioUs=%lld needKey=%d ring=%zu\n",
-                   m_lastPopDtsUs.load(std::memory_order_relaxed),
-                   m_audioPlayedUs.load(std::memory_order_relaxed),
-                   (int)m_needKey, m_qVideo.Size());
-        }
-    }
-
     /* 时间戳以音频为准：内容位置已落后音频已播位置的帧直接丢弃（晚开的
      * 消费者、瞬时卡顿都不让画面拖着声音走）。 */
     const long long audioUs = m_audioPlayedUs.load(std::memory_order_relaxed);
@@ -930,6 +918,19 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 充当，B 帧使它在帧间乱序回退（实测 100ms+ > 80ms 阈值）——按帧判定会因
      * 回退误武装"等关键帧"，黑屏一个 GOP 且跳变后画面恒定领先音频（永久不同步）。 */
     const long long vCur = m_vCursorUs;
+    /* 【聚合诊断】逐帧 [vdrop]/[vhold]/[vstarve] 已移除（会刷爆日志），改为
+     * 5 秒汇总一条，只在实际发生时打印。 */
+    {
+        const ULONGLONG nowT = GetTickCount64();
+        if (m_vLogWinMs == 0) m_vLogWinMs = nowT;
+        if (nowT - m_vLogWinMs >= 5000) {
+            if (m_vDropCnt || m_vHoldCnt || m_vStarveCnt)
+                SrcLog("[v-dbg] 5s: 丢帧=%d hold=%d 饿帧=%d\n",
+                       m_vDropCnt, m_vHoldCnt, m_vStarveCnt);
+            m_vDropCnt = 0; m_vHoldCnt = 0; m_vStarveCnt = 0;
+            m_vLogWinMs = nowT;
+        }
+    }
     while (f != nullptr) {
         /* 彩条帧（自带最终格式）直接送出，不参与下面"直通丢帧到关键帧"的逻辑：
          * 它是每帧现场生成的，丢弃反而会断 H.264/H.265 的参考链（P 帧依赖前帧）。 */
@@ -958,8 +959,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         const long long vBehind = audioUs - vCur;
         if (vBehind > FG_VIDEO_REARM_US && m_audioJoinDone) m_needKey = true;
         if (m_needKey && !f->bKey) {
-            SrcLog("[vdrop] dts=%lld pts=%lld audioUs=%lld stale=%d\n",
-                   f->dtsUs, f->ptsUs, audioUs, (int)stale);
+            ++m_vDropCnt;
             ReleaseVideoFrame(f); f = m_qVideo.Pop(0); continue;
         }
         /* 【跳变不越头】等关键帧状态下拿到的关键帧若已领先主时钟，送出会让画面
@@ -970,7 +970,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         if (m_needKey && f->ptsUs > audioUs &&
             !m_audioAnchorPending.load(std::memory_order_relaxed)) {
             m_qVideo.PushFront(f);
-            SrcLog("[vhold] pts=%lld audioUs=%lld\n", f->ptsUs, audioUs);
+            ++m_vHoldCnt;
             iBufferLen = 0;
             return 0;                       /* f 已放回队头，不释放 */
         }
@@ -978,7 +978,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         break;
     }
     if (f == nullptr) {
-        SrcLog("[vstarve] audioUs=%lld needKey=%d\n", audioUs, (int)m_needKey);
+        ++m_vStarveCnt;
         iBufferLen = 0; return 0;
     }                                                       /* 渲染器维持上一画面 */
     /* ---- 目标输出格式 ----
@@ -1111,10 +1111,17 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
         }
     }
 
-    /* 【文件切换不重开麦】循环/切播放列表（NextFile）期间解码线程正在重建文件，
-     * 这不是"开麦"——绝不能走下面的开麦对齐（实测：循环第二轮 vFresh=0 时走
-     * "清环+等首块锚定"，无音轨文件永远等不到锚定 → 主时钟冻结 → vhold 死锁）。 */
-    const bool resumed = !m_fileSwitching.load(std::memory_order_relaxed) &&
+    /* 【文件切换/会话重建不重开麦】循环/切播放列表（NextFile）、摄像头重开
+     * （StopPlay→StartPlay）期间，解码线程正在重建，这不是"开麦"——绝不能走
+     * 下面的开麦对齐：
+     *   - 循环第二轮 vFresh=0 时走"清环+等首块锚定"，无音轨文件永远等不到锚定
+     *     → 主时钟冻结 → vhold 死锁（实测）；
+     *   - 会话重建中途读到半旧半新状态（dec 已清、lp/ap 还是上一轮几十秒）→
+     *     TrimAudioTo 从旧环裁出旧内容送出，然后会话复位歌从头再锚 —— 开麦先响
+     *     ~0.5s 错误位置的声音（实测音质异常主因）。 */
+    const bool resumed =
+        !m_fileSwitching.load(std::memory_order_relaxed) &&
+        !m_sessionSwitching.load(std::memory_order_relaxed) &&
         (!m_micActive.exchange(true) ||
         (nowMs - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) > FG_MIC_RESUME_MS);
     if (resumed) {
@@ -1244,6 +1251,26 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
     }
     iBufferLen = (int)take;
 
+    /* 【临时诊断】供数不足统计：take<want = 本窗拿不满，UAC 补静音（听感断续）。
+     * 5 秒汇总一条，只在实际出现欠数时打印。 */
+    {
+        const ULONGLONG dbgNow = GetTickCount64();
+        if (m_audDbgWinMs == 0) m_audDbgWinMs = dbgNow;
+        if (take < want) {
+            ++m_audDbgShort;
+            if (take == 0) ++m_audDbgZero;
+            m_audDbgGapUs += (long long)(want - take) * FG_US_PER_SEC /
+                             (bytesPerSec > 0 ? bytesPerSec : 1);
+        }
+        if (dbgNow - m_audDbgWinMs >= 5000) {
+            if (m_audDbgShort > 0)
+                SrcLog("[aud-dbg] 5s: 欠数窗=%d 全空窗=%d 累计缺口=%lldms（正常应为 0）\n",
+                       m_audDbgShort, m_audDbgZero, m_audDbgGapUs / 1000);
+            m_audDbgShort = 0; m_audDbgZero = 0; m_audDbgGapUs = 0;
+            m_audDbgWinMs = dbgNow;
+        }
+    }
+
     /* 【同步修复 A】主时钟必须按【请求的整个窗口】推进，而不是只按实际交付量。
      *
      * 原写法只按 take 推进；而 UacSink::ProviderFn 会把缺口补成静音 —— 主机收到
@@ -1369,6 +1396,9 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
 
     quit = false;
     thread = std::thread(&CCompositeSource::DecodeLoop, this);
+    /* 【会话重建护栏解除】新会话已就绪（解码线程在跑），此后麦克风的开播边沿
+     * 才允许走开麦对齐 —— 那时 lp/dec/环 都是本会话的干净状态。 */
+    m_sessionSwitching.store(false, std::memory_order_relaxed);
     return 1;
 }
 
@@ -1564,6 +1594,9 @@ bool CCompositeSource::TakeColorbarFrame()
 
 int CCompositeSource::StopPlay()
 {
+    /* 【会话重建护栏】从这一刻起 FillAudio 不得再做开麦对齐（理由见成员说明），
+     * 只补静音，等 StartPlay 建好新会话后一次对齐到位。 */
+    m_sessionSwitching.store(true, std::memory_order_relaxed);
     quit = true;
     if (thread.joinable()) thread.join();
     CloseFile();

@@ -239,7 +239,20 @@ private:
     /* 本会话已送出的视频帧数（接入窗口放行条件，见 FG_JOIN_MIN_VIDEO_FRAMES）。
      * 仅推流线程（FillVideo）递增、FillAudio 线程读取——原子量。 */
     std::atomic<int>     m_vJoinFrames{ 0 };
-    ULONGLONG            m_vsyncLogMs = 0;      /* 【临时诊断】[vsync] 周期日志节流（提交前移除） */
+    /* 【聚合诊断】丢帧/等待/饿帧计数（FillVideo 逐帧累积，5 秒汇总一条，
+     * 只在实际发生时打印 —— 原逐帧 [vdrop]/[vstarve]/[vhold] 会刷爆日志）。
+     * 仅推流线程（FillVideo）读写。 */
+    int                  m_vDropCnt = 0;      /* 落后帧丢弃（直通=丢到关键帧） */
+    int                  m_vHoldCnt = 0;      /* 关键帧领先时钟被 hold 的次数 */
+    int                  m_vStarveCnt = 0;    /* 视频环空（无帧可送）次数 */
+    ULONGLONG            m_vLogWinMs = 0;
+    /* 【临时诊断】供数不足统计（FillAudio 每 1ms 一窗，5 秒汇总一条，提交前移除）：
+     * take<want = 本窗 UAC 会补静音（听感断续）；配合麦侧 PUSH 突发计数定位
+     * "开播后一段时间音质不好"。仅 FillAudio 线程读写。 */
+    int                  m_audDbgShort = 0;    /* take<want 次数 */
+    int                  m_audDbgZero  = 0;    /* take==0 次数 */
+    long long            m_audDbgGapUs = 0;    /* 累计缺口 */
+    ULONGLONG            m_audDbgWinMs = 0;    /* 窗口起点 */
 
     /* ---- 【线程安全】提供方线程 与 源装卸 的互斥 ----
      * FillVideo（UVC 推流线程）与 FillAudio（虚拟麦驱动线程，每 1ms 一次）会和
@@ -286,6 +299,12 @@ private:
      * 这不是"重新开麦"，FillAudio 绝不能走开麦对齐（实测循环第二轮 vFresh=0 时
      * 走"清环+等首块锚定"，无音轨文件永远等不到锚定 → 主时钟冻结 → 死锁）。 */
     std::atomic<bool>      m_fileSwitching{ false };
+    /* 【会话重建护栏】StopPlay→StartPlay 重建解码会话期间置位：麦克风的开播边沿
+     * 常与摄像头重开同帧到达（主机 COMMIT 与 UAC alt=1 相差几毫秒），若此时走
+     * 开麦对齐，读到的是半旧半新状态（CloseFile 已清 dec，而 lp/ap 还是上一轮
+     * 几十秒的值）→ TrimAudioTo 从旧环裁出一段旧内容送出去，然后会话复位、
+     * 歌从头再锚 —— 开麦先响 ~0.5s 错误位置的声音再重来（实测音质异常主因）。 */
+    std::atomic<bool>      m_sessionSwitching{ false };
     /* 开麦对齐时还需补的静音时长（µs）：>0 期间本窗口不送数据（由 UAC 补静音），
      * 让主时钟自己追上音频内容位置，避免把时钟跳过去导致视频丢帧。 */
     std::atomic<long long> m_audioSilenceUs;

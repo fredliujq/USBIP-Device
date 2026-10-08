@@ -88,6 +88,13 @@ typedef struct _MicSlot {
     ULONG            pushFailCount;    /* 本窗口内失败次数 */
     LONG             pushFailLast;     /* 最近一次错误码 */
     ULONGLONG        pushFailFirstMs;  /* 本窗口首次失败时刻（GetTickCount64） */
+    /* 【临时诊断】突发推送统计：单拍 send > bytesPerMs（1ms）即一次"burst"——
+     * 突发多包进驱动单槽位会被覆盖/丢弃（内容跳变，IOCTL 不报错，日志无痕）。
+     * 与背压计数独立：burst 不需要 err 也会发生。5 秒窗口汇总一条。 */
+    ULONG            pushBurstCount;   /* 本窗口内 send≥2ms 的真突发次数 */
+    ULONG            pushBurstMaxMs;   /* 本窗口最大单拍毫秒数 */
+    ULONG            pushJitterCount;  /* 本窗口内 1ms<send<2ms 的无害补齐次数 */
+    ULONGLONG        pushBurstFirstMs; /* 本窗口首次 burst 时刻 */
     /* PULL 配量（按墙钟，见 ISO_FETCH 处理）：本次开流的墙钟起点与已交字节。
      * 索取频率实测只有约 660 次/秒（不是 1000），固定"每次一包"会少交 1/3。 */
     LONGLONG         pullStartQpc;
@@ -316,6 +323,19 @@ static DWORD WINAPI MicPushThread(LPVOID param)
             if (send > s->bytesPerMs * 4) send = s->bytesPerMs * 4;  /* 欠账上限 */
             if (send > 4096)              send = 4096;               /* pcm 缓冲上限 */
             if (send > 0) {
+                /* 【临时诊断】两档计数：
+                 *  - send >= 2×1ms = 真突发（线程迟到 ≥1ms 后一次推多包，驱动单槽位
+                 *    大概率覆盖/丢弃 → 内容跳变，无声报错）；
+                 *  - 1ms < send < 2ms = 分数速率/毫秒级抖动的自然补齐（无害）。 */
+                if (send >= s->bytesPerMs * 2) {
+                    if (s->pushBurstCount == 0)
+                        s->pushBurstFirstMs = GetTickCount64();
+                    ++s->pushBurstCount;
+                    const ULONG burstMs = send / s->bytesPerMs;
+                    if (burstMs > s->pushBurstMaxMs) s->pushBurstMaxMs = burstMs;
+                } else if (send > s->bytesPerMs) {
+                    ++s->pushJitterCount;
+                }
                 MicGenPcm(s, pcm, send);
                 err = MicPushIso(s, pcm, send);
                 /* 失败也计入已送：这一拍的内容就是丢了，播放头照常推进（与旧行为
@@ -341,6 +361,22 @@ static DWORD WINAPI MicPushThread(LPVOID param)
                         "PULL 模式无此问题）",
                         s->port, (unsigned long)s->pushFailCount, (long)s->pushFailLast);
             s->pushFailCount = 0;
+        }
+        /* 【临时诊断】突发推送 5 秒汇总：真突发（≥2ms 单拍）与背压独立（不报错
+         * 也会被驱动单槽位覆盖 → 内容跳变，只有听感没有日志）。 */
+        if (s->pushBurstCount > 0 &&
+            GetTickCount64() - s->pushBurstFirstMs >= 5000) {
+            VCamLogLine("[VCamMic] port=%lu PUSH 真突发(单拍≥2ms) %lu 次/5s（最大单拍 %lums，"
+                        "抖动补齐 %lu 次）",
+                        s->port, (unsigned long)s->pushBurstCount,
+                        (unsigned long)s->pushBurstMaxMs,
+                        (unsigned long)s->pushJitterCount);
+            s->pushBurstCount = 0;
+            s->pushBurstMaxMs = 0;
+            s->pushJitterCount = 0;
+        } else if (s->pushJitterCount > 0 &&
+                   GetTickCount64() - s->pushBurstFirstMs >= 5000) {
+            s->pushJitterCount = 0;
         }
         if (hTimer != NULL) WaitForSingleObject(hTimer, INFINITE);
         else Sleep(1);

@@ -231,11 +231,16 @@ static inline ULONG UacBuildConfig(UCHAR *buf, ULONG rate, ULONG ch, ULONG bits)
     PB(rate & 0xFF); PB((rate >> 8) & 0xFF); PB((rate >> 16) & 0xFF);  /* tSamFreq */
 
     /* ---- 标准等时 IN 端点 (9) ----
-     * bmAttributes = 0x05：等时(bits1:0=01) + 异步(bits3:2=01) + 数据端点(bits5:4=00)
-     * bInterval = 4：HS 下 2^(4-1)=8 个微帧 = 1ms，即每毫秒一包。 */
+     * bmAttributes = 0x07：等时(bits1:0=01) + 同步(bits3:2=11) + 数据端点(bits5:4=00)
+     * 【必须声明同步而非异步】本设备的数据时钟就是总线帧时钟（每 1ms 总线时间
+     * 交付 1ms 内容，与主机同一墙钟），按规范应声明 synchronous。原声明 0x05
+     * （异步）却没有反馈端点（bSynchAddress=0）—— 规范违例组合：usbaudio 只能
+     * 靠数据到达时刻猜设备时钟，推送/取数的抖动直接变成主机侧时钟晃动 ——
+     * 缓冲紧的播放器（PotPlayer）明显失真、宽松的（ffplay）无感（实测矩阵）。
+     * 声明同步后：usbaudio 知道包与帧严格对齐，不再做时钟恢复。 */
     PB(0x09); PB(0x05);
     PB(UAC_EP_ISO_IN);
-    PB(0x05);
+    PB(0x07);
     PB(bytesPerMs & 0xFF); PB((bytesPerMs >> 8) & 0xFF);   /* wMaxPacketSize */
     /* bInterval：HS 下是 2^(n-1) 个微帧（4 = 1ms），FS 下直接是毫秒（4 = 4ms！）。
      * 【诊断开关】VCAM_UAC_EP_INTERVAL 可覆盖（1 = FS/HS 都等价于 1ms 更密）。
