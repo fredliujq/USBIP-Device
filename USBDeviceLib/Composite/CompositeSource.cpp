@@ -301,6 +301,17 @@ T FgRing<T>::Pop(int iWaitMs)
     return v;
 }
 
+/* 队头放回（绝不丢帧）：FillVideo 拿到关键帧后若已领先主时钟，放回并返回无帧，
+ * 渲染器维持上一画面（冻结），等时钟追到该帧再送 —— 直通跳变若把画面"越过"
+ * 主时钟，跳过量会永久保持（音画恒定偏移，实测 0.67s），必须靠冻结消除。 */
+template <typename T>
+void FgRing<T>::PushFront(T v)
+{
+    std::lock_guard<std::mutex> lk(mx);
+    q.push_front(v);
+    cvPop.notify_one();
+}
+
 template <typename T>
 void FgRing<T>::Clear()
 {
@@ -844,22 +855,39 @@ long long CCompositeSource::TrimAudioTo(long long targetUs)
     if (frameBytes == 0) return -1;
 
     m_audioPend.clear(); m_audioPendPos = 0;
+    m_audioTrimGapUs = 0;
     for (;;) {
         FgAudioBlock *b = m_qAudio.Pop(0);
         if (b == nullptr) return -1;                       /* 环空：等首块再锚 */
         const long long blkUs = (long long)b->data.size() * FG_US_PER_SEC / bytesPerSec;
         if (targetUs >= b->ptsUs + blkUs) { ReleaseAudioBlock(b); continue; }  /* 整块都早于目标 */
 
+        /* 【时钟绝不前跳】目标还在这一块【之前】（画面位置领先音频内容起点，
+         * 典型：视频起点 dts 带负偏移 / 音频流晚启）。旧行为返回 b->ptsUs =
+         * 把主时钟直接跳到音频内容起点 —— 画面当前位置之后的视频帧从此全部
+         * 落后于时钟，直通（264/265）只能一路丢到下一个 IDR（黑屏一个 GOP）。
+         * 现在时钟锚在目标位置（= 画面正在显示的内容位置），缺口记入
+         * m_audioTrimGapUs，由 FillAudio 的补静音按真实时间走到块头再送真实
+         * 数据 —— 期间视频帧与时钟同步前进，不会被判落后。 */
+        const long long headPts = b->ptsUs;
+        const bool beforeBlock = (headPts > targetUs);
+
         size_t dropBytes = 0;
-        if (targetUs > b->ptsUs) {
-            dropBytes = (size_t)((targetUs - b->ptsUs) * bytesPerSec / FG_US_PER_SEC);
+        if (!beforeBlock && targetUs > headPts) {
+            dropBytes = (size_t)((targetUs - headPts) * bytesPerSec / FG_US_PER_SEC);
             dropBytes -= (dropBytes % frameBytes);          /* 对齐到采样边界 */
         }
         if (dropBytes >= b->data.size()) { ReleaseAudioBlock(b); return -1; }
         m_audioPend.insert(m_audioPend.end(), b->data.begin() + dropBytes, b->data.end());
         m_audioPendPos = 0;
-        const long long pos = b->ptsUs + (long long)dropBytes * FG_US_PER_SEC / bytesPerSec;
         ReleaseAudioBlock(b);
+        if (beforeBlock) {
+            long long gap = headPts - targetUs;
+            if (gap > FG_AUDIO_MAX_SILENCE_US) gap = FG_AUDIO_MAX_SILENCE_US;
+            m_audioTrimGapUs = gap;
+            return targetUs;
+        }
+        const long long pos = headPts + (long long)dropBytes * FG_US_PER_SEC / bytesPerSec;
         return pos;
     }
 }
@@ -876,6 +904,18 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 两把锁【从不同时持有】，不存在死锁。 */
     std::unique_lock<std::mutex> vlock(m_vidMx);
 
+    /* 【临时诊断】主时钟 vs 画面位置 周期采样（提交前移除） */
+    {
+        const ULONGLONG nowT = GetTickCount64();
+        if (m_vsyncLogMs == 0 || nowT - m_vsyncLogMs >= 500) {
+            m_vsyncLogMs = nowT;
+            SrcLog("[vsync] lp=%lld audioUs=%lld needKey=%d ring=%zu\n",
+                   m_lastPopDtsUs.load(std::memory_order_relaxed),
+                   m_audioPlayedUs.load(std::memory_order_relaxed),
+                   (int)m_needKey, m_qVideo.Size());
+        }
+    }
+
     /* 时间戳以音频为准：内容位置已落后音频已播位置的帧直接丢弃（晚开的
      * 消费者、瞬时卡顿都不让画面拖着声音走）。 */
     const long long audioUs = m_audioPlayedUs.load(std::memory_order_relaxed);
@@ -885,6 +925,11 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 直通的规则：一旦决定丢，就必须一路丢到【下一个关键帧】再恢复送帧，让主机
      * 从 IRAP 重新起链（对应旧架构 audioSkip → 强制 IDR 的处理）。
      * 解码输出的每一帧都是完整画面，可以随意丢旧保新。 */
+    /* 【单调画面游标】= 最近送出帧的内容位置（送出时推进）。stale 判定必须用
+     * 它而不是"这一帧自己的 dts"：mkv 等容器的包没有 dts，代码以呈现序 pts
+     * 充当，B 帧使它在帧间乱序回退（实测 100ms+ > 80ms 阈值）——按帧判定会因
+     * 回退误武装"等关键帧"，黑屏一个 GOP 且跳变后画面恒定领先音频（永久不同步）。 */
+    const long long vCur = m_vCursorUs;
     while (f != nullptr) {
         /* 彩条帧（自带最终格式）直接送出，不参与下面"直通丢帧到关键帧"的逻辑：
          * 它是每帧现场生成的，丢弃反而会断 H.264/H.265 的参考链（P 帧依赖前帧）。 */
@@ -895,18 +940,39 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
          *   关键帧再恢复送帧（对应旧架构 audioSkip → 强制 IDR）；
          *   解码帧（YUY2）：每帧完整画面，丢旧保新即可。 */
         const bool fRef = (f->srcFmt == FgVF_H264 || f->srcFmt == FgVF_H265);
-        const bool stale = (f->dtsUs + FG_VIDEO_STALE_US < audioUs);   /* 用解码序判定 */
+        const bool stale = (vCur + FG_VIDEO_STALE_US < audioUs);   /* 画面【整体】落后音频 */
         if (!fRef) {
             if (!stale) break;
             ReleaseVideoFrame(f);
             f = m_qVideo.Pop(0);
             continue;
         }
-        if (stale) m_needKey = true;
+        /* 只在"时钟已与画面对齐"（接入完成）后才做落后判定：接入期间主时钟尚未
+         * 锚定到画面时间线（文件视频起点可为负/早于音频内容起点），此时
+         * "画面落后时钟"不成立——若据此武装，会把画面起点整段丢到下一个
+         * 关键帧（黑屏一个 GOP），且接入帧数永远凑不齐、3 秒兜底把时钟跳到
+         * 音频头 → 永久黑屏（实测回归）。 */
+        /* 【武装阈值】瞬时抖动（<FG_VIDEO_REARM_US）不武装"等关键帧"：直通参考链
+         * 完好，继续送帧即可快进追上；武装的代价是丢到下一个 IDR —— 长 GOP 文件
+         * （实测 8.5s）一次 80ms 抖动就黑屏一个 GOP。 */
+        const long long vBehind = audioUs - vCur;
+        if (vBehind > FG_VIDEO_REARM_US && m_audioJoinDone) m_needKey = true;
         if (m_needKey && !f->bKey) {
             SrcLog("[vdrop] dts=%lld pts=%lld audioUs=%lld stale=%d\n",
                    f->dtsUs, f->ptsUs, audioUs, (int)stale);
             ReleaseVideoFrame(f); f = m_qVideo.Pop(0); continue;
+        }
+        /* 【跳变不越头】等关键帧状态下拿到的关键帧若已领先主时钟，送出会让画面
+         * 恒定领先音频（领先量 = 跳变时刻关键帧与时钟的距离，实测 0.67s 永久
+         * 不同步）。放回队头返回无帧（渲染器维持上一画面），等时钟追到再送。 */
+        /* 时钟未锚定（pending）时绝不 hold：时钟不推进，pts>audioUs 永远成立，
+         * 会死锁在这里（实测循环边界 + 无音轨文件 → 黑屏到关播）。 */
+        if (m_needKey && f->ptsUs > audioUs &&
+            !m_audioAnchorPending.load(std::memory_order_relaxed)) {
+            m_qVideo.PushFront(f);
+            SrcLog("[vhold] pts=%lld audioUs=%lld\n", f->ptsUs, audioUs);
+            iBufferLen = 0;
+            return 0;                       /* f 已放回队头，不释放 */
         }
         m_needKey = false;
         break;
@@ -943,6 +1009,9 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         h.iHeight   = f->h ? f->h : base.iHeight;
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
+        if (m_vCursorInit) { if (f->dtsUs > m_vCursorUs) m_vCursorUs = f->dtsUs; }
+        else { m_vCursorUs = f->dtsUs; m_vCursorInit = true; }   /* 会话首帧：游标初始化到文件时间线 */
+        m_vJoinFrames.fetch_add(1, std::memory_order_relaxed);   /* 接入窗口帧数（见门控） */
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
         ReleaseVideoFrame(f);
         return 1;
@@ -991,6 +1060,9 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         h.iHeight   = f->h ? f->h : base.iHeight;
         m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
+        if (m_vCursorInit) { if (f->dtsUs > m_vCursorUs) m_vCursorUs = f->dtsUs; }
+        else { m_vCursorUs = f->dtsUs; m_vCursorInit = true; }   /* 会话首帧：游标初始化到文件时间线 */
+        m_vJoinFrames.fetch_add(1, std::memory_order_relaxed);   /* 接入窗口帧数（见门控） */
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
         ReleaseVideoFrame(f);
         return 1;
@@ -1024,19 +1096,27 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
      * 不同步。旧架构在这里压住音频，等接入窗口过去才放行。
      * 注意：主时钟（=音频已播位置）也跟着不推进，视频侧才有"一起从 0 起步"的效果。 */
     {
-        const ULONGLONG vd = m_lastVideoDeliveredMs.load(std::memory_order_relaxed);
         const ULONGLONG st = m_playStartMs.load(std::memory_order_relaxed);
         const bool overTime  = (st != 0) && ((nowMs - st) > FG_JOIN_HOLD_MAX_MS);
-        const bool waiting   = (vd == 0);                              /* 首帧还没送出 */
-        const bool inHold    = !waiting && ((nowMs - vd) < FG_JOIN_HOLD_MS);
-        if (!overTime && (waiting || inHold)) {
+        /* 【等画面跑起来】视频侧送出帧数达标才放行 —— 放行时主时钟锚定到画面
+         * 当前位置（resume 的 TrimAudioTo），时钟与画面同步起步，视频帧不会被
+         * 判"落后"。旧条件（距上次视频交付 < 300ms）有两个坑：IDR hold 的
+         * 300ms 停顿会提前放行（时钟领先画面起步 → 启动即武装丢帧、黑一个
+         * GOP）；视频恢复交付后门又会重闭（把锚定后的时钟饿死 → 音画失步）。
+         * 帧数条件天然覆盖 hold 停顿与启动抖动。 */
+        const bool videoReady = (m_vJoinFrames.load(std::memory_order_relaxed) >= FG_JOIN_MIN_VIDEO_FRAMES);
+        if (!m_audioJoinDone && !overTime && !videoReady) {
             iBufferLen = 0;
             return 0;                       /* UAC 补静音；主时钟不推进 */
         }
     }
 
-    const bool resumed = !m_micActive.exchange(true) ||
-        (nowMs - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) > FG_MIC_RESUME_MS;
+    /* 【文件切换不重开麦】循环/切播放列表（NextFile）期间解码线程正在重建文件，
+     * 这不是"开麦"——绝不能走下面的开麦对齐（实测：循环第二轮 vFresh=0 时走
+     * "清环+等首块锚定"，无音轨文件永远等不到锚定 → 主时钟冻结 → vhold 死锁）。 */
+    const bool resumed = !m_fileSwitching.load(std::memory_order_relaxed) &&
+        (!m_micActive.exchange(true) ||
+        (nowMs - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) > FG_MIC_RESUME_MS);
     if (resumed) {
         m_audioPend.clear(); m_audioPendPos = 0;
 
@@ -1058,19 +1138,31 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
         const long long lp  = m_lastPopDtsUs.load(std::memory_order_relaxed);
         const long long dec = m_lastDecodedAudioUs.load(std::memory_order_relaxed);
         const long long ap  = m_audioPlayedUs.load(std::memory_order_relaxed);
-        const bool vFresh = lp > 0 &&
-            (nowMs - m_lastVideoDeliveredMs.load(std::memory_order_relaxed)) < FG_MIC_FRESH_MS;
+        /* 【画面位置新鲜即可用，不看 lp 的正负】lp 是"最后送出的视频帧"的内容
+         * 位置，文件起点带偏移（baseUs）/ B 帧使它为负是合法的。旧条件 lp > 0
+         * 会把这类文件的开麦对齐整个打进"清环 + 等首块锚定"兜底：时钟被锚到
+         * 音频首块的内容位置（领先画面起点几百毫秒），画面起点之后的帧从此
+         * 全部被判落后帧 —— 直通（264/265）一路丢到下一个 IDR，黑屏一个 GOP。
+         * 改按"视频在 FRESH 窗口内交付过"判定（vd 在 StartPlay 复位为 0，
+         * 非 0 即本会话至少交付过一帧），负 lp 交给 TrimAudioTo 用补静音对齐。 */
+        const ULONGLONG vdNow = m_lastVideoDeliveredMs.load(std::memory_order_relaxed);
+        const bool vFresh = vdNow != 0 && (nowMs - vdNow) < FG_MIC_FRESH_MS;
 
         long long anchor = -1;
         if (vFresh) {
-            anchor = TrimAudioTo(lp);              /* -1 = 环被掏空，等首块再锚 */
+            anchor = TrimAudioTo(lp);              /* -1 = 环被掏空，等首块再锚；
+                                                      画面位置在环头之前时带回静音缺口 */
         } else {
             m_qAudio.Clear();
         }
         if (anchor >= 0) {
             m_audioAnchorPending.store(false, std::memory_order_relaxed);
             m_audioPlayedUs.store(anchor, std::memory_order_relaxed);
-            m_audioSilenceUs.store(0, std::memory_order_relaxed);
+            /* TrimAudioTo 的返回值 = 时钟锚点；若画面位置还在音频环头之前，
+             * 它会带回补静音缺口（m_audioTrimGapUs > 0）—— 时钟从画面位置按
+             * 真实时间走到音频内容起点，期间送静音，视频帧与时钟同步前进。 */
+            m_audioSilenceUs.store(m_audioTrimGapUs, std::memory_order_relaxed);
+            m_audioTrimGapUs = 0;
         } else if (vFresh) {
             /* 环里没有"画面当前位置"对应的音频（音频流起点晚于视频 / 解码刚起步）：
              * 时钟【停在 lp 不动】，这段用静音顶掉（下面 FillAudio 会直接返回 0，
@@ -1087,12 +1179,19 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
         } else {
             /* 摄像头没在取帧：没有可保护的视频，照旧清空并从解码头开始送 */
             m_audioAnchorPending.store(true, std::memory_order_relaxed);
+            m_audioAnchorPendingMs.store(GetTickCount64(), std::memory_order_relaxed);
             m_audioSilenceUs.store(0, std::memory_order_relaxed);
             anchor = dec;                          /* 仅用于日志 */
         }
         SrcLog("[audio-resume] anchor=%lld lp=%lld dec=%lld ap=%lld vFresh=%d pending=%d\n",
                anchor, lp, dec, ap, (int)vFresh,
                (int)m_audioAnchorPending.load(std::memory_order_relaxed));
+        /* 对齐完成（时钟已锚定 / 待首块锚定）：本会话接入窗口到此为止。
+         * 之后 FillAudio 正常取数 —— 补静音缺口按真实时间走完、音频内容从画面
+         * 当前位置接上。门若可重闭（vd 恢复刷新），锚定后的取数会被重新压住，
+         * 主时钟停在锚点而画面继续前进 → 音画失步 + 音频内容被二次 resume
+         * 整段跳过（实测回归，见 m_audioJoinDone 的说明）。 */
+        m_audioJoinDone = true;
     }
     m_lastAudioDeliveredMs.store(nowMs, std::memory_order_relaxed);
     const long long bytesPerSec =
@@ -1129,6 +1228,7 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
          * 第一个块的真实时间戳锚定主时钟 —— 时钟必须反映实际送出的内容位置。 */
         if (m_audioAnchorPending.exchange(false, std::memory_order_relaxed)) {
             m_audioPlayedUs.store(b->ptsUs, std::memory_order_relaxed);
+            m_audioAnchorPendingMs.store(0, std::memory_order_relaxed);
             SrcLog("[audio-anchor] first block pts=%lld\n", b->ptsUs);
         }
         m_audioPend.insert(m_audioPend.end(), b->data.begin(), b->data.end());
@@ -1155,7 +1255,14 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
      * 累积。 */
     const size_t credited = (take < want) ? want : take;      /* take==want 时等价 */
     /* 还没锚定（开麦瞬间环空、一个块都没送到）时不要推进时钟：此时推的是上一个
-     * 播放会话留下的旧值，等首块到达后会被真实时间戳覆盖，只会让画面白等一下。 */
+     * 播放会话留下的旧值，等首块到达后会被真实时间戳覆盖，只会让画面白等一下。
+     * 【兜底】等首块超过 FG_ANCHOR_WAIT_MS 仍无音频块（文件无音轨/解码失败）就
+     * 放弃等待按静音推进 —— 否则主时钟永久冻结，vhold/落后判定全部卡死。 */
+    if (m_audioAnchorPending.load(std::memory_order_relaxed)) {
+        const ULONGLONG pendT0 = m_audioAnchorPendingMs.load(std::memory_order_relaxed);
+        if (pendT0 != 0 && GetTickCount64() - pendT0 > FG_ANCHOR_WAIT_MS)
+            m_audioAnchorPending.store(false, std::memory_order_relaxed);
+    }
     if (!m_audioAnchorPending.load(std::memory_order_relaxed)) {
         m_audioPlayedUs.fetch_add((long long)credited * FG_US_PER_SEC / bytesPerSec,
                                   std::memory_order_relaxed);
@@ -1180,6 +1287,8 @@ void CCompositeSource::SeekMs(int iMs)
         m_audioPend.clear(); m_audioPendPos = 0;
     }
     m_audioPlayedUs.store((long long)iMs * 1000, std::memory_order_relaxed); /* 主时钟随 seek */
+    m_vCursorUs = (long long)iMs * 1000;                 /* 画面游标随 seek 重建 */
+    m_vCursorInit = true;
     m_paceLastUs = -1;                                   /* 节流锚点随 seek 重建 */
     loopOffsetUs = 0;
 }
@@ -1214,6 +1323,12 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
     m_lastDecodedAudioUs.store(0, std::memory_order_relaxed);
     m_audioSilenceUs.store(0, std::memory_order_relaxed);
     m_audioAnchorPending.store(false, std::memory_order_relaxed);
+    m_audioAnchorPendingMs.store(0, std::memory_order_relaxed);
+    m_fileSwitching.store(false, std::memory_order_relaxed);
+    m_audioJoinDone = false;               /* 接入窗口随会话重来（见成员说明） */
+    m_vCursorUs = 0;                       /* 画面游标随会话重来（首帧送达时初始化） */
+    m_vCursorInit = false;
+    m_vJoinFrames.store(0, std::memory_order_relaxed);   /* 接入窗口帧数随会话重来 */
     {   /* 【加锁】与虚拟麦线程 FillAudio / 推流线程 FillVideo 共享的裸状态 */
         std::lock_guard<std::mutex> lk(m_audMx);
         m_audioPend.clear(); m_audioPendPos = 0;
@@ -1346,6 +1461,8 @@ void CCompositeSource::SetPlaylist(const char *const *pathsUtf8, int count)
  * 一直是这么做的，这里只是把"同一个文件"换成"列表里的下一个"）。 */
 bool CCompositeSource::NextFile()
 {
+    /* 【切换护栏】整个重建期间禁止 FillAudio 走"开麦对齐"（理由见下面 micWasActive 处）。 */
+    m_fileSwitching.store(true, std::memory_order_relaxed);
     std::vector<std::string> paths;
     {
         std::lock_guard<std::mutex> lk(m_pathMx);
@@ -1355,6 +1472,7 @@ bool CCompositeSource::NextFile()
         /* 列表被清空（运行期改成彩条）：关掉文件，交给 DecodeLoop 的彩条分支 */
         m_pathCount.store(0, std::memory_order_relaxed);
         CloseFile();
+        m_fileSwitching.store(false, std::memory_order_relaxed);
         return false;
     }
 
@@ -1365,13 +1483,26 @@ bool CCompositeSource::NextFile()
      * 时长 → 超过 FG_VIDEO_STALE_US(80ms) 后 FillVideo 把每帧都判成"落后帧"丢掉
      * → 画面永远黑、声音照旧。先存下累计值、切完再恢复，避免被 CloseFile 清零吞掉。 */
     const long long prevOffset = loopOffsetUs;
+    /* 【循环/切文件不是"重新开麦"】CloseFile 会把 m_micActive 清掉 —— 若不恢复，
+     * 下一次 FillAudio 就误判为重新开播走开麦对齐：轻则重锚顿一下，重则（vFresh=0
+     * 且文件无音频块）等首块锚定永远等不到 → 主时钟冻结 → vhold 死锁（实测循环
+     * 第二轮必现）。麦克风会话跨文件连续，状态原样带回（m_lastAudioDeliveredMs
+     * 由 FillAudio 每 1ms 刷新，不用带）。 */
+    const bool micWasActive    = m_micActive.load(std::memory_order_relaxed);
+    const long long lastDecUs  = m_lastDecodedAudioUs.load(std::memory_order_relaxed);
     CloseFile();
+    m_micActive.store(micWasActive, std::memory_order_relaxed);
+    m_lastDecodedAudioUs.store(lastDecUs, std::memory_order_relaxed);
     m_pathIdx = (m_pathIdx + 1) % paths.size();
     if (!OpenFile(paths[m_pathIdx].c_str())) {
         loopOffsetUs = prevOffset;        /* 打不开：偏移保持不变，下一轮重试不重复累加 */
+        m_fileSwitching.store(false, std::memory_order_relaxed);
         return false;                     /* 调用方下一轮再试 */
     }
     loopOffsetUs = prevOffset + (prevDur > 0 ? prevDur : 0);
+    /* 主时钟回锚到新时间线起点：重开文件期间时钟的推进对应的全是静音（环已清空，
+     * 没有真实内容被回退掉），不回锚则时钟领先画面一个重开耗时，直通又要追。 */
+    m_audioPlayedUs.store(loopOffsetUs, std::memory_order_relaxed);
     /* 换文件后解码器/节流锚点重建；直通下必须重新等关键帧。
      * 【加锁】m_needKey 与推流线程的 FillVideo 共享（m_audioPend 已由上面的
      * CloseFile 在锁内清空，这里不再重复清）。 */
@@ -1380,10 +1511,14 @@ bool CCompositeSource::NextFile()
         m_needKey = true;
     }
     m_paceLastUs = -1;
+    /* 画面游标随新文件时间线起点重建（loopOffset 已在上面累加） */
+    m_vCursorUs = loopOffsetUs;
+    m_vCursorInit = true;
     /* 环里混着旧文件的帧会让直通参考链断裂（新旧文件编码可能不同），清干净
      * （FgRing::Clear 自带锁，与提供方线程安全） */
     m_qVideo.Clear();
     m_qAudio.Clear();
+    m_fileSwitching.store(false, std::memory_order_relaxed);
     return true;
 }
 

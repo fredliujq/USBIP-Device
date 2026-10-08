@@ -215,6 +215,31 @@ private:
     void          ReleaseAudioBlock(FgAudioBlock *b);
     std::vector<uint8_t> m_audioPend;                   /* FillAudio 的块内剩余（跨窗口续取） */
     size_t               m_audioPendPos;
+    /* 开流对齐缺口（微秒）：TrimAudioTo 发现"画面当前位置还在音频环头块之前"时，
+     * 不再把主时钟前跳到块头（旧行为会让画面起点之后的视频帧整体被判落后帧 ——
+     * 直通（264/265）一路丢到下一个 IDR，黑屏一个 GOP），而是把缺口记在这里，
+     * 由 FillAudio 的补静音机制按真实时间走完后再送真实数据。
+     * 只在 FillAudio 线程（持 m_audMx）内读写，TrimAudioTo 进出各清/写一次。 */
+    long long            m_audioTrimGapUs = 0;
+    /* 接入窗口【一次性】放行标志：开麦对齐（resume）一旦完成时钟锚定，本会话的
+     * 接入窗口即告结束。不能让"距上次视频交付 < 300ms"把门重新关上 —— 直通腿的
+     * IDR hold 会暂停 FillVideo 约 300ms，门一旦可重闭，锚定后的补静音与取数会被
+     * 重新压住：主时钟停在锚点而画面继续前进（音画失步），且二次 resume 会把
+     * m_audioPend 里已裁好的旧内容整段丢弃/错位送出。StartPlay 复位。
+     * 仅在 FillAudio 线程读写。 */
+    bool                 m_audioJoinDone = false;
+    /* 【单调画面游标】最近送出帧的内容位置。stale（画面落后音频）判定必须用它，
+     * 不能用"这一帧自己的 dts"——mkv 等容器没有 dts，代码以呈现序 pts 充当，
+     * B 帧使其逐帧乱序回退（实测 100ms+ > FG_VIDEO_STALE_US），按帧判定会因
+     * 回退误武装"等关键帧"（黑屏一个 GOP + 跳变越头 = 永久不同步）。
+     * StartPlay 归零（首帧送达时初始化）、NextFile/SeekMs 随新时间线重建。
+     * 仅推流线程（FillVideo）读写。 */
+    long long            m_vCursorUs = 0;
+    bool                 m_vCursorInit = false;   /* false = 本会话尚未送出过帧 */
+    /* 本会话已送出的视频帧数（接入窗口放行条件，见 FG_JOIN_MIN_VIDEO_FRAMES）。
+     * 仅推流线程（FillVideo）递增、FillAudio 线程读取——原子量。 */
+    std::atomic<int>     m_vJoinFrames{ 0 };
+    ULONGLONG            m_vsyncLogMs = 0;      /* 【临时诊断】[vsync] 周期日志节流（提交前移除） */
 
     /* ---- 【线程安全】提供方线程 与 源装卸 的互斥 ----
      * FillVideo（UVC 推流线程）与 FillAudio（虚拟麦驱动线程，每 1ms 一次）会和
@@ -253,6 +278,14 @@ private:
     /* 开麦瞬间"音频环被掏空"时置位：真正送出第一个音频块时再用该块的真实
      * 时间戳锚定主时钟。保证【主时钟 == 实际送出的音频内容位置】这一不变式。 */
     std::atomic<bool>      m_audioAnchorPending;
+    /* 上面 pending 的置位时刻：等首个音频块锚定超过 FG_ANCHOR_WAIT_MS 仍等不到
+     * （文件无音轨/音频解码失败）就放弃等待，主时钟按静音照常推进 —— 否则时钟
+     * 永久冻结，vhold/落后判定全部卡死（实测循环边界黑屏到关播）。 */
+    std::atomic<ULONGLONG> m_audioAnchorPendingMs{ 0 };
+    /* 【文件切换护栏】NextFile 在解码线程重建文件（CloseFile→OpenFile）期间置位：
+     * 这不是"重新开麦"，FillAudio 绝不能走开麦对齐（实测循环第二轮 vFresh=0 时
+     * 走"清环+等首块锚定"，无音轨文件永远等不到锚定 → 主时钟冻结 → 死锁）。 */
+    std::atomic<bool>      m_fileSwitching{ false };
     /* 开麦对齐时还需补的静音时长（µs）：>0 期间本窗口不送数据（由 UAC 补静音），
      * 让主时钟自己追上音频内容位置，避免把时钟跳过去导致视频丢帧。 */
     std::atomic<long long> m_audioSilenceUs;

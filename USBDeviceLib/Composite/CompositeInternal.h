@@ -52,6 +52,13 @@ static const int      FG_PACE_SLEEP_MS    = 4;         /* 等主时钟推进的�
 static const ULONGLONG FG_MIC_FRESH_MS    = 500;       /* 麦克风交付新鲜度：超过视为不在交付 */
 static const ULONGLONG FG_MIC_RESUME_MS   = 1000;      /* 交付中断超过此值，恢复时视为重新开播 */
 static const long long FG_VIDEO_STALE_US  = 80000;     /* 视频帧落后音频已播位置超过此值即丢弃 */
+/* 直通（264/265）重新武装"等关键帧"的落后阈值。FG_VIDEO_STALE_US 只用来丢解码帧
+ * （每帧完整画面，丢了无所谓）；直通参考链完好时丢帧的代价是丢到下一个 IDR ——
+ * 长 GOP 文件（实测 8.5s）一次 80ms 抖动就黑屏一个 GOP。抖动 80ms~500ms 之间
+ * 继续送帧快进追上，真落后超过 500ms 才武装。 */
+static const long long FG_VIDEO_REARM_US  = 500000;
+/* 等首个音频块锚定主时钟的兜底超时：无音轨文件永远等不到锚定，超时后放弃等待。 */
+static const ULONGLONG FG_ANCHOR_WAIT_MS  = 500;
 /* 开麦对齐时允许补的静音上限。音频内容领先画面的那一段【用静音顶掉】，而不是
  * 把主时钟跳过去 —— 跳过去会把缓冲里已解码未送出的视频帧整体甩到时钟后面、判成
  * 落后帧丢掉（264/265 直通丢一帧就断参考链，要一路丢到下一个 IDR → 黑屏数秒）。
@@ -64,6 +71,10 @@ static const long long FG_AUDIO_MAX_SILENCE_US = 600000;
  * 声音侧必须同步压住，否则一开播就错开一个接入窗口）。 */
 static const ULONGLONG FG_JOIN_HOLD_MS        = 300;    /* 与渲染器 IDR hold 同长 */
 static const ULONGLONG FG_JOIN_HOLD_MAX_MS    = 3000;   /* 兜底：超时不再压音频 */
+/* 接入窗口的放行条件：视频侧已连续送出这么多帧（画面真正跑起来）。用帧数而
+ * 不是"距上次视频交付的时间"——后者会被 IDR hold 的 300ms 停顿提前放行（时钟
+ * 领先画面起步 → 启动即武装丢帧），也会在视频恢复交付后重闭（饿死时钟）。 */
+static const int      FG_JOIN_MIN_VIDEO_FRAMES = 5;
 static const int      FG_FRAME_POOL_CAP   = 8;          /* 视频帧对象池上限（空闲帧个数） */
 static const long long FG_US_PER_SEC      = 1000000;   /* 微秒 */
 static const int      FG_BYTES_PER_SAMPLE = 2;         /* S16 */
@@ -105,6 +116,7 @@ struct FgRing {
     explicit FgRing(size_t c) : cap(c) {}
     void Push(T v);                       /* 满：丢最旧（实时语义，仅非直通可用） */
     void PushWait(T v, const std::atomic<bool> &quit);   /* 满：等空位（直通专用，绝不丢帧） */
+    void PushFront(T v);                  /* 队头放回（FillVideo 冻结等待用，绝不丢帧） */
     T    Pop(int iWaitMs);
     void Clear();
     size_t Size();                          /* 当前在队数量（节流下限判断用） */
