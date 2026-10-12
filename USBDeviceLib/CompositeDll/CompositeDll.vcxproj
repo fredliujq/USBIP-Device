@@ -153,6 +153,11 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
     <ProjectReference Include="..\vcamlog\vcamlog.vcxproj">
       <Project>{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}</Project>
     </ProjectReference>
+    <!-- 本工程显式链接 SDK\Lib\camera-D/R.lib；只建立构建顺序，不重复传递链接。 -->
+    <ProjectReference Include="..\CameraDll\CameraDll.vcxproj">
+      <Project>{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}</Project>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
     <!-- MediaCommon：彩条源与 MJPEG 输出用的编码器在这里。引用它既保证构建
          顺序（/WHOLEARCHIVE 必须找得到库），也让链接器拿到库路径。 -->
     <ProjectReference Include="..\MediaCommon\MediaCommon.vcxproj">

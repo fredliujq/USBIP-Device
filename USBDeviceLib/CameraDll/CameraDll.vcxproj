@@ -82,8 +82,8 @@
       <AdditionalOptions>/WHOLEARCHIVE:camera_static-D.lib %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <PostBuildEvent>
-      <Command>copy $(OutDir)$(TargetName)$(TargetExt)  ..\SDK\lib
-copy $(OutDir)$(TargetName).lib  ..\SDK\lib
+      <Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -110,8 +110,8 @@ copy $(OutDir)$(TargetName).lib  ..\SDK\lib
       <AdditionalOptions>/WHOLEARCHIVE:camera_static-R.lib %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <PostBuildEvent>
-      <Command>copy $(OutDir)$(TargetName)$(TargetExt)  ..\SDK\lib
-copy $(OutDir)$(TargetName).lib  ..\SDK\lib
+      <Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>

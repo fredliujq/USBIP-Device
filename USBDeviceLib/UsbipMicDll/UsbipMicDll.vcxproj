@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion><ProjectGuid>{E7D92A53-8F4B-4B60-A23C-49DE82F5B371}</ProjectGuid><RootNamespace>UsbipMicDll</RootNamespace><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion><ProjectName>UsbipMicDll</ProjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>true</UseDebugLibraries><PlatformToolset>v142</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>v142</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" /><ImportGroup Label="Shared" />
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'"><Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" /></ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'"><Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" /></ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'"><OutDir>$(ProjectDir)..\Build\bin\$(Platform)\$(Configuration)\</OutDir><IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir><TargetName>usbip_mic-D</TargetName></PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'"><OutDir>$(ProjectDir)..\Build\bin\$(Platform)\$(Configuration)\</OutDir><IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir><TargetName>usbip_mic-R</TargetName></PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile><PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>Level3</WarningLevel><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <Link><SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;..\SDK\Lib;$(OutDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>ws2_32.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;usbip_mic_static-D.lib;%(AdditionalDependencies)</AdditionalDependencies><AdditionalOptions>/WHOLEARCHIVE:usbip_mic_static-D.lib %(AdditionalOptions)</AdditionalOptions></Link>
+    <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
+if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\..\RunFiles\$(Configuration)\" &gt;nul</Command></PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile><PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>Level3</WarningLevel><FunctionLevelLinking>true</FunctionLevelLinking><IntrinsicFunctions>true</IntrinsicFunctions><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <Link><SubSystem>Windows</SubSystem><EnableCOMDATFolding>true</EnableCOMDATFolding><OptimizeReferences>true</OptimizeReferences><GenerateDebugInformation>true</GenerateDebugInformation><AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;..\SDK\Lib;$(OutDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>ws2_32.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;usbip_mic_static-R.lib;%(AdditionalDependencies)</AdditionalDependencies><AdditionalOptions>/WHOLEARCHIVE:usbip_mic_static-R.lib %(AdditionalOptions)</AdditionalOptions></Link>
+    <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
+if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\..\RunFiles\$(Configuration)\" &gt;nul</Command></PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup><ClCompile Include="dllmain.c" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="..\UsbipMic\UsbipMic.vcxproj"><Project>{D6C81942-7E3A-4A5F-912B-38CD71E4A260}</Project></ProjectReference></ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" /><ImportGroup Label="ExtensionTargets" />
+</Project>

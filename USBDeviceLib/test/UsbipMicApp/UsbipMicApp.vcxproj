@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion>
+    <ProjectGuid>{B6E4F2A8-1D93-4C57-8E2B-6A0C9F4D7E31}</ProjectGuid>
+    <RootNamespace>UsbipMicApp</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v142</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v142</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <OutDir>$(ProjectDir)..\Build\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>UsbipMicApp</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(ProjectDir)..\Build\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>UsbipMicApp</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;NOMINMAX;VCAM_USBIPMIC_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <!-- 库头（UsbipProtocol.h / NetSocket.h）用了 C++17 内联变量 -->
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <!-- UsbipMicDevice.h 在 UsbipMic 目录（include 相对路径 ../SDK/Include 也从那里出发） -->
+      <AdditionalIncludeDirectories>..\..\USBDeviceLib\SDK\Include;..\..\USBDeviceLib\UsbipMic;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+    <!-- Windows 子系统（与 MicApp 一致）：默认开图形界面；带命令行参数时
+         在 wWinMain 里 AttachConsole 拿父控制台输出。USB/IP 服务器只是 TCP
+         监听，不需要管理员权限。 -->
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;..\..\USBDeviceLib\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- 链 usbipmic-D.lib（动态形态）：同时验证静态库符号已被 UsbipMicDll
+           导出（/WHOLEARCHIVE 生效）。vcam_log-D.lib 用于把库内日志接进本进程。
+           【不需要直接链 ffmpeg / media_common】：音源解码在 usbipmic-D.dll
+           内部（mic_source），运行时 ffmpeg DLL 由生成后事件拷到 RunFiles。
+           comdlg32（文件对话框）/ shell32（CommandLineToArgvW）/ gdi32。 -->
+      <AdditionalDependencies>usbipmic-D.lib;vcam_log-D.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <PostBuildEvent>
+      <Command>if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
+xcopy /Y "$(OutDir)UsbipMicApp.exe" "..\..\RunFiles\$(Configuration)\"
+rem 本程序链 usbipmic【动态库】；vcam_log 是它内部用的日志 DLL，两个都要在同目录
+if exist "..\..\USBDeviceLib\SDK\Lib\usbipmic-D.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\usbipmic-D.dll" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll" "..\..\RunFiles\$(Configuration)\"
+rem 媒体文件音源（mkv/mp3…）要 ffmpeg 运行时
+if exist "..\..\USBDeviceLib\third_party\ffmpeg\bin" xcopy /Y /D "..\..\USBDeviceLib\third_party\ffmpeg\bin\*.dll" "..\..\RunFiles\$(Configuration)\"</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;NOMINMAX;VCAM_USBIPMIC_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>..\..\USBDeviceLib\SDK\Include;..\..\USBDeviceLib\UsbipMic;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>..\..\USBDeviceLib\SDK\Lib;..\..\USBDeviceLib\third_party\ffmpeg\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>usbipmic-R.lib;vcam_log-R.lib;kernel32.lib;user32.lib;comdlg32.lib;shell32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <PostBuildEvent>
+      <Command>if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
+xcopy /Y "$(OutDir)UsbipMicApp.exe" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\SDK\Lib\usbipmic-R.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\usbipmic-R.dll" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll" copy /Y "..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll" "..\..\RunFiles\$(Configuration)\"
+if exist "..\..\USBDeviceLib\third_party\ffmpeg\bin" xcopy /Y /D "..\..\USBDeviceLib\third_party\ffmpeg\bin\*.dll" "..\..\RunFiles\$(Configuration)\"</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="UsbipMicApp.cpp" />
+  </ItemGroup>
+  <!-- 音轨探测/解码都在 usbipmic-D.dll 内部（mic_source）；ffmpeg 的运行时 DLL
+       由生成后事件拷到 RunFiles（与依赖 ffmpeg 的 micdev 等同一套运行时）。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\USBDeviceLib\UsbipMicDll\UsbipMicDll.vcxproj">
+      <Project>{9D41C7B2-6E8F-4A3D-B5C9-2F7E8A1D4C63}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>
