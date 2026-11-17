@@ -27,9 +27,7 @@ namespace VNewCam
     }
 
     /// <summary>设置窗口：左侧页按钮 + 右侧内容区。
-    ///
-    /// 四个页共用一个窗口，而不是四个独立对话框：编解码参数与驱动状态都要读后台，
-    /// 合并后只连一次、只刷一次；驱动管理页也是从原 DriverInstallDialog 整体搬进来的。</summary>
+    /// 四个页共用一个窗口，编解码参数与驱动状态都从核心引擎读取。</summary>
     public partial class SettingsDialog : Window
     {
         private readonly MainViewModel _vm;
@@ -39,12 +37,10 @@ namespace VNewCam
 
         private static readonly DriverOption[] DriverOptions =
         {
-            new("usbip-win2", "usbip-win2（USB/IP 网络摄像头）",
+            new("usbip-win2", "usbip-win2（USB/IP 网络摄像头/麦克风）",
                 "USB/IP 远端客户端：UDE 模拟主机控制器（usbip2_ude）+ USBHUB3 上层过滤驱动"
                 + "（usbip2_filter）。微软 WHLK 认证签名，无需测试签名。"
                 + "安装期间所有 USB 3.0 Hub 会短暂重启。"),
-            new("vcambus", "VCamBus（自研虚拟总线）",
-                "虚拟 USB 总线 + 微软原生 usbvideo.sys，抗检测效果好。需开启测试签名并重启。"),
         };
 
         /// <summary>每张驱动卡片：id -> 状态文本 / 安装按钮 / 卸载按钮。</summary>
@@ -164,21 +160,19 @@ namespace VNewCam
         // ================= 常用 / 编解码参数：读写配置 =================
 
         private static string DataDir => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VNewCam");
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "USBIPCAM");
 
         private async Task LoadConfigAsync()
         {
             var cfg = await _vm.GetConfigAsync();
             if (cfg is null)
             {
-                BottomHint.Text = "读取配置失败（后台不可用）";
+                BottomHint.Text = "读取配置失败（引擎未就绪）";
                 return;
             }
 
             PortBox.Text = (cfg["usbipPort"]?.GetValue<int>() ?? 3240).ToString();
             RememberPromptBox.IsChecked = cfg["driverPromptRemembered"]?.GetValue<bool>() ?? false;
-            // 缺字段 / 非法值都按 PUSH 显示（后端也会把非法值回落成 push）
-            IsoModeBox.SelectedIndex = (cfg["isoMode"]?.GetValue<string>() == "pull") ? 1 : 0;
             // 缺字段按默认（勾选）——与后端 Config 的默认值一致
             PurgeGhostBox.IsChecked = cfg["purgeGhosts"]?.GetValue<bool>() ?? true;
 
@@ -197,8 +191,8 @@ namespace VNewCam
             }
 
             var asm = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            AboutVersionText.Text = $"界面程序 v{asm?.ToString(3) ?? "?"}\n" +
-                                    $"后台 {_vm.BackendVersionText}";
+            AboutVersionText.Text = $"VNewCam v{asm?.ToString(3) ?? "?"}\n" +
+                                    $"核心引擎 {_vm.BackendVersionText}";
         }
 
         private async void SaveBtn_Click(object sender, RoutedEventArgs e)
@@ -237,14 +231,14 @@ namespace VNewCam
             {
                 ["usbipPort"] = port,
                 ["driverPromptRemembered"] = RememberPromptBox.IsChecked == true,
-                ["isoMode"] = IsoModeBox.SelectedIndex == 1 ? "pull" : "push",
+                ["isoMode"] = "push",
                 ["purgeGhosts"] = PurgeGhostBox.IsChecked == true,
                 ["codec"] = codec,
             };
 
             var (ok, hint) = await _vm.SaveConfigAsync(patch);
             BottomHint.Text = !ok
-                ? $"保存失败：{hint ?? "后台不可用"}"
+                ? $"保存失败：{hint ?? "引擎未就绪"}"
                 : hint ?? "已保存。编解码参数对下一次挂载 / 开始播放生效。";
         }
 
@@ -497,7 +491,7 @@ namespace VNewCam
 
         private void SetResult(string msg) => ResultText.Text = msg;
 
-        /// <summary>刷新驱动状态 + 测试签名状态。</summary>
+        /// <summary>刷新驱动状态。</summary>
         private async Task RefreshDriversAsync()
         {
             _driversLoaded = true;
@@ -514,10 +508,9 @@ namespace VNewCam
                 var d = _vm.Drivers.FirstOrDefault(x => x.Id == id);
                 if (d is null)
                 {
-                    // 后端没有上报这个 id（旧版后端 / 查询失败 / id 不匹配）时，安装按钮
-                    // 默认是禁用的，点击会"毫无反应"。这里保持可点击，让点击至少能得到
-                    // 一个明确结果（例如后端返回"未知驱动"），而不是静默无响应。
-                    state.Text = "未知（后台未上报该驱动）";
+                    // 引擎未上报这个 id（查询失败 / id 不匹配）时保持可点击，
+                    // 让点击至少能得到一个明确结果，而不是静默无响应。
+                    state.Text = "未知（未上报该驱动）";
                     state.Foreground = (Brush)FindResource("TextSecondary");
                     install.IsEnabled = true;
                     uninstall.IsEnabled = false;
@@ -527,65 +520,22 @@ namespace VNewCam
                 state.Foreground = (Brush)FindResource(d.Installed ? "Accent" : "TextSecondary");
                 install.IsEnabled = !d.Installed;
                 /* 【卸载前先看设备】还有已加载的设备时，设备节点占着驱动包，卸载必然
-                 * 失败 —— 直接把按钮置灰并在状态里说清原因（别等用户点了才报错；
-                 * 后台同样有一道拦截，防止 IPC 直接调用绕过界面）。 */
+                 * 失败 —— 直接把按钮置灰并在状态里说清原因。 */
                 uninstall.IsEnabled = d.Installed && !HasLoadedDevices();
                 if (d.Installed && HasLoadedDevices())
                     state.Text += "（有已加载的设备，卸载设备后才能卸载驱动）";
             }
-            await RefreshTestSigningAsync();
             // 查询失败时不能只显示"就绪"：否则卡片停在"未知"、按钮不可用，
             // 用户会以为"点击安装没反应"。这里明确提示失败并指引重试。
-            SetResult(queried ? "就绪" : "驱动状态查询失败（后台不可用），可点“重新检测”重试");
-        }
-
-        private async Task RefreshTestSigningAsync()
-        {
-            // 后台没运行时不去问：CheckTestSigningAsync 把"查询失败"也返回 false，
-            // 直接采信会显示成"未开启"，用户就会去做一次毫无必要的重启。
-            if (!_vm.BackendRunning)
-            {
-                TsDot.Fill = new SolidColorBrush(Color.FromRgb(0x9C, 0xA3, 0xAF));
-                TsText.Text = "测试签名状态未知（后台未运行），可点“重新检测”重试";
-                return;
-            }
-            bool enabled = await _vm.CheckTestSigningAsync();
-            TsDot.Fill = new SolidColorBrush(enabled ? Color.FromRgb(0x22, 0xC5, 0x5E)
-                                                      : Color.FromRgb(0x9C, 0xA3, 0xAF));
-            TsText.Text = enabled ? "测试签名已开启"
-                                  : "测试签名未开启";
+            SetResult(queried ? "就绪" : "驱动状态查询失败，请重试");
         }
 
         private async Task InstallOneAsync(string id)
         {
-            // ① 先确认后台在跑：后台没开时所有 IPC 查询都拿不到真实值，
-            //    此时问测试签名只会得到 false，再解读成"需要开启测试签名并重启"，
-            //    重启完问题依旧 —— 必须先在这里挡掉。
             if (!_vm.BackendRunning)
             {
-                SetResult("后台未运行：请先启动后台（工具条“启动后台”），再安装驱动");
+                SetResult("引擎未就绪，无法安装驱动");
                 return;
-            }
-
-            // ② 后台确认在跑之后，测试签名的返回值才可信：vcambus 先看测试签名
-            if (id == "vcambus" && !await _vm.CheckTestSigningAsync())
-            {
-                var r = MessageBox.Show(this,
-                    "安装 VCamBus 需要开启 Windows 测试签名并重启电脑。\n\n是否立即开启测试签名并重启？\n（重启后程序会自动继续安装 VCamBus）",
-                    "需要开启测试签名", MessageBoxButton.YesNo, MessageBoxImage.Question);
-                if (r != MessageBoxResult.Yes)
-                {
-                    SetResult("已取消 VCamBus 安装（测试签名未开启）");
-                    return;
-                }
-                var (ok, err) = await _vm.EnableTestSigningAndRebootAsync("vcambus");
-                if (!ok)
-                {
-                    SetResult($"开启测试签名失败：{err}");
-                    return;
-                }
-                SetResult("测试签名已开启，电脑即将重启。重启后会自动继续安装 VCamBus。");
-                return; // 即将重启
             }
 
             // 安装全程约 15 秒（含 3s + 10s 的固定等待），期间禁用按钮并显示进度
@@ -601,10 +551,9 @@ namespace VNewCam
 
         private async Task UninstallOneAsync(string id)
         {
-            // 与安装同理：后台没开时卸载请求也发不出去，先把原因说清楚。
             if (!_vm.BackendRunning)
             {
-                SetResult("后台未运行：请先启动后台（工具条“启动后台”），再卸载驱动");
+                SetResult("引擎未就绪，无法卸载驱动");
                 return;
             }
             SetBusy(true);
@@ -640,12 +589,5 @@ namespace VNewCam
             }
         }
 
-        private async void RefreshTsBtn_Click(object sender, RoutedEventArgs e)
-        {
-            // "重新检测"要连驱动列表一起刷：此前只刷测试签名，驱动状态一旦首次查询
-            // 失败（后台刚启动 / 查询超时），卡片会一直停在"未知"、安装按钮不可点，
-            // 表现就是"点击安装驱动没反应"。RefreshDriversAsync 末尾会再刷测试签名。
-            await RefreshDriversAsync();
-        }
     }
 }

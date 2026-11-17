@@ -407,7 +407,7 @@ bool VideoDecoder::open(const std::string& path)
     // 判定解复用出来的包是 AVCC（4 字节长度前缀）还是 Annex-B（起始码），供
     // avccToAnnexB 决定要不要跑"是否已是 Annex-B"的启发式：avcC 形式的 extradata
     // 首字节是 configurationVersion(=1)（mp4/mov/mkv 的长度前缀包）；裸 .h264 / TS
-    // 的 extradata 是 Annex-B（以 00 00 01 开头）。判别依据与 H264Camera.cpp 一致。
+    // 的 extradata 是 Annex-B（以 00 00 01 开头）。
     const uint8_t* ext = st->codecpar->extradata;
     im.pktIsAvcc = (ext != nullptr && st->codecpar->extradata_size >= 7 && ext[0] == 1);
 
@@ -964,7 +964,7 @@ void VideoDecoder::audioFeedIfLow()
 // ---------------------------------------------------------------------------
 // 视频文件探测（C 接口，见 frame_source.h 的说明）
 //
-// 为什么必须有这层：调用方（VNewCamBackend.exe）以前直接 `VideoDecoder dec;`
+// 为什么必须有这层：调用方以前直接 `VideoDecoder dec;`
 // 自己构造/析构这个 DLL 导出的 C++ 类，而本工程用静态 CRT（Debug /MTd、
 // Release /MT）——每个模块各一套堆，跨模块的 C++ 对象/STL 成员释放会命中
 // debug_heap.cpp:996 `_acrt_first_block == header`（Debug 必炸，Release 只是

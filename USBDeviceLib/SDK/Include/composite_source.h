@@ -68,7 +68,7 @@ VCAM_COMPOSITE_API void composite_set_video_out(composite_source_t* s, int w, in
 /* 第二路输出格式（双格式）：UVC 描述符同时声明两路，主机按自己的解码能力
  * COMMIT 选一路；库按选中的那一路出帧（选 YUY2 直出，其余现场编码）。
  * 与 composite_set_video_out 的 format 一起构成描述符的 idx1 / idx2。
- * 只有三种组合会被接受（与设备层 VCAM_CAMERA_DESC.Format 3/6/7 一一对应）：
+ * 只有三种组合会被接受：
  *   (H.264, MJPEG) / (MJPEG, H.264) / (H.265, MJPEG)
  * 其余组合落回单格式（按 idx1 声明一路）。
  * 传 -1 = 关闭双格式（默认）。必须在 composite_start 之前调用 —— 源打开时要按
@@ -100,22 +100,17 @@ VCAM_COMPOSITE_API void composite_set_playlist(composite_source_t* s,
                                                const char* const* pathsUtf8, int count);
 
 /* ---- 播放控制 ----
- * 【打开摄像头才开始播放】composite_start 只做"准备"（记住播放列表与输出参数），
- * 不打开文件、不起解码线程；真正开播由【主机打开摄像头】驱动，关闭摄像头即
- * 关文件、停解码。为此本库自带一个虚拟摄像头（见下面的 composite_attach_camera
- * / composite_start_push），由它监听主机的开/关流事件。
+ * composite_start 只做"准备"（记住播放列表与输出参数），不打开文件、不起解码线程；
+ * 真正开播由调用方（USB/IP 复合设备的 UVC CONTROL / SET_INTERFACE）通过
+ * composite_start_play / composite_stop_play 驱动。
  * 播放列表为空 = 彩条模式（同样能开播：出彩条）。
  * 返回 1 = 已具备开播条件。 */
 VCAM_COMPOSITE_API int  composite_start(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_stop(composite_source_t* s);
 
-/* ---- 开播 / 停播（供【非本地摄像头】的推流侧驱动）----
- * 本地摄像头路径下这一步由复合库自己做：composite_attach_camera 挂上的
- * UVC 设备带状态回调，推流线程按"主机开/关流"的边沿调 StartPlay/StopPlay
- * （复合库的语义是"打开摄像头才开始播放"）。
- * USB/IP 复合设备没有本地摄像头可挂，开流边沿来自 USB/IP 的 UVC CONTROL
- * 请求（VS_COMMIT）与 SET_INTERFACE(alt0)，必须由它来驱动，所以把这两个
- * 动作开成 C 接口。语义与库内那对调用完全一致：
+/* ---- 开播 / 停播（由 USB/IP 复合设备的推流侧驱动）----
+ * 开流边沿来自 USB/IP 的 UVC CONTROL 请求（VS_COMMIT）与 SET_INTERFACE(alt0)，
+ * 由服务端调用这两个接口驱动：
  *   composite_start_play  = 打开文件 + 起解码线程（可重复调用，已开播则跳过）
  *   composite_stop_play   = 关文件 + 停解码线程 + 清空两个环
  */
@@ -126,53 +121,10 @@ VCAM_COMPOSITE_API int  composite_seek_ms(composite_source_t* s, int ms);
 VCAM_COMPOSITE_API int  composite_duration_ms(const composite_source_t* s);
 VCAM_COMPOSITE_API int  composite_pos_ms(const composite_source_t* s);
 
-/* 主机是否已打开本摄像头（= 外部应用正在播）：1 / 0。由库内的 UVC 开/关流
- * 事件维护 —— 调用方查"是否在播"用它（Camera 库的 VCamCameraIsStreaming 已废弃）。 */
-VCAM_COMPOSITE_API int  composite_is_streaming(composite_source_t* s);
-
 /* ---- 取数（由推流侧按帧率 / 1ms 窗口调用）----
  * 见文件头"取数语义"。 */
 VCAM_COMPOSITE_API int composite_get_video(composite_source_t* s, uint8_t* buf, int cap, COMP_VIDEO_HEADER* hdr);
 VCAM_COMPOSITE_API int composite_get_audio(composite_source_t* s, uint8_t* buf, int bytes);
-
-/* ==================== 推流（取帧 → 推给摄像头）====================
- *
- * 【必须在库里做，不能交给调用方】音画同步不只取决于源怎么出帧，同样取决于
- * 帧【怎么交给驱动】：
- *   · 主机没开流就推 → 帧堆在驱动的 pending 缓冲，播放器一打开先收完这堆旧帧
- *     → 画面凭空落后"积压深度 × 帧间隔"；
- *   · 没有接入窗口 → 直通下播放器在 GOP 中间接入要等下一个 IDR，这段音频照走
- *     → 画面落后声音将近一个 GOP；
- *   · 推帧不处理背压（驱动 pending 满 = ERROR_BUSY）→ 整帧丢弃 → 压缩流断参考链。
- * 这三条 FilterGraph 里都在渲染器 UvcSink::Loop 内（不是测试程序），本库同样
- * 收在库内，任何调用方拿到的都是同一套同步行为。
- *
- * 用法：set_video_out / set_audio_out → composite_start → composite_attach_camera
- *       → composite_start_push（库内起推流线程）→ 退出时 composite_stop_push
- *       → composite_detach_camera → composite_stop / close。
- */
-/* 与 CUvcSink 对齐：没有 Format 字段 —— 交给驱动的格式由库按实际输出格式映射
- * （YUY2→0 / MJPEG→1 / H.264→2 / H.265→5），避免"库出 MJPEG 却按 YUY2 声明"。
- * Width/Height/Fps 不填（<=0）时取复合源的输出参数。 */
-typedef struct _COMP_CAM_DESC {
-    const wchar_t* Name;      /* 设备名（iProduct）；NULL = 默认名 */
-    int   Width, Height, Fps;
-    int   Usb3;               /* 0=USB2.0 HS，1=USB3.0 SS */
-    int   Port;               /* 0 = 由驱动自动分配 */
-    /* UVC 版本号 → 描述符 bcdUVC：0（默认）= 150；100 / 110 / 150 */
-    int   UvcVersion;
-    /* 固定设备 GUID（16 字节，按 GUID 的内存布局：Data1/2/3 小端 + Data4[8]）。
-     * HasDeviceGuid 非 0 时驱动拿它当实例 ID：重插 / 换端口认作同一台设备。 */
-    int           HasDeviceGuid;
-    unsigned char DeviceGuidBytes[16];
-} COMP_CAM_DESC;
-
-/* 挂载虚拟摄像头并返回实际端口。返回 0 成功。 */
-VCAM_COMPOSITE_API int  composite_attach_camera(composite_source_t* s, const COMP_CAM_DESC* d, int* outPort);
-VCAM_COMPOSITE_API void composite_detach_camera(composite_source_t* s);
-/* 起/停推流线程（库内循环：开流判断 + 接入窗口 + 背压）。返回 0 成功。 */
-VCAM_COMPOSITE_API int  composite_start_push(composite_source_t* s);
-VCAM_COMPOSITE_API void composite_stop_push(composite_source_t* s);
 
 #ifdef __cplusplus
 }

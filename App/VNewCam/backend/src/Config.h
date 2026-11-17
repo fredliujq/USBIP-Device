@@ -1,5 +1,5 @@
 // Config.h - 配置持久化
-// 配置文件：%ProgramData%\VNewCam\config.json
+// 配置文件：%ProgramData%\USBIPCAM\usbipcam-config.json
 #pragma once
 
 #include <mutex>

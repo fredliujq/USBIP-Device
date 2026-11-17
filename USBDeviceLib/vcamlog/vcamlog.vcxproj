@@ -77,7 +77,7 @@
          为什么必须建：目标目录不存在时，cmd 的 copy 会把目标当成【文件名】，
          在 SDK\ 下建出一个叫 lib 的空文件（不是目录），之后所有工程的库拷贝
          都往这个文件里覆盖 —— SDK\Lib 里一个库都没有，链接时
-         camera-D.lib / media_common-D.lib 全部报 LNK1104。
+         usbip_static-D.lib / media_common-D.lib 全部报 LNK1104。
          用 $(Configuration) 而不是写死 Debug：Release 同样需要 RunFiles\Release。 -->
     <PreBuildEvent>
       <Message>建立 SDK\Lib 与 RunFiles\$(Configuration) 目录</Message>

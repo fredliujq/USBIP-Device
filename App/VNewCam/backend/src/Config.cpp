@@ -20,14 +20,14 @@ std::string Config::ConfigDir()
     char buf[MAX_PATH] = {};
     if (GetEnvironmentVariableA("ProgramData", buf, sizeof buf) == 0)
         strcpy_s(buf, "C:\\ProgramData");
-    std::string dir = std::string(buf) + "\\VNewCam";
+    std::string dir = std::string(buf) + "\\USBIPCAM";
     CreateDirectoryA(dir.c_str(), nullptr);
     return dir;
 }
 
 std::string Config::ConfigFile()
 {
-    return ConfigDir() + "\\config.json";
+    return ConfigDir() + "\\usbipcam-config.json";
 }
 
 bool Config::Load()
@@ -121,7 +121,7 @@ bool Config::Load()
             codec.pushPeriodPct = c.value("pushPeriodPct", -1);
             codec.dumpH264      = c.value("dumpH264",      -1);
         }
-        SanitizeCodec();   // 手工编辑过的 config.json 也可能有越界值
+        SanitizeCodec();   // 手工编辑过的 usbipcam-config.json 也可能有越界值
         return true;
     } catch (const std::exception& e) {
         LogLine("[Config] load failed: %s", e.what());

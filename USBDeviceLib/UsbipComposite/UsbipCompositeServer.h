@@ -7,19 +7,16 @@
  * 这与【本地 Composite】的"一个复合源喂两台设备"是同一件事，只是出口换成了
  * USB/IP，两台设备合并成一台（见 UsbipCompositeDevice.h）。
  *
- * 供数结构与本地一一对应：
- *   本地：CCompositeSink 推流线程按 fps 取 FillVideo → VCamCameraPushFrame；
- *         虚拟麦克风的 PCM 回调按 1ms 取 FillAudio → MicDevice。
- *   这里：m_videoPump 线程按 fps 取 composite_get_video → 帧队列（等时来取）；
- *         m_audioPump 线程按 1ms 取 composite_get_audio → PCM 环（等时来取）。
+ * 供数结构：
+ *   m_videoPump 线程按 fps 取 composite_get_video → 帧队列（等时来取）；
+ *   m_audioPump 线程按 1ms 取 composite_get_audio → PCM 环（等时来取）。
  *
  * 【为什么音频要经过一个环，而不是在等时回调里直接取】
  * USB/IP 的一条 TCP 连接是【串行】的：服务端必须把一个 URB 回完才能收下一个。
  * 等时回调一旦阻塞（FillAudio 内部要等主时钟），同一连接上的视频 URB 就一起被
  * 拖住 —— 视频会明显卡顿。所以把"按 1ms 节拍生产 PCM"放到独立的泵线程，等时
  * 回调只做"从环里取现成的、不够就补静音"，永不阻塞。环的水位自动跟随主机的
- * 消耗速率（消耗快 → 水位降 → 泵补；消耗慢 → 水位升 → 泵等），等价于本地
- * MicDevice 的 ISO_PUSH 拉取模型。
+ * 消耗速率（消耗快 → 水位降 → 泵补；消耗慢 → 水位升 → 泵等）。
  */
 #pragma once
 
@@ -46,6 +43,8 @@ struct usbip_iso_reply {
     uint32_t status;
 };
 
+class UsbipCompositeServer;
+
 class UsbipCompositeServer {
 public:
     UsbipCompositeServer();
@@ -57,6 +56,28 @@ public:
     void stop();
     void getStats(USBIP_COMP_STATS& stats) const;
 
+    /* ---- 供「共享端口 Hub」使用 ----
+     * 同一个 TCP 端口可以承载多台复合设备，靠 busid 区分（1-1 / 1-2 / …）。
+     * Hub 负责监听与 DEVLIST/IMPORT 握手，按 busid 找到设备后交给 serveImported
+     * 继续跑 URB 阶段。 */
+    const std::string& busid() const { return m_busid; }
+    uint32_t devnum() const { return m_devnum; }
+    void assignBusid(const std::string& busid, uint32_t devnum)
+    {
+        m_busid = busid;
+        m_devnum = devnum;
+    }
+    uint16_t port() const { return m_port; }
+    /* 处理一个已完成 IMPORT 的连接（URB 阶段）。阻塞直到对端断开。 */
+    void serveImported(net::socket_t socket);
+    /* 生成 DEVLIST/IMPORT 应答里的 usb_device（用本设备的 busid/devnum）。 */
+    void fillUsbDevice(uint8_t* output) const;
+    uint8_t interfaceCount() const { return m_device.interfaceCount(); }
+    bool hasVideo() const { return m_device.hasVideo(); }
+    bool hasAudio() const { return m_device.hasAudio(); }
+    void markAttached(bool attached) { m_attached.store(attached); }
+    void logLine(const std::string& message) const { log(message); }
+
 private:
     struct Connection {
         net::socket_t socket = net::kInvalidSocket;
@@ -65,6 +86,8 @@ private:
 
     void acceptLoop();
     void clientLoop(Connection* connection);
+    /* URB 阶段主循环（DEVLIST/IMPORT 已完成）。serveImported 与 clientLoop 共用。 */
+    void serveUrb(Connection* connection);
     void handleSubmit(Connection* connection, const uint8_t header[48],
                       const uint8_t* outputData, size_t outputLength,
                       const uint8_t* isoDescriptors, int packetCount);
@@ -82,7 +105,6 @@ private:
     bool sendAll(net::socket_t socket, const void* buffer, int length);
     bool sendOperationReply(net::socket_t socket, uint16_t code,
                             const uint8_t* payload, int payloadLength);
-    void fillUsbDevice(uint8_t* output) const;
     void log(const std::string& message) const;
 
     /* ---- 回包：立即发 or 延迟发 ----
@@ -149,6 +171,9 @@ private:
     int m_fps = 30;
     int m_videoFormat = USBIP_COMP_VF_MJPEG;
     uint16_t m_port = 3240;
+    /* USB/IP 设备标识：同一端口下多台设备靠 busid 区分（由 Hub 分配）。 */
+    std::string m_busid = "1-1";
+    uint32_t m_devnum = 1;
     USBIP_COMP_LOG_FN m_logCallback = nullptr;
     void* m_logContext = nullptr;
 
@@ -219,4 +244,57 @@ private:
     std::condition_variable m_clientCv;
     std::vector<net::socket_t> m_clients;
     int m_activeClients = 0;
+};
+
+/* ==================== 共享端口 Hub ====================
+ * 一个监听端口承载多台复合设备：DEVLIST 汇总所有设备的 busid，IMPORT 按 busid
+ * 交给对应设备跑 URB 阶段。进程内单例（一个端口 = 一个 Hub 的管理范围）。
+ * 第一台设备注册时建监听；最后一台注销时关监听。
+ *
+ * 【为什么需要它】此前每台设备各自 bind 同一端口：Windows 上 SO_REUSEADDR 允许
+ * 重复 bind "成功"，但新连接只会落到其中一处，且各设备 busid 都是 1-1 ——
+ * 客户端只能看到/挂上一台设备。改为单监听 + 多 busid 后，一个端口下所有设备
+ * 都能被列出并分别 import。 */
+class UsbipCompositeHub {
+public:
+    static UsbipCompositeHub& Instance();
+
+    /* 注册一台设备到 port。成功返回空字符串；失败返回错误描述。
+     * 成功时会为设备分配 busid（"1-N"）并写回 server->assignBusid。 */
+    std::string Add(UsbipCompositeServer* server, uint16_t port);
+    /* 注销设备：关闭它的客户端连接并移出列表；若端口已无设备，关闭监听。 */
+    void Remove(UsbipCompositeServer* server);
+
+private:
+    UsbipCompositeHub() = default;
+    ~UsbipCompositeHub();
+
+    struct Slot {
+        UsbipCompositeServer* server = nullptr;
+        std::string busid;
+        uint32_t devnum = 0;
+    };
+    struct ClientEntry {
+        net::socket_t socket = net::kInvalidSocket;
+        UsbipCompositeServer* server = nullptr;   /* 已 IMPORT 的连接归属；DEVLIST 阶段为空 */
+    };
+
+    void AcceptLoop();
+    void HandleDevlist(net::socket_t socket);
+    void HandleImport(net::socket_t socket);
+    void RegisterClient(net::socket_t socket, UsbipCompositeServer* server);
+    void UnregisterClient(net::socket_t socket);
+    void StopListener();
+
+    std::mutex m_mx;
+    uint16_t m_port = 0;
+    net::socket_t m_listen = net::kInvalidSocket;
+    std::thread m_acceptThread;
+    std::atomic<bool> m_stop{false};
+    std::vector<Slot> m_slots;
+    uint32_t m_nextDevnum = 1;
+    std::vector<ClientEntry> m_clients;
+    std::condition_variable m_cv;   /* 客户端线程退出通知 */
+
+    static void ConfigureClient(net::socket_t client);
 };

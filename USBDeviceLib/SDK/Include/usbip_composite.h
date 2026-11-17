@@ -12,18 +12,15 @@
  *     IAD #2 (Audio)   iface2 AudioControl
  *                      iface3 AudioStreaming      EP 0x81 等时 IN
  *
- * 媒体侧与【本地复合库】（composite_source.h）完全同构 —— 直接复用它：
+ * 媒体侧复用 composite_source.h 提供的复合媒体源（源码已并入本工程）：
  *   一个句柄 = 一个复合媒体源：同一个文件、同一个解码循环，
  *     视频帧（YUY2 / MJPEG）→ UVC 等时端点；
  *     音频 PCM（S16）       → UAC 等时端点。
  *   因此音画同步（主时钟 = 音频已播位置、开麦裁剪对齐、接入窗口压音频）
  *   与本地 Composite 是同一份实现，不是另写一套。
  *
- * 与本地版本的差别只有"出口"：
- *   本地  = 帧推给 Camera 库的 VCamCameraPushFrame、PCM 交给 MicDevice 回调；
- *   这里  = 帧切成 UVC 等时负载、PCM 切成 UAC 等时包，都从同一条 TCP 连接回给
- *           usbip-win2。开播边沿也从"本地摄像头状态回调"换成"USB/IP 的
- *           VS_COMMIT / SET_INTERFACE"。
+ * 出口：帧切成 UVC 等时负载、PCM 切成 UAC 等时包，都从同一条 TCP 连接回给
+ * usbip-win2。开播边沿来自 USB/IP 的 VS_COMMIT / SET_INTERFACE。
  */
 #include <stdint.h>
 #include <wchar.h>

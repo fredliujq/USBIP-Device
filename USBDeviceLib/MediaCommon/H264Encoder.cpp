@@ -174,7 +174,7 @@ bool H264Encoder::open(int width, int height, int fps, int bitrateBps,
     // ---- rate control ----------------------------------------------
     // 两档：显式 ABR(bitrateBps>0) > 默认质量模式(CRF)。
     // §17 定案：转码须产出与直通素材同域的规范码流，对齐
-    // H264Camera\TestVideo_TRANSCODE_SPEC.txt —— GOP 每秒一个 IDR(调用方
+    // 转码规范 —— GOP 每秒一个 IDR(调用方
     // 已传 gop=fps)，码率"贴源不浪费"= CRF 恒定质量(默认 28，SPEC 同值)。
     // 旧的 auto ABR(0.125bit/pix，1080p30≈7.8Mbps)比 SPEC 源片(2.75Mbps)
     // 高近 3 倍，纯属浪费带宽且把每帧 P 帧码率顶高；质量模式改回 CRF 后

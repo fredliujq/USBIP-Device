@@ -20,7 +20,7 @@ namespace VNewCam
 
     public partial class AddCameraDialog : Window
     {
-        public string CameraType => IsLocal ? "local" : "net";
+        public string CameraType => "net";   // 本程序只添加 USB/IP 网络摄像头
         public string CameraName => NameBox.Text.Trim();
 
         /// <summary>解析"宽x高"（兼容 x、X、×），格式错误返回 null。</summary>
@@ -317,16 +317,8 @@ namespace VNewCam
         {
             Title = "编辑摄像头";
             OkButton.Content = "保存";
-
-            // 基础构造里"未装驱动"会把本地模式禁用并切到网络；编辑时不能因此改掉
-            // 摄像头原有类型（驱动列表可能只是还没刷新到），放开选项再按原值回填。
-            LocalRadio.IsEnabled = true;
-            LocalRadio.ToolTip = null;
-
-            if (cam.Type == "net")
-                NetRadio.IsChecked = true;
-            else
-                LocalRadio.IsChecked = true;
+            // 本程序只管理 USB/IP 网络摄像头，模式固定为网络。
+            NetRadio.IsChecked = true;
 
             NameBox.Text = cam.Name;
             ResolutionBox.Text = $"{cam.Width}x{cam.Height}";
@@ -430,37 +422,11 @@ namespace VNewCam
             // 添加配置时就把视频设备 GUID 生成好（音频设备 GUID 见 AudioGuid 属性，
             // 仅在启用麦克风时才生成）—— 一次固定，之后改配置/重插都不变。
             _videoGuid = Guid.NewGuid().ToString();
-            // 挂载驱动下拉：只列【已安装、且能做本地摄像头】的驱动（见 LocalDriverIds）。
-            // 没有"自动"选项：放个 "auto" 进去只会让保存下来的 driver 是个占位值。
-            //DriverBox.Items.Add(new ComboBoxItem { Content = "自动选择（优先 vcambus）", Tag = "auto" });
-            foreach (var d in _vm.Drivers)
-            {
-                if (!d.Installed)
-                    continue;
-                if (Array.IndexOf(LocalDriverIds, d.Id) >= 0)
-                    DriverBox.Items.Add(new ComboBoxItem { Content = d.Name, Tag = d.Id });
-            }
-            // 本地摄像头必须显式选择用哪个驱动添加，避免"没选被默认规则猜"
+            // 本程序只添加 USB/IP 网络摄像头：固定网络模式，不填充本地驱动下拉，
+            // 也不碰隐藏的 LocalRadio（碰它会在 _vm 尚未使用时触发多余的联动）。
             _loading = true;
-            DriverBox.SelectedIndex = 0;
+            NetRadio.IsChecked = true;
             UpdateCodecVisibility();
-            // 一个能做本地的驱动都没装（例如只装了 usbip-win2）时禁用本地模式。
-            // 否则会出现"本地模式 + 驱动下拉为空"，而 H.264 的可用性以前是看这个下拉的取值，
-            // 于是被误禁用 —— 表现为"添加摄像头时 H.264 不能选"。
-            bool localReady = _vm.Drivers.Any(d => Array.IndexOf(LocalDriverIds, d.Id) >= 0 && d.Installed);
-            if (localReady)
-            {
-                LocalRadio.IsChecked = true;
-            }
-            else
-            {
-                LocalRadio.IsEnabled = false;
-                // 说明文字已从界面移除（本地/网络并排一行），提示改挂在选项本身上
-                LocalRadio.ToolTip = "未安装 VCamBus 驱动，本地摄像头无法挂载（请到“设置 → 驱动管理”安装）";
-                NetRadio.IsChecked = true;
-            }
-            UpdateModeEnabled();
-            // 放在模式确定之后：格式可用性取决于"本地/网络"，而不是驱动下拉的内容
             UpdateFormatAvailability(userDriven: false);
             _loading = false;
 
@@ -770,10 +736,6 @@ namespace VNewCam
                     { Warn("画质必须在 1-100 之间（MJPEG）"); return; }
                 }
             }
-
-            // ---- 挂载驱动：本地模式必须显式选择（与添加时刻的下拉选中一致）----
-            if (IsLocal && Driver.Length == 0)
-            { Warn("本地摄像头请选择用哪个驱动添加（vcambus）"); return; }
 
             DialogResult = true;
         }

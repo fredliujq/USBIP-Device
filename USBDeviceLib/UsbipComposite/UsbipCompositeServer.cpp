@@ -109,11 +109,12 @@ bool UsbipCompositeServer::sendOperationReply(net::socket_t socket, uint16_t cod
 void UsbipCompositeServer::fillUsbDevice(uint8_t* output) const
 {
     std::memset(output, 0, sizeof(usbip::usb_device));
-    std::snprintf(reinterpret_cast<char*>(output), 256,
-                  "/sys/devices/platform/qvusbipcomp/usb1/1-1");
-    std::snprintf(reinterpret_cast<char*>(output) + 256, 32, "1-1");
-    writeNetwork32(output + 288, 1);   /* busnum */
-    writeNetwork32(output + 292, 1);   /* devnum */
+    const std::string busPath =
+        "/sys/devices/platform/qvusbipcomp/usb1/" + m_busid;
+    std::snprintf(reinterpret_cast<char*>(output), 256, "%s", busPath.c_str());
+    std::snprintf(reinterpret_cast<char*>(output) + 256, 32, "%s", m_busid.c_str());
+    writeNetwork32(output + 288, 1);            /* busnum */
+    writeNetwork32(output + 292, m_devnum);     /* devnum */
     writeNetwork32(output + 296, m_device.config().speed);
     const UsbipCompositeDevice::Config& cfg = m_device.config();
     uint16_t value = htons(cfg.idVendor);
@@ -587,7 +588,6 @@ void UsbipCompositeServer::handleSubmit(Connection* connection,
 void UsbipCompositeServer::clientLoop(Connection* connection)
 {
     log("[usbip-comp] USB/IP 客户端已连接");
-    uint8_t header[48] = {};
 
     for (;;) {
         uint8_t operation[8] = {};
@@ -634,7 +634,9 @@ void UsbipCompositeServer::clientLoop(Connection* connection)
             char busId[usbip::BUS_ID_SIZE] = {};
             if (!recvFull(connection->socket, busId, sizeof(busId)))
                 goto done;
-            if (std::strcmp(busId, "1-1") != 0 && std::strcmp(busId, "1-0") != 0)
+            /* 单设备兼容路径：按本机 busid 校验（共享端口模式由 Hub 路由，不会走到这）。 */
+            if (std::strcmp(busId, m_busid.c_str()) != 0 &&
+                std::strcmp(busId, "1-0") != 0)
                 goto done;
             uint8_t device[sizeof(usbip::usb_device)] = {};
             fillUsbDevice(device);
@@ -643,12 +645,24 @@ void UsbipCompositeServer::clientLoop(Connection* connection)
                 goto done;
             connection->imported = true;
             m_attached.store(true);
-            log("[usbip-comp] 复合设备 1-1 已挂载，进入 URB 阶段");
+            log("[usbip-comp] 复合设备 " + m_busid + " 已挂载，进入 URB 阶段");
             break;
         } else {
             goto done;
         }
     }
+
+    serveUrb(connection);
+    return;
+
+done:
+    log("[usbip-comp] USB/IP 客户端已断开");
+    net::close(connection->socket);
+}
+
+void UsbipCompositeServer::serveUrb(Connection* connection)
+{
+    uint8_t header[48] = {};
 
     for (;;) {
         if (!recvFull(connection->socket, header, 4))
@@ -706,7 +720,6 @@ void UsbipCompositeServer::clientLoop(Connection* connection)
         }
     }
 
-done:
     if (connection->imported) {
         /* 【不在这里清流状态】开/关流是【设备级】的事实（主机有没有在要视频/
          * 音频），不是某一条 TCP 连接的事。多客户端时（或测试里用第二条连接
@@ -718,6 +731,17 @@ done:
     }
     log("[usbip-comp] USB/IP 客户端已断开");
     net::close(connection->socket);
+}
+
+/* 供共享端口 Hub 调用：连接已完成 IMPORT 握手，直接进入 URB 阶段。 */
+void UsbipCompositeServer::serveImported(net::socket_t socket)
+{
+    Connection connection;
+    connection.socket = socket;
+    connection.imported = true;
+    m_attached.store(true);
+    log("[usbip-comp] 复合设备 " + m_busid + " 已挂载，进入 URB 阶段");
+    serveUrb(&connection);
 }
 
 void UsbipCompositeServer::acceptLoop()
@@ -934,48 +958,39 @@ int UsbipCompositeServer::start(const USBIP_COMP_CONFIG& config)
     m_audioStreaming.store(false);
     m_playing.store(false);
 
-    if (!net::init()) {
-        composite_close(m_source);
-        m_source = nullptr;
-        return USBIP_COMP_E_SOCKET;
-    }
-    m_listenSocket = socket(AF_INET, SOCK_STREAM, 0);
-    if (m_listenSocket == net::kInvalidSocket) {
-        net::cleanup();
-        composite_close(m_source);
-        m_source = nullptr;
-        return USBIP_COMP_E_SOCKET;
-    }
-    int reuse = 1;
-    setsockopt(m_listenSocket, SOL_SOCKET, SO_REUSEADDR,
-               reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons(m_port);
-    if (bind(m_listenSocket, reinterpret_cast<sockaddr*>(&address),
-             sizeof(address)) < 0 || listen(m_listenSocket, 4) < 0) {
-        log("[usbip-comp] 无法监听 TCP 端口 " + std::to_string(m_port) +
-            "，错误 " + std::to_string(net::lastError()));
-        net::close(m_listenSocket);
-        m_listenSocket = net::kInvalidSocket;
-        net::cleanup();
-        composite_close(m_source);
-        m_source = nullptr;
-        return USBIP_COMP_E_SOCKET;
-    }
-
+    /* 先启动供数泵并置运行态：注册到 Hub 后可能立即有客户端来 IMPORT/SUBMIT，
+     * 此时泵必须已经在跑，否则首批 URB 拿到的是空队列。 */
     m_pumpsQuit.store(false);
     m_videoPump = std::thread(&UsbipCompositeServer::videoPumpLoop, this);
     m_replyStop.store(false);
     m_replyThread = std::thread(&UsbipCompositeServer::replyLoop, this);
-
     m_stopRequested.store(false);
     m_running.store(true);
-    m_acceptThread = std::thread(&UsbipCompositeServer::acceptLoop, this);
 
-    log("[usbip-comp] 正在监听 0.0.0.0:" + std::to_string(m_port) +
-        "，设备 busid=1-1（" + std::to_string(m_width) + "x" +
+    /* 【共享端口】把这台设备注册到 Hub：同一端口可承载多台设备，各自分配 busid。
+     * 第一台设备注册时由 Hub 建监听（并负责 WSA 的 init/cleanup），后续设备复用。 */
+    const std::string hubError = UsbipCompositeHub::Instance().Add(this, m_port);
+    if (!hubError.empty()) {
+        /* 注册失败：回滚已启动的线程与运行态。 */
+        m_running.store(false);
+        m_pumpsQuit.store(true);
+        if (m_videoPump.joinable())
+            m_videoPump.join();
+        {
+            std::lock_guard<std::mutex> lock(m_replyMutex);
+            m_replyStop.store(true);
+        }
+        m_replyCv.notify_one();
+        if (m_replyThread.joinable())
+            m_replyThread.join();
+        log("[usbip-comp] " + hubError);
+        composite_close(m_source);
+        m_source = nullptr;
+        return USBIP_COMP_E_SOCKET;
+    }
+
+    log("[usbip-comp] 正在共享端口 0.0.0.0:" + std::to_string(m_port) +
+        "，设备 busid=" + m_busid + "（" + std::to_string(m_width) + "x" +
         std::to_string(m_height) + "@" + std::to_string(m_fps) + " " +
         (m_videoFormat == USBIP_COMP_VF_YUY2 ? "YUY2" : "MJPEG") + " + " +
         std::to_string(m_sampleRate) + "Hz/" + std::to_string(m_channels) +
@@ -1013,32 +1028,11 @@ void UsbipCompositeServer::stop()
         m_replyThread.join();
 
     m_stopRequested.store(true);
-    if (m_listenSocket != net::kInvalidSocket) {
-#ifdef _WIN32
-        shutdown(m_listenSocket, SD_BOTH);
-#endif
-        net::close(m_listenSocket);
-        m_listenSocket = net::kInvalidSocket;
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_clientMutex);
-        for (net::socket_t socket : m_clients) {
-#ifdef _WIN32
-            shutdown(socket, SD_BOTH);
-#endif
-            net::close(socket);
-        }
-    }
-    if (m_acceptThread.joinable())
-        m_acceptThread.join();
-    {
-        /* 带超时：客户端线程若因异常没能走到退出路径，这里也必须放开，
-         * 否则 stop() 永久挂住（表现同样是"卡死"）。 */
-        std::unique_lock<std::mutex> lock(m_clientMutex);
-        m_clientCv.wait_for(lock, std::chrono::seconds(5),
-                            [this] { return m_activeClients == 0; });
-        m_clients.clear();
-    }
+
+    /* 从共享端口 Hub 注销：关闭本设备的客户端连接（shutdown 后 serveUrb 的
+     * recv 会立即返回），并等待这些线程退出，之后本对象才可安全销毁。
+     * 端口上已无设备时 Hub 会顺手关闭监听与 WSA。 */
+    UsbipCompositeHub::Instance().Remove(this);
 
     /* 状态复位。真正的 StopPlay 已由 videoPumpLoop 在退出前兜底完成（那里才
      * 是唯一允许调用它的地方）—— 这里只把标志清干净，免得 stats 仍显示
@@ -1053,7 +1047,8 @@ void UsbipCompositeServer::stop()
         composite_close(m_source);       /* 析构里会 StopPlay()，停播在这里收尾 */
         m_source = nullptr;
     }
-    net::cleanup();
+    /* net::cleanup() 不在这里做：多台设备共享同一端口/WSA 会话，单台停止就
+     * cleanup 会拆掉其他设备正在用的网络栈。WSA 生命周期由 Hub 统一管理。 */
     log("[usbip-comp] 服务已停止");
 }
 
@@ -1072,4 +1067,372 @@ void UsbipCompositeServer::getStats(USBIP_COMP_STATS& stats) const
     stats.audioPackets = m_audioPackets.load();
     stats.audioBytes = m_audioBytes.load();
     stats.audioUnderruns = m_audioUnderruns.load();
+}
+
+/* ==================== 共享端口 Hub 实现 ==================== */
+
+namespace {
+
+bool HubRecvFull(net::socket_t socket, void* buffer, int length)
+{
+    char* cursor = static_cast<char*>(buffer);
+    while (length > 0) {
+        const int received = recv(socket, cursor, length, 0);
+        if (received <= 0)
+            return false;
+        cursor += received;
+        length -= received;
+    }
+    return true;
+}
+
+bool HubSendAll(net::socket_t socket, const void* buffer, int length)
+{
+    const char* cursor = static_cast<const char*>(buffer);
+    while (length > 0) {
+        const int sent = send(socket, cursor, length, 0);
+        if (sent <= 0)
+            return false;
+        cursor += sent;
+        length -= sent;
+    }
+    return true;
+}
+
+bool HubSendOpReply(net::socket_t socket, uint16_t code,
+                    const uint8_t* payload, int payloadLength)
+{
+    const int bodyLength = payloadLength > 0 ? payloadLength : 0;
+    std::vector<uint8_t> reply(static_cast<size_t>(8 + bodyLength), 0);
+    reply[0] = static_cast<uint8_t>(usbip::VERSION >> 8);
+    reply[1] = static_cast<uint8_t>(usbip::VERSION & 0xFFu);
+    reply[2] = static_cast<uint8_t>(code >> 8);
+    reply[3] = static_cast<uint8_t>(code & 0xFFu);
+    writeNetwork32(reply.data() + 4, 0);
+    if (payload != nullptr && bodyLength > 0)
+        std::memcpy(reply.data() + 8, payload, static_cast<size_t>(bodyLength));
+    return HubSendAll(socket, reply.data(), static_cast<int>(reply.size()));
+}
+
+void HubConfigureClient(net::socket_t client)
+{
+#ifdef _WIN32
+    int enabled = 1;
+    setsockopt(client, IPPROTO_TCP, TCP_NODELAY,
+               reinterpret_cast<const char*>(&enabled), sizeof(enabled));
+    setsockopt(client, SOL_SOCKET, SO_KEEPALIVE,
+               reinterpret_cast<const char*>(&enabled), sizeof(enabled));
+    tcp_keepalive keepAlive{};
+    keepAlive.onoff = 1;
+    keepAlive.keepalivetime = 2000;
+    keepAlive.keepaliveinterval = 1000;
+    DWORD returned = 0;
+    WSAIoctl(client, SIO_KEEPALIVE_VALS, &keepAlive, sizeof(keepAlive),
+             nullptr, 0, &returned, nullptr, nullptr);
+#else
+    (void)client;
+#endif
+}
+
+} // namespace
+
+UsbipCompositeHub& UsbipCompositeHub::Instance()
+{
+    static UsbipCompositeHub instance;
+    return instance;
+}
+
+UsbipCompositeHub::~UsbipCompositeHub()
+{
+    StopListener();
+}
+
+void UsbipCompositeHub::ConfigureClient(net::socket_t client)
+{
+    HubConfigureClient(client);
+}
+
+std::string UsbipCompositeHub::Add(UsbipCompositeServer* server, uint16_t port)
+{
+    if (server == nullptr)
+        return "无效的设备句柄";
+
+    std::lock_guard<std::mutex> lock(m_mx);
+    if (m_listen != net::kInvalidSocket && port != m_port)
+        return "端口不一致：共享端口已在 " + std::to_string(m_port) + " 上运行";
+
+    if (m_listen == net::kInvalidSocket) {
+        if (!net::init())
+            return "网络初始化失败";
+        const net::socket_t listener = socket(AF_INET, SOCK_STREAM, 0);
+        if (listener == net::kInvalidSocket) {
+            net::cleanup();
+            return "创建监听套接字失败";
+        }
+        int reuse = 1;
+        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR,
+                   reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_ANY);
+        address.sin_port = htons(port);
+        if (bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0
+            || listen(listener, 8) < 0) {
+            const int err = net::lastError();
+            net::close(listener);
+            net::cleanup();
+            return "无法监听 TCP 端口 " + std::to_string(port) +
+                   "，错误 " + std::to_string(err);
+        }
+        m_listen = listener;
+        m_port = port;
+        m_nextDevnum = 1;
+        m_stop.store(false);
+        m_acceptThread = std::thread(&UsbipCompositeHub::AcceptLoop, this);
+    }
+
+    const uint32_t devnum = m_nextDevnum++;
+    const std::string busid = "1-" + std::to_string(devnum);
+    server->assignBusid(busid, devnum);
+
+    Slot slot;
+    slot.server = server;
+    slot.busid = busid;
+    slot.devnum = devnum;
+    m_slots.push_back(slot);
+    return "";
+}
+
+void UsbipCompositeHub::Remove(UsbipCompositeServer* server)
+{
+    std::vector<net::socket_t> toShutdown;
+    net::socket_t listenerToClose = net::kInvalidSocket;
+    std::thread acceptToJoin;
+    bool lastOnPort = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        for (auto it = m_slots.begin(); it != m_slots.end(); ++it) {
+            if (it->server == server) {
+                m_slots.erase(it);
+                break;
+            }
+        }
+        for (const auto& entry : m_clients) {
+            if (entry.server == server)
+                toShutdown.push_back(entry.socket);
+        }
+        if (m_slots.empty() && m_listen != net::kInvalidSocket) {
+            lastOnPort = true;
+            listenerToClose = m_listen;
+            m_listen = net::kInvalidSocket;
+            m_stop.store(true);
+            acceptToJoin = std::move(m_acceptThread);
+        }
+    }
+
+    /* 只 shutdown 不 close：serveUrb 的 recv 会立即返回错误并自行关闭句柄。
+     * 直接 close 会让另一个线程正在使用的 socket 行为未定义。 */
+    for (net::socket_t s : toShutdown) {
+#ifdef _WIN32
+        shutdown(s, SD_BOTH);
+#endif
+    }
+    if (listenerToClose != net::kInvalidSocket) {
+#ifdef _WIN32
+        shutdown(listenerToClose, SD_BOTH);
+#endif
+        net::close(listenerToClose);
+    }
+    if (acceptToJoin.joinable())
+        acceptToJoin.join();
+
+    /* 等本设备的客户端线程全部退出 —— 之后调用方才可安全销毁 server。 */
+    {
+        std::unique_lock<std::mutex> lock(m_mx);
+        m_cv.wait_for(lock, std::chrono::seconds(5), [&] {
+            for (const auto& entry : m_clients) {
+                if (entry.server == server)
+                    return false;
+            }
+            return true;
+        });
+    }
+
+    if (lastOnPort) {
+        m_port = 0;
+        m_nextDevnum = 1;
+        net::cleanup();
+    }
+}
+
+void UsbipCompositeHub::StopListener()
+{
+    net::socket_t listener = net::kInvalidSocket;
+    std::thread acceptToJoin;
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        listener = m_listen;
+        m_listen = net::kInvalidSocket;
+        m_stop.store(true);
+        acceptToJoin = std::move(m_acceptThread);
+    }
+    if (listener != net::kInvalidSocket) {
+#ifdef _WIN32
+        shutdown(listener, SD_BOTH);
+#endif
+        net::close(listener);
+    }
+    if (acceptToJoin.joinable())
+        acceptToJoin.join();
+}
+
+void UsbipCompositeHub::AcceptLoop()
+{
+    for (;;) {
+        net::socket_t listener;
+        {
+            std::lock_guard<std::mutex> lock(m_mx);
+            listener = m_listen;
+        }
+        if (listener == net::kInvalidSocket || m_stop.load())
+            break;
+
+        const net::socket_t client = accept(listener, nullptr, nullptr);
+        if (client == net::kInvalidSocket) {
+            if (m_stop.load())
+                break;
+            net::sleep_ms(10);
+            continue;
+        }
+        ConfigureClient(client);
+
+        /* 每个连接独立线程：IMPORT 后的 URB 阶段是长连接，不能阻塞 accept。 */
+        std::thread([this, client]() {
+            uint8_t operation[8] = {};
+            if (!HubRecvFull(client, operation, sizeof(operation))) {
+                net::close(client);
+                return;
+            }
+            const uint16_t version =
+                static_cast<uint16_t>((operation[0] << 8) | operation[1]);
+            const uint16_t code =
+                static_cast<uint16_t>((operation[2] << 8) | operation[3]);
+            if (version != usbip::VERSION) {
+                net::close(client);
+                return;
+            }
+            if (code == usbip::OP_REQ_DEVLIST) {
+                HandleDevlist(client);
+                net::close(client);
+            } else if (code == usbip::OP_REQ_IMPORT) {
+                HandleImport(client);   /* 内部接管：结束后自行关闭 */
+            } else {
+                net::close(client);
+            }
+        }).detach();
+    }
+}
+
+void UsbipCompositeHub::HandleDevlist(net::socket_t socket)
+{
+    std::vector<Slot> slots;
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        slots = m_slots;
+    }
+
+    size_t total = 4;
+    for (const auto& slot : slots) {
+        const uint8_t interfaceCount = slot.server->interfaceCount();
+        total += sizeof(usbip::usb_device) +
+                 static_cast<size_t>(interfaceCount) * sizeof(usbip::usb_interface);
+    }
+
+    std::vector<uint8_t> payload(total, 0);
+    writeNetwork32(payload.data(), static_cast<uint32_t>(slots.size()));
+    size_t offset = 4;
+    for (const auto& slot : slots) {
+        slot.server->fillUsbDevice(payload.data() + offset);
+        offset += sizeof(usbip::usb_device);
+
+        /* 接口描述顺序必须与配置描述符一致：VC → VS → AC → AS。 */
+        uint8_t index = 0;
+        const auto putInterface = [&](uint8_t cls, uint8_t sub) {
+            payload[offset + static_cast<size_t>(index) * 4 + 0] = cls;
+            payload[offset + static_cast<size_t>(index) * 4 + 1] = sub;
+            ++index;
+        };
+        if (slot.server->hasVideo()) {
+            putInterface(0x0E, 0x01);   /* VideoControl */
+            putInterface(0x0E, 0x02);   /* VideoStreaming */
+        }
+        if (slot.server->hasAudio()) {
+            putInterface(0x01, 0x01);   /* AudioControl */
+            putInterface(0x01, 0x02);   /* AudioStreaming */
+        }
+        offset += static_cast<size_t>(slot.server->interfaceCount()) *
+                  sizeof(usbip::usb_interface);
+    }
+
+    HubSendOpReply(socket, usbip::OP_REP_DEVLIST, payload.data(),
+                   static_cast<int>(payload.size()));
+}
+
+void UsbipCompositeHub::HandleImport(net::socket_t socket)
+{
+    char busid[usbip::BUS_ID_SIZE] = {};
+    if (!HubRecvFull(socket, busid, sizeof(busid))) {
+        net::close(socket);
+        return;
+    }
+
+    UsbipCompositeServer* server = nullptr;
+    {
+        /* 查找与登记必须在同一把锁内：Remove 也持这把锁移除 slot 并等待客户端
+         * 退出，两者互斥才能保证"找到的 server 在 serveImported 期间不会被销毁"。 */
+        std::lock_guard<std::mutex> lock(m_mx);
+        for (const auto& slot : m_slots) {
+            if (slot.busid == busid) {
+                server = slot.server;
+                break;
+            }
+        }
+        if (server != nullptr)
+            m_clients.push_back(ClientEntry{socket, server});
+    }
+    if (server == nullptr) {
+        net::close(socket);
+        return;
+    }
+
+    uint8_t device[sizeof(usbip::usb_device)] = {};
+    server->fillUsbDevice(device);
+    if (!HubSendOpReply(socket, usbip::OP_REP_IMPORT, device, sizeof(device))) {
+        UnregisterClient(socket);
+        net::close(socket);
+        return;
+    }
+
+    server->serveImported(socket);   /* 阻塞直到断开，内部会关闭 socket */
+    UnregisterClient(socket);
+}
+
+void UsbipCompositeHub::RegisterClient(net::socket_t socket, UsbipCompositeServer* server)
+{
+    std::lock_guard<std::mutex> lock(m_mx);
+    m_clients.push_back(ClientEntry{socket, server});
+}
+
+void UsbipCompositeHub::UnregisterClient(net::socket_t socket)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        for (auto it = m_clients.begin(); it != m_clients.end(); ++it) {
+            if (it->socket == socket) {
+                m_clients.erase(it);
+                break;
+            }
+        }
+    }
+    m_cv.notify_all();
 }

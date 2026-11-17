@@ -1,5 +1,5 @@
-// Log.h - 后台进程文件日志（header-only）
-// 写入 %ProgramData%\VNewCam\logs\backend_YYYYMMDD.log（按天切分，UTF-8 带 BOM），
+// Log.h - 应用文件日志（header-only）
+// 写入 %ProgramData%\USBIPCAM\logs\usbipcam-YYYYMMDD.log（按天切分，UTF-8 带 BOM），
 // 线程安全，无控制台依赖。
 // 同时维护最近日志环形缓冲 + 实时推送 sink（UI 日志列表框数据源）。
 #pragma once
@@ -47,7 +47,7 @@ struct LogState {
             fclose(file);
             file = nullptr;
         }
-        const std::string path = LogDir() + "\\backend_" + date + ".log";
+        const std::string path = LogDir() + "\\usbipcam-" + date + ".log";
 
         // 新文件（不存在或大小为 0）先写 UTF-8 BOM。
         // 日志含大量中文：源码以 /utf-8 编译、落盘字节本来就是 UTF-8，但缺 BOM
@@ -76,7 +76,7 @@ inline LogState& LogStateRef()
     return s;
 }
 
-/// <summary>设置日志实时推送回调（后台 -> UI 广播 log 事件）。</summary>
+/// <summary>设置日志实时推送回调（核心引擎 -> UI）。</summary>
 inline void SetLogSink(std::function<void(const std::string& line)> sink)
 {
     std::lock_guard<std::mutex> lock(LogStateRef().mtx);
@@ -94,14 +94,14 @@ inline const std::string& LogDir()
 {
     // 用"静态局部变量初始化"而不是"static + if(empty) 懒赋值"：
     // 后者是【判断 + 赋值】两步，没有任何同步 —— 并发首次进入会同时写同一个
-    // std::string（未定义行为）。调用方包括库内的解码 / 推流线程（经 IpcTrace /
-    // VCamLogLine），是真正的多线程场景。C++11 保证函数内静态变量只初始化一次。
+    // std::string（未定义行为）。调用方包括库内的解码 / 推流线程，是真正的
+    // 多线程场景。C++11 保证函数内静态变量只初始化一次。
     static const std::string dir = []() -> std::string {
         char buf[MAX_PATH] = {};
         std::string d;
-        // 优先用 %ProgramData%\VNewCam，失败退回 exe 目录
+        // 优先用 %ProgramData%\USBIPCAM，失败退回 exe 目录
         if (GetEnvironmentVariableA("ProgramData", buf, sizeof buf) > 0) {
-            std::string base = std::string(buf) + "\\VNewCam";
+            std::string base = std::string(buf) + "\\USBIPCAM";
             CreateDirectoryA(base.c_str(), nullptr);      // 逐级创建
             d = base + "\\logs";
             CreateDirectoryA(d.c_str(), nullptr);
@@ -119,7 +119,7 @@ inline const std::string& LogDir()
 
 inline std::string LogFilePath()
 {
-    return LogDir() + "\\backend_" + LogDateStamp() + ".log";
+    return LogDir() + "\\usbipcam-" + LogDateStamp() + ".log";
 }
 
 /// <summary>进程启动时打开一次日志文件并长期持有。
@@ -204,9 +204,8 @@ inline void LogLine(const char* fmt, ...)
 #endif
 
     // 环形缓冲容量：新客户端连上时会把这里的内容补发过去（GetRecentLogs）。
-    // 【与前端的关系】UI 端 MainViewModel 的日志列表上限是 500 —— 前端上限必须
-    // >= 本值，否则后端补发的历史会被前端立刻截断（日志面板看起来"少了一截"）。
-    // 两处是独立常量（分属两个进程，无法共享），改动时请同步检查另一处。
+    // 【与 UI 的关系】UI 端 MainViewModel 的日志列表上限须不小于本值，
+    // 否则补发的历史会被立刻截断（日志面板看起来"少了一截"），改动时请同步检查。
     static constexpr size_t kMaxLogs = 200;
     char buf[2048];
     va_list ap;

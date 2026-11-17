@@ -2,36 +2,15 @@
 # Visual Studio Version 16
 VisualStudioVersion = 16.0.30104.148
 MinimumVisualStudioVersion = 10.0.40219.1
+# ============================ 说明 ============================
+# 本解决方案 = USB/IP 网络摄像头的构建方案：
+#   C# UI（VNewCam）+ 后端（VNewCamBackend）+ USB/IP 库（UsbipLib / UsbipDll）
+#   + 共享库（MediaCommon / vcamlog）。不含已移除的本地摄像头/麦克风/鼠标工程。
+#   可用 VS2019 / VS2022 打开（需勾选 v142 工具集与 .NET Framework 4.8 目标包）。
+# =============================================================
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "vcamlog", "USBDeviceLib\vcamlog\vcamlog.vcxproj", "{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}"
 EndProject
-# ============================ 说明 ============================
-# 本解决方案 = 主树（仓库根 D:\Project\QVDevice）的【精简构建方案】：
-#   含 C# UI（VNewCam）、后端、摄像头/USBIP 库与 CameraApp 工具；不含鼠标/驱动工程 ——
-#   便于在 Win7 + VS2019 上直接打开即编（没有"不兼容、无法加载"的工程）。
-# 完整方案（含鼠标/驱动等全部工程）见 QVDEviceAll\QVDEviceAll.sln，两者都能用 VS2019/VS2022 打开；
-#   UI 已从 net9.0-windows 降到 net48，两种 VS 都能编（见下方 VNewCam 处的说明）。
-#
-# 配置口径（全树统一）：
-#   1) PlatformToolset = v142（VS2019；VS2022 需勾选 v142 组件），Win7/10/11 通吃；
-#   2) CRT 一律静态：Release /MT、Debug /MTd —— 不依赖 msvcp/vcruntime/ucrtbase(d)；
-#   3) 第三方 ffmpeg 走树内 USBDeviceLib\third_party\ffmpeg，不引用任何绝对路径。
-#      【版本锁定 7.0】7.1 的 avcodec-61.dll 会加载期导入 Win8+ 才有的
-#      api-ms-win-core-synch-l1-2-0（WaitOnAddress/WakeByAddress*），Win7 上直接起不来。
-#      升级 ffmpeg 前务必 dumpbin /imports 复核 avcodec 的导入表。
-#   4) 曾用过的"自制同名 api-ms-win-core-synch-l1-2-0.dll 顶替"方案已彻底废弃。
-# =============================================================
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MediaCommon", "USBDeviceLib\MediaCommon\MediaCommon.vcxproj", "{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}"
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Camera", "USBDeviceLib\Camera\Camera.vcxproj", "{6B5919E8-2B17-4A91-9FF1-3C2D1A2E4BDC}"
-	ProjectSection(ProjectDependencies) = postProject
-		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44} = {3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}
-	EndProjectSection
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CameraDll", "USBDeviceLib\CameraDll\CameraDll.vcxproj", "{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}"
-	ProjectSection(ProjectDependencies) = postProject
-		{6B5919E8-2B17-4A91-9FF1-3C2D1A2E4BDC} = {6B5919E8-2B17-4A91-9FF1-3C2D1A2E4BDC}
-		{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64} = {C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}
-	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipLib", "USBDeviceLib\Usbip\UsbipLib.vcxproj", "{5A8D3F21-9C4E-4B7A-8E15-3F2A7D9C1B66}"
 EndProject
@@ -42,11 +21,6 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipDll", "USBDeviceLib\Us
 		{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64} = {C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}
 	EndProjectSection
 EndProject
-# VNewCam（C# UI）—— 现在同样是 VS2019 可编译的：
-#   目标框架已由 net9.0-windows 降到 .NET Framework 4.8（VS2019 的项目系统不支持 net5+，
-#   且 .NET 9 官方不支持 Win7），语言级别锁 C# 9；详见 App\VNewCam\ui\VNewCam.csproj 顶部。
-#   构建前提：VS2019 勾选“NET 桌面开发”（提供 .NET Framework 4.8 目标包）；
-#   运行前提：Win7 SP1 装一次 .NET Framework 4.8 运行时（Win10/11 自带，无需安装）。
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VNewCam", "App\VNewCam\ui\VNewCam.csproj", "{630FF57E-50D9-4028-EBC0-A1F4263568DB}"
 	ProjectSection(ProjectDependencies) = postProject
 		{E1F2A3B4-0000-1111-2222-333344445555} = {E1F2A3B4-0000-1111-2222-333344445555}
@@ -54,26 +28,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VNewCam", "App\VNewCam\ui\V
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VNewCamBackend", "App\VNewCam\backend\VNewCamBackend.vcxproj", "{E1F2A3B4-0000-1111-2222-333344445555}"
 	ProjectSection(ProjectDependencies) = postProject
-		{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44} = {7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}
 		{8B3E1C47-5D92-4A6F-9E31-7C4B2D8F1A55} = {8B3E1C47-5D92-4A6F-9E31-7C4B2D8F1A55}
-		{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64} = {C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}
-	EndProjectSection
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CameraApp", "App\CameraApp\CameraApp.vcxproj", "{C0A4E1D2-5B36-4F7A-9E28-1D3C5F7A9B01}"
-	ProjectSection(ProjectDependencies) = postProject
-		{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44} = {7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}
-	EndProjectSection
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Audio", "USBDeviceLib\Audio\Audio.vcxproj", "{A1E5C3D7-4B62-4F18-9A73-2C5D6E8F1B21}"
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MicApp", "App\MicApp\MicApp.vcxproj", "{C3A7E5F9-6D84-41BA-9C95-4E7F8A0B3D43}"
-	ProjectSection(ProjectDependencies) = postProject
-		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32} = {B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}
-	EndProjectSection
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "AudioDll", "USBDeviceLib\AudioDll\AudioDll.vcxproj", "{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}"
-	ProjectSection(ProjectDependencies) = postProject
-		{A1E5C3D7-4B62-4F18-9A73-2C5D6E8F1B21} = {A1E5C3D7-4B62-4F18-9A73-2C5D6E8F1B21}
 		{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64} = {C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}
 	EndProjectSection
 EndProject
@@ -91,14 +46,6 @@ Global
 		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}.Debug|x64.Build.0 = Debug|x64
 		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}.Release|x64.ActiveCfg = Release|x64
 		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}.Release|x64.Build.0 = Release|x64
-		{6B5919E8-2B17-4A91-9FF1-3C2D1A2E4BDC}.Debug|x64.ActiveCfg = Debug|x64
-		{6B5919E8-2B17-4A91-9FF1-3C2D1A2E4BDC}.Debug|x64.Build.0 = Debug|x64
-		{6B5919E8-2B17-4A91-9FF1-3C2D1A2E4BDC}.Release|x64.ActiveCfg = Release|x64
-		{6B5919E8-2B17-4A91-9FF1-3C2D1A2E4BDC}.Release|x64.Build.0 = Release|x64
-		{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}.Debug|x64.ActiveCfg = Debug|x64
-		{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}.Debug|x64.Build.0 = Debug|x64
-		{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}.Release|x64.ActiveCfg = Release|x64
-		{7C4E8F30-1D2A-4E6B-9C05-8A3F2D7E1B44}.Release|x64.Build.0 = Release|x64
 		{5A8D3F21-9C4E-4B7A-8E15-3F2A7D9C1B66}.Debug|x64.ActiveCfg = Debug|x64
 		{5A8D3F21-9C4E-4B7A-8E15-3F2A7D9C1B66}.Debug|x64.Build.0 = Debug|x64
 		{5A8D3F21-9C4E-4B7A-8E15-3F2A7D9C1B66}.Release|x64.ActiveCfg = Release|x64
@@ -115,27 +62,6 @@ Global
 		{630FF57E-50D9-4028-EBC0-A1F4263568DB}.Debug|x64.Build.0 = Debug|Any CPU
 		{630FF57E-50D9-4028-EBC0-A1F4263568DB}.Release|x64.ActiveCfg = Release|Any CPU
 		{630FF57E-50D9-4028-EBC0-A1F4263568DB}.Release|x64.Build.0 = Release|Any CPU
-		{C0A4E1D2-5B36-4F7A-9E28-1D3C5F7A9B01}.Debug|x64.ActiveCfg = Debug|x64
-		{C0A4E1D2-5B36-4F7A-9E28-1D3C5F7A9B01}.Debug|x64.Build.0 = Debug|x64
-		{C0A4E1D2-5B36-4F7A-9E28-1D3C5F7A9B01}.Release|x64.ActiveCfg = Release|x64
-		{C0A4E1D2-5B36-4F7A-9E28-1D3C5F7A9B01}.Release|x64.Build.0 = Release|x64
-		# VNewCam 的配置映射随工程一并注释（见上方说明）
-		#{9C8D7E6F-1234-4321-ABCD-56789ABCDEF0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		#{9C8D7E6F-1234-4321-ABCD-56789ABCDEF0}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		#{9C8D7E6F-1234-4321-ABCD-56789ABCDEF0}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		#{9C8D7E6F-1234-4321-ABCD-56789ABCDEF0}.Release|Any CPU.Build.0 = Release|Any CPU
-		{A1E5C3D7-4B62-4F18-9A73-2C5D6E8F1B21}.Debug|x64.ActiveCfg = Debug|x64
-		{A1E5C3D7-4B62-4F18-9A73-2C5D6E8F1B21}.Debug|x64.Build.0 = Debug|x64
-		{A1E5C3D7-4B62-4F18-9A73-2C5D6E8F1B21}.Release|x64.ActiveCfg = Release|x64
-		{A1E5C3D7-4B62-4F18-9A73-2C5D6E8F1B21}.Release|x64.Build.0 = Release|x64
-		{C3A7E5F9-6D84-41BA-9C95-4E7F8A0B3D43}.Debug|x64.ActiveCfg = Debug|x64
-		{C3A7E5F9-6D84-41BA-9C95-4E7F8A0B3D43}.Debug|x64.Build.0 = Debug|x64
-		{C3A7E5F9-6D84-41BA-9C95-4E7F8A0B3D43}.Release|x64.ActiveCfg = Release|x64
-		{C3A7E5F9-6D84-41BA-9C95-4E7F8A0B3D43}.Release|x64.Build.0 = Release|x64
-		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}.Debug|x64.ActiveCfg = Debug|x64
-		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}.Debug|x64.Build.0 = Debug|x64
-		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}.Release|x64.ActiveCfg = Release|x64
-		{B2F6D4E8-5C73-40A9-8B84-3D6E7F9A2C32}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

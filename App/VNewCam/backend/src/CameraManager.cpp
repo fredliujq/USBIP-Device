@@ -1,18 +1,14 @@
 // CameraManager.cpp - 摄像头列表管理 + 引擎操作实现
-// 本地挂载：vcambus -> VcamBusDevice（VCamBus SDK，CameraApp 同款）
-//   （usbip-win2 本地 vhci 模式已移除：只保留它的网络摄像头模式）
-// 网络挂载：UsbipServer + FrameSource（USB/IP 服务器，参考 VCamUSBIP）。
+// USB/IP 设备统一走 UsbipCompositeDevice：摄像头+麦克风复合设备，单端口单 busid。
+// 本程序只管理 USB/IP 设备，不含本地 vcambus 设备。
 #include "CameraManager.h"
 
 #include <cstdlib>   // strtoul
 #include <chrono>
 #include <thread>
 
-#include "DriverManager.h"
 #include "Log.h"
-#include "engine/local/composite_device.h"   // 复合库后端（源 + 视频设备 + 音频设备）
-#include "engine/local/mic_device.h"         // 纯麦克风设备（type=mic，MicDevice 库）
-#include "engine/local/vcam_device_common.h" // vcam::Utf8ToWide（清幽灵时认领音频端点用）
+#include "UsbipCompositeDevice.h"
 
 namespace vcam {
 
@@ -57,62 +53,31 @@ std::string FirstVideoPath(const std::vector<std::string>& v)
     return v.empty() ? std::string() : v.front();
 }
 
-// 本地引擎配置（VCamLocalGUI 的 CamConfig）
-// isoMode 是全局项（Config::isoMode → CameraManager::m_isoMode），只对本地
-// 有意义：网络 USB/IP 路径由 usbip 自己的机制决定数据方向。
-CamConfig ToLocalConfig(const Cam& c, const CodecCfg& codec,
-                        const std::string& isoMode, bool purgeGhosts)
+// USB/IP 复合设备配置（Cam -> CamConfig）。
+// 一台复合设备同时提供 UVC 摄像头 + UAC 麦克风，所有设备共用同一个 TCP 端口
+// （配置的 usbipPort，默认 3240）。媒体文件同时作为视频源和音源。
+CamConfig ToCompositeConfig(const Cam& c, const CodecCfg& codec, int tcpPort)
 {
     CamConfig cfg;
-    // 卸载后是否清幽灵节点（全局配置 → CamConfig → 引擎，卸载线程用它决定做不做）
-    cfg.purgeGhosts = purgeGhosts;
-    cfg.name      = c.name.empty() ? "VCam Local Camera" : c.name;
-    cfg.width     = c.width;
-    cfg.height    = c.height;
-    cfg.fps       = c.fps;
-    cfg.format    = c.format.empty() ? "yuy2" : c.format;
-    cfg.vid       = c.vid.empty() ? "0xBB20" : c.vid;
-    cfg.pid       = c.pid.empty() ? "0xCC10" : c.pid;
-    cfg.videoPaths = c.videoPaths;                  // 播放列表（顺序即播放顺序）
-    cfg.videoPath  = FirstVideoPath(c.videoPaths);  // 兼容镜像
-    cfg.usbVersion = c.usbVersion.empty() ? "USB2.0" : c.usbVersion;
-    /* UVC 版本号（描述符 bcdUVC）："1.0" / "1.1" / "1.5"，空 = 1.5。
-     * 【必须显式填】CamConfig 的默认值是 "1.5"，漏填就会把用户的 1.1/1.0 悄悄
-     * 变成 1.5 —— 表现为"界面配了 1.1，挂载日志却是 uvc=1.5"。 */
-    cfg.uvcVersion = c.uvcVersion.empty() ? "1.5" : c.uvcVersion;
-    cfg.isoMode    = isoMode;                   // 等时传输模式（全局项，见上）
-    ApplyCodecToCamConfig(cfg, codec);          // 全局参数
-    ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖（MJPEG 画质）
-    // 虚拟麦克风（UAC）+ 设备 GUID（只有本地 vcambus 路径会挂 CC20 / 用 GUID）
-    cfg.audioEnabled  = c.audioEnabled;
-    cfg.audioRate     = c.audioRate;
-    cfg.audioChannels = c.audioChannels;
-    cfg.audioVolume   = c.audioVolume;
-    cfg.videoGuid     = c.videoGuid;
-    cfg.audioGuid     = c.audioGuid;
-    return cfg;
-}
-
-// 网络引擎配置（Cam -> CamConfig）。UVC 描述符 / 服务器注册的细节由
-// UsbipCameraDevice 自己负责，控制器不再接触 UvcDevice::Config。
-CamConfig ToNetCamConfig(const Cam& c, const CodecCfg& codec)
-{
-    CamConfig cfg;
-    cfg.name       = c.name.empty() ? "VCam Net Camera" : c.name;
-    cfg.width      = c.width;
-    cfg.height     = c.height;
-    cfg.fps        = c.fps;
-    cfg.format     = c.format.empty() ? "yuy2" : c.format;
-    cfg.videoPaths = c.videoPaths;                  // 播放列表
-    cfg.videoPath  = FirstVideoPath(c.videoPaths);  // 兼容镜像
-    cfg.vid        = c.vid.empty() ? "0xBB20" : c.vid;
-    cfg.pid        = c.pid.empty() ? "0xCC10" : c.pid;
-    cfg.usbVersion = c.usbVersion.empty() ? "USB2.0" : c.usbVersion;
-    cfg.uvcVersion = c.uvcVersion.empty() ? "1.5" : c.uvcVersion;   // 见本地路径注释
-    // 网络路径此前把 MJPEG 质量写死 50，配置对它不起作用；现在同本地一起走
-    // ApplyCodecToCamConfig（未设置给 0，由库内按分辨率自动分档）。
-    ApplyCodecToCamConfig(cfg, codec);          // 全局参数
-    ApplyCameraCodecOverride(cfg, c.codec);     // 本摄像头覆盖（MJPEG 画质）
+    cfg.name          = c.name.empty() ? "USB/IP 设备" : c.name;
+    // 视频参数
+    cfg.width         = c.width;
+    cfg.height        = c.height;
+    cfg.fps           = c.fps;
+    cfg.format        = c.format.empty() ? "mjpeg" : c.format;
+    cfg.videoPaths    = c.videoPaths;
+    cfg.videoPath     = FirstVideoPath(c.videoPaths);
+    // 音频参数
+    cfg.audioRate     = c.audioRate > 0 ? c.audioRate : 48000;
+    cfg.audioChannels = c.audioChannels > 0 ? c.audioChannels : 2;
+    cfg.audioVolume   = c.audioVolume > 0 ? c.audioVolume : 100;
+    cfg.audioEnabled  = true;   // 复合设备恒带麦克风
+    // 媒体文件：audioFile / videoPath / videoPaths 首项都作为复合源
+    cfg.audioFile     = c.audioFile.empty() ? cfg.videoPath : c.audioFile;
+    // 所有 USB/IP 设备共用的服务端口
+    cfg.tcpPort       = tcpPort > 0 ? tcpPort : 3240;
+    ApplyCodecToCamConfig(cfg, codec);
+    ApplyCameraCodecOverride(cfg, c.codec);
     return cfg;
 }
 
@@ -131,37 +96,11 @@ void CameraManager::Shutdown()
         return;              // main 已显式调过；析构时不再重复（退出期日志静态状态可能已销毁）
     m_shutdownDone = true;
 
-    bool hadLocal = false;
-    bool purgeGhosts = true;         // 锁内从配置取（见下）
-    // 清幽灵时认领音频端点用的名字（端点节点不带设备线索，只能按名字匹配）：
-    // 系统的音频端点名形如 "<类别名> (<设备名>)"（如 "麦克风 (1k@30-2)"），里面已含
-    // 完整设备名 —— 按【裸设备名】子串匹配即可。库里不再给麦名拼 " 麦克风" 后缀，
-    // 这里也就不要再拼（拼了反而匹配不上，端点名里根本没有那个后缀）。
-    std::vector<std::wstring> ghostHints;
     std::vector<std::shared_ptr<ICamTransport>> devs;
     std::shared_ptr<UsbipServer> server;
     {
         std::lock_guard<std::mutex> lock(m_mx);
-        purgeGhosts = m_purgeGhosts;      // 锁内取一次，锁外清理时用
-        for (const auto& c : m_cams) {
-            const std::wstring n = vcam::Utf8ToWide(c.name);
-            if (!n.empty())
-                ghostHints.push_back(n);
-        }
-        // 只有本地设备（复合摄像头 / 纯麦克风，都挂在 vcambus 总线上）卸载后才会
-        // 留下需要清理的幽灵节点，故单独统计
-        for (auto& c : m_cams) {
-            if ((c.type == "local" || c.type == "mic") && m_devices.count(c.id)) {
-                hadLocal = true;
-                break;
-            }
-        }
-        if (hadLocal) {
-            // 逐个记日志：不写的话退出日志里看不出卸了谁，和"没卸载"无法区分。
-            for (auto& kv : m_devices)
-                LogLine("[Cam] 退出：卸载 camera id=%d", kv.first);
-        }
-        // 锁内只做"摘出来"，实际停止放到锁外（停帧源 / PnP 卸载都慢）。
+        // 锁内只做"摘出来"，实际停止放到锁外（停帧源慢）。
         for (auto& kv : m_devices)
             devs.push_back(kv.second);
         m_devices.clear();
@@ -177,16 +116,6 @@ void CameraManager::Shutdown()
         d->stop();
     if (server)
         server->stop();
-
-    // 卸载会留下"非存在设备"节点（设备管理器 -> 显示隐藏设备 里的灰摄像头），
-    // 与 Detach() 同样处理。这里【必须同步做】：进程马上就要退出，Detach() 那种
-    // detach 线程会被 ExitProcess 直接掐掉，等于没清。
-    // PnP 收尾需要时间：每轮等 500ms，有删到就再扫一轮（Parent 会在子节点删完
-    // 后才变成幽灵），最多 4 轮。没有本地摄像头时直接跳过，不拖慢退出。
-    // 配置里关掉"清幽灵"就到此为止：不碰系统里的任何设备节点（用户自己处理）
-    if (!hadLocal || !purgeGhosts)
-        return;
-    DriverManager().PurgeVcamGhostsWithRetry(ghostHints);
 }
 
 void CameraManager::SetLogSink(LogSink sink, void* ctx)
@@ -222,7 +151,7 @@ void CameraManager::LoadFromConfig(const std::vector<CameraCfg>& cfgs)
     for (auto& c : cfgs) {
         // 重复 id 必须在这里挡掉：FindLocked 只命中第一个、Remove 只删第一个，
         // 另一个会变成"永远不可达"的僵尸项，而且每次 Save 都原样写回，
-        // 形成永久残留（手工改过 config.json 时很容易踩到）。
+        // 形成永久残留（手工改过 usbipcam-config.json 时很容易踩到）。
         if (FindLocked(c.id) != nullptr) {
             LogLine("[Cam] 跳过重复 id=%d 的配置项（name=%s）", c.id, c.name.c_str());
             continue;
@@ -295,11 +224,9 @@ int CameraManager::Add(const CameraCfg& cfg)
     std::lock_guard<std::mutex> lock(m_mx);
     Cam cam;
     cam.id = m_nextId++;
-    cam.type = cfg.type.empty() ? "local" : cfg.type;
-    cam.name = cfg.name.empty()
-                   ? (cam.type == "net" ? "网络摄像头"
-                                        : (cam.type == "mic" ? "虚拟麦克风" : "本地摄像头"))
-                   : cfg.name;
+    // 只接受 USB/IP 类型：摄像头 net / 麦克风 usbip-mic，其余一律归为 net。
+    cam.type = (cfg.type == "usbip-mic") ? "usbip-mic" : "net";
+    cam.name = cfg.name.empty() ? (cam.type == "usbip-mic" ? "USB/IP 麦克风" : "网络摄像头") : cfg.name;
     cam.width = cfg.width > 0 ? cfg.width : 640;
     cam.height = cfg.height > 0 ? cfg.height : 480;
     cam.fps = cfg.fps > 0 ? cfg.fps : 30;
@@ -376,14 +303,9 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
         return false;
     }
 
-    // 覆盖字段（与 Add 相同的规范化规则）
-    if (!cfg.type.empty())
-        cam->type = cfg.type;
-    cam->name     = cfg.name.empty()
-                        ? (cam->type == "net" ? "网络摄像头"
-                                              : (cam->type == "mic" ? "虚拟麦克风"
-                                                                    : "本地摄像头"))
-                        : cfg.name;
+    // 覆盖字段（与 Add 相同的规范化规则）。
+    cam->type = (cfg.type == "usbip-mic") ? "usbip-mic" : "net";
+    cam->name = cfg.name.empty() ? (cam->type == "usbip-mic" ? "USB/IP 麦克风" : "网络摄像头") : cfg.name;
     cam->width    = cfg.width  > 0 ? cfg.width  : 640;
     cam->height   = cfg.height > 0 ? cfg.height : 480;
     cam->fps      = cfg.fps    > 0 ? cfg.fps    : 30;
@@ -609,116 +531,42 @@ bool CameraManager::Attach(int id, std::string* err)
     // 控制器锁，一次挂载会把 UI 每秒一次的 listCameras 和所有其它操作一起堵住
     // —— 表现为"点挂载后界面卡住、状态列不刷新"。
     CamConfig cfg;
-    std::string type;
-    std::string audioFile;      // 纯麦克风（type=mic）的音源文件，锁外交给设备用
-    std::shared_ptr<UsbipServer> server;
     {
         std::lock_guard<std::mutex> lock(m_mx);
         Cam* cam = FindLocked(id);
         if (!cam) {
-            LogLine("[Cam] attach id=%d 失败：摄像头不存在", id);
-            if (err) *err = "摄像头不存在（可能已被删除）";
+            LogLine("[Cam] attach id=%d 失败：设备不存在", id);
+            if (err) *err = "设备不存在（可能已被删除）";
             return false;
         }
         if (cam->status == "attached" || cam->status == "streaming" || m_devices.count(id))
             return true;   // 已挂载
 
-        // 防并发重复挂载同一个 id（两个客户端同时发 attachCamera）
+        // 防并发重复挂载同一个 id
         if (!m_attaching.insert(id).second)
             return true;   // 已有一次挂载在进行，交给它
 
-        type   = cam->type;
-        // 纯麦克风的音源文件：start() 成功后要在锁外交给库，先在这里取出来
-        audioFile = cam->audioFile;
-        cfg  = (type == "net") ? ToNetCamConfig(*cam, m_codec)
-                               : ToLocalConfig(*cam, m_codec, m_isoMode, m_purgeGhosts);
-        // 网络摄像头共用一台服务器：取 shared_ptr 副本，锁外使用期间不会被
-        // StopServer 析构掉。
-        if (type == "net")
-            server = m_server;   // 可能为空 -> 下面启动
+        // 所有 USB/IP 设备统一走复合设备（摄像头+麦克风一体、单端口）。
+        cfg = ToCompositeConfig(*cam, m_codec, m_usbipPort);
     }
 
     // ---- 以下全部在锁外 ----
     std::shared_ptr<ICamTransport> dev;
     std::string why;
 
-    if (type == "net") {
-        if (!server) {
-            std::string srvErr;
-            {
-                std::lock_guard<std::mutex> lock(m_mx);
-                if (EnsureNetServerLocked(&srvErr))
-                    server = m_server;
-            }
-            why = srvErr;
-        }
-        if (!server) {
-            if (why.empty()) why = "USB/IP 服务器启动失败";
-            LogLine("[Cam] net attach id=%d 失败：%s", id, why.c_str());
-            if (err) *err = why;
-            FinishAttaching(id, nullptr, "error");
-            return false;
-        }
-        dev = std::make_shared<UsbipCameraDevice>(server);
-    } else if (type == "mic") {
-        // 纯麦克风设备（type=mic）：只挂一台 UAC 麦克风，不出视频。
-        // 用 MicDevice 库（micdev-D.dll，VCamMicDev*）——它是 audio 库的独立副本，
-        // 原库与复合后端都不受影响。
-        DriverManager drv;
-        if (!drv.Detect("vcambus").installed) {
-            why = "本地挂载失败：vcambus 驱动未安装（设置 → 驱动管理）";
-            LogLine("[Cam] attach id=%d 失败：vcambus 驱动未安装", id);
-            if (err) *err = why;
-            FinishAttaching(id, nullptr, "error");
-            return false;
-        }
-        dev = std::make_shared<MicDevice>();
-    } else {
-        // local：本地挂载（usbip-win2 的本地 vhci 模式已移除，它只用于网络摄像头）
-        // 媒体源只有一条路：复合库（源 + 推流都在 composite-D.dll 内）
-        DriverManager drv;
-        if (!drv.Detect("vcambus").installed) {
-            why = "本地挂载失败：vcambus 驱动未安装（设置 → 驱动管理）";
-            LogLine("[Cam] attach id=%d 失败：vcambus 驱动未安装", id);
-            if (err) *err = why;
-            FinishAttaching(id, nullptr, "error");
-            return false;
-        }
-        dev = std::make_shared<CompositeDevice>();
-    }
-
-    if (!dev->start(cfg)) {
-        if (why.empty()) {
-            if (auto* comp = dynamic_cast<CompositeDevice*>(dev.get()))
-                why = comp->lastError();
-            else if (auto* mic = dynamic_cast<MicDevice*>(dev.get()))
-                why = mic->lastError();
-        }
-        if (why.empty()) {
-            why = (type == "net") ? "网络摄像头注册失败（详见 [Net] 日志）"
-                                  : "本地挂载失败（详见 [VCamBus] 日志）";
-        }
-        // 用户口径：界面"加载设备"失败的结果（中文 + 设备名 + 原因）
-        LogLine("[Cam] 加载设备失败：%s（%s）", cfg.name.c_str(), why.c_str());
+    // USB/IP 复合设备：动态加载 usbip_composite DLL，在所有设备共用的端口监听。
+    auto comp = std::make_shared<UsbipCompositeDevice>();
+    if (!comp->start(cfg)) {
+        why = comp->lastError();
+        LogLine("[Cam] 复合设备加载失败：%s（%s）", cfg.name.c_str(), why.c_str());
         if (err) *err = why;
         FinishAttaching(id, nullptr, "error");
         return false;
     }
-
-    // 纯麦克风：音源文件（可选）在设备起来后交给新麦克风库播放。
-    // 走的是库的运行期接口（VCamMicDevSetFile），不必把路径塞进 CamConfig 重挂设备；
-    // 失败只记日志 —— 库会保持原来的音源（合成音），麦克风本身仍然可用。
-    if (type == "mic") {
-        if (auto* mic = dynamic_cast<MicDevice*>(dev.get())) {
-            if (!audioFile.empty())
-                mic->setFile(audioFile);
-        }
-    }
+    dev = std::move(comp);
 
     // 麦克风音量被【系统】改动（Windows 音量滑块 / 静音）时回报：更新配置值 +
-    // 广播给界面（滑块跟着动）。两种设备的麦都在链上：复合设备的麦走设备层 Audio
-    // （CompositeDevice 转发），纯麦克风走 MicDevice 库（转发同一套）。
-    // 不支持音量的后端是接口里的默认空实现，不必特判。
+    // 广播给界面（滑块跟着动）。不支持音量的后端是接口里的默认空实现，不必特判。
     // 捕获 id 而不是 Cam*：设备在挂期间摄像头可能被删掉，回调里会重新查表。
     {
         const int micId = id;
@@ -801,50 +649,31 @@ bool CameraManager::Detach(int id, std::string* err)
     return true;
 }
 
-bool CameraManager::StartServer(std::string* err)
+bool CameraManager::StartServer(std::string* /*err*/)
 {
-    std::lock_guard<std::mutex> lock(m_mx);
-    if (m_serverRunning)
-        return true;
-    if (!EnsureNetServerLocked(err)) {
-        if (err && err->empty()) *err = "USB/IP 服务器启动失败";
-        return false;
-    }
+    // 复合设备架构下没有独立的中央服务器：每台 UsbipComposite 设备在 Attach
+    // 时自己监听共用端口。这里保持空操作以兼容 UI 的"启动服务"按钮，
+    // 避免额外 bind 端口与复合设备冲突。
     return true;
 }
 
-bool CameraManager::StopServer(std::string* err)
+bool CameraManager::StopServer(std::string* /*err*/)
 {
-    (void)err;   // 停止没有已知的失败路径，保留参数是为了与 StartServer 对称
-
-    // 同 Detach：停帧源 / 停服务器都是慢操作，锁内只做"摘出来"，锁外再停。
+    // 停止所有已挂载的复合设备（它们的监听端口随之释放）。
     std::vector<std::shared_ptr<ICamTransport>> stopping;
-    std::shared_ptr<UsbipServer> server;
     {
         std::lock_guard<std::mutex> lock(m_mx);
-        if (!m_serverRunning)
-            return true;
+        for (auto& kv : m_devices)
+            stopping.push_back(kv.second);
+        m_devices.clear();
         for (auto& c : m_cams) {
-            if (c.type != "net")
-                continue;
-            auto it = m_devices.find(c.id);
-            if (it != m_devices.end()) {
-                stopping.push_back(std::move(it->second));
-                m_devices.erase(it);
-            }
             if (c.status == "attached" || c.status == "streaming")
                 c.status = "idle";
         }
-        server = m_server;          // 先持一份引用，锁外再 stop
-        m_server.reset();
-        m_serverRunning = false;
     }
-    // 顺序不可颠倒：网络摄像头的帧源线程会回调服务器，必须先停摄像头
     for (auto& d : stopping)
         d->stop();
-    if (server)
-        server->stop();
-    LogLine("[Cam] USB/IP 服务器已停止");
+    LogLine("[Cam] 所有 USB/IP 复合设备已停止");
     return true;
 }
 

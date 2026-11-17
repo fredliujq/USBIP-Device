@@ -206,22 +206,8 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Style="{StaticResource Card}">
-                            <StackPanel>
-                                <TextBlock Text="数据传输模式" FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextPrimary}"/>
-                                <ComboBox x:Name="IsoModeBox" Width="260"
-                                          HorizontalAlignment="Left" Margin="0,6,0,4">
-                                    <ComboBoxItem Content="PUSH — 上层按节拍推帧（默认）"/>
-                                    <ComboBoxItem Content="PULL — 驱动按 URB 取帧"/>
-                                </ComboBox>
-                                <TextBlock TextWrapping="Wrap"
-                                           Foreground="{StaticResource TextSecondary}"
-                                           Text="本地摄像头的等时数据传输方式。PUSH：上层按自己的节拍主动推帧（现行行为，兼容性最好）。PULL：驱动在每次 URB 到达时向画面源取数据，节奏完全由主机驱动，帧率更稳、整机占用更低（需要最新驱动）。改动对下一次挂载生效，已在挂载中的摄像头需重新挂载。"/>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource Card}">
+                        <!-- 设备节点清理为本地设备专用：USB/IP 设备不产生本机幽灵节点，隐藏 -->
+                        <Border Style="{StaticResource Card}" Visibility="Collapsed">
                             <StackPanel>
                                 <TextBlock Text="设备节点清理" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimary}"/>
@@ -229,7 +215,7 @@
                                           Content="卸载设备后清理幽灵节点（默认勾选）"/>
                                 <TextBlock TextWrapping="Wrap"
                                            Foreground="{StaticResource TextSecondary}"
-                                           Text="幽灵节点 = 设备已卸载、但实例键还留在 PnP 里的历史设备（设备管理器「显示隐藏设备」里的灰色节点，声音设置里那些同名的“N- 麦克风”端点也是这么来的）。勾选：卸载摄像头/麦克风、后台退出时顺手删掉它们，列表保持干净（需要管理员，后台以管理员运行）。不勾选：完全不动系统里的设备节点，自己用设备管理器处理。"/>
+                                           Text="USB/IP 设备由服务端提供，本机不产生需清理的设备节点。"/>
                             </StackPanel>
                         </Border>
 
@@ -285,7 +271,7 @@
                     <TextBlock DockPanel.Dock="Top" Text="驱动管理" FontSize="15" FontWeight="Bold"
                                Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
                     <TextBlock DockPanel.Dock="Top"
-                               Text="VCamBus 用于本地摄像头（需开启测试签名）。网络摄像头为提供数据的服务，无需安装本机驱动。"
+                               Text="USB/IP 驱动（usbip-win2 / UDE）让本机把远端的虚拟摄像头/麦克风识别成真实 USB 设备。微软 WHLK 签名，无需测试签名；安装期间所有 USB 3.0 Hub 会短暂重启。"
                                 Foreground="{StaticResource TextSecondary}"
                                TextWrapping="Wrap" Margin="0,0,0,12"/>
 
@@ -312,18 +298,6 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel>
                             <StackPanel x:Name="CardsPanel"/>
-
-                            <Border Style="{StaticResource Card}" Background="#F0FDF4" BorderBrush="#BBF7D0">
-                                <StackPanel Orientation="Horizontal">
-                                    <Ellipse x:Name="TsDot" Width="9" Height="9" VerticalAlignment="Center"
-                                             Margin="0,0,8,0" Fill="#9CA3AF"/>
-                                    <TextBlock x:Name="TsText" 
-                                               Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
-                                    <Button x:Name="RefreshTsBtn" Content="重新检测"
-                                            Style="{StaticResource SmallBtn}" Margin="12,0,0,0"
-                                            Click="RefreshTsBtn_Click"/>
-                                </StackPanel>
-                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </DockPanel>
@@ -338,12 +312,10 @@
 
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="两条独立的虚拟摄像头链路" FontWeight="SemiBold"
+                                <TextBlock Text="USB/IP 虚拟设备链路" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
                                 <TextBlock  Foreground="{StaticResource TextPrimary}"
-                                           TextWrapping="Wrap" LineHeight="20"><Run Text="本地摄像头：VCamBus 虚拟 USB 总线驱动 + 微软原生 usbvideo.sys，设备管理器中呈现为一台真实 USB 摄像头。"/></TextBlock>
-                                <TextBlock  Foreground="{StaticResource TextPrimary}"
-                                           TextWrapping="Wrap" LineHeight="20" Margin="0,6,0,0"><Run Text="网络摄像头：USB/IP 服务器把虚拟 UVC 设备导出给远端 attach，本机不产生设备节点。"/></TextBlock>
+                                           TextWrapping="Wrap" LineHeight="20"><Run Text="USB/IP 服务器把虚拟 UVC 摄像头（及 UAC 麦克风）导出给远端 attach，本机无需安装虚拟总线驱动。"/></TextBlock>
                             </StackPanel>
                         </Border>
 

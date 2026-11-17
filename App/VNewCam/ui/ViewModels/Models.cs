@@ -90,10 +90,10 @@ namespace VNewCam.ViewModels
             }
         }
         /// <summary>类型列文字：网络 / 本地（麦克风也是"本地"）。</summary>
-        public string TypeText => Type == "net" ? "网络" : "本地";
+        public string TypeText => Type == "usbip-mic" ? "USB/IP麦克风" : "USB/IP摄像头";
 
         /// <summary>纯麦克风设备（type=mic，只出一台 UAC，后端走新麦克风库 MicDevice）。</summary>
-        public bool IsMic => Type == "mic";
+        public bool IsMic => Type == "mic" || Type == "usbip-mic";
         /// <summary>摄像头（本地 / 网络）。操作列弹层按它二选一：摄像头 = 播放位置，麦克风 = 音量。</summary>
         public bool IsCameraLike => !IsMic;
 

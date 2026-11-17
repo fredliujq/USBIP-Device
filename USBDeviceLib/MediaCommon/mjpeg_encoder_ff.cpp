@@ -1,5 +1,5 @@
 /* mjpeg_encoder_ff.cpp —— FFmpeg libavcodec MJPEG 编码器实现
- * 移植自 VNewCam backend/src/engine/shared/MjpegEncoder.cpp（实测出图版） */
+ * 移植自既有 MjpegEncoder.cpp（实测出图版） */
 #include "mjpeg_encoder_ff.h"
 
 extern "C" {

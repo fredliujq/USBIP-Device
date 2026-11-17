@@ -126,26 +126,85 @@ namespace VNewCam
             {
                 if (!await _vm.EnsureBackendAsync())
                     return;
-                // 驱动状态获取失败：多半连上了残留/半死/旧版后端实例（幽灵管道无响应）。
-                // 杀光重启干净后端再试，避免把"查询失败"误显示为"未安装驱动"。
-                if (!await _vm.RefreshDriversAsync() && _vm.BackendConnected)
-                {
-                    _vm.StatusText = "驱动状态获取失败，正在重启后台重试…";
-                    await _vm.RestartBackendAsync();
-                    await _vm.RefreshDriversAsync();
-                }
+                await _vm.RefreshDriversAsync();
                 await _vm.RefreshCamerasAsync();
                 await MaybeShowDriverPromptAsync();
             };
+
+            // 退出时同步关闭核心引擎（卸载所有设备并保存配置）。
+            Closed += (_, _) => _vm.StopBackend();
+        }
+
+        /// <summary>打开"添加 USB/IP 麦克风"对话框：名称 / 音源文件 / 采样率 / 声道 / 音量。
+        /// 提交走 addCamera（type="usbip-mic"）—— 后端用 UsbipMic 库在自己的 TCP 端口
+        /// 挂一台纯 UAC 麦克风，选中的音源文件由库解码播放（留空 = 库内合成音）。</summary>
+        private async Task ShowAddMicDialogAsync()
+        {
+            AddMicDialog dlg;
+            try
+            {
+                dlg = new AddMicDialog(_vm) { Owner = this };
+            }
+            catch (Exception ex)
+            {
+                App.LogException(ex);
+                MessageBox.Show(this, $"打开添加麦克风对话框失败：{ex.Message}", "VNewCam",
+                                MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            if (dlg.ShowDialog() != true)
+                return;
+
+            // 麦克风无视频：分辨率/帧率/帧格式是占位值；driver 留空（USB/IP 无需驱动）。
+            int id = await _vm.AddCameraAsync("usbip-mic", dlg.MicName, 640, 480, 30,
+                                              new List<string>(), "yuy2", dlg.UsbVersion, "",
+                                              "", -1,
+                                              false, dlg.AudioRate, dlg.AudioChannels,
+                                              dlg.AudioVolume,
+                                              "", dlg.AudioGuid, dlg.AudioFile);
+            if (id < 0)
+                MessageBox.Show(this, "添加 USB/IP 麦克风失败（请检查后台是否运行、USB/IP 端口是否被摄像头占用、音源文件是否存在）",
+                                "VNewCam", MessageBoxButton.OK, MessageBoxImage.Error);
+            else
+                await _vm.RefreshCamerasAsync();
+        }
+
+        /// <summary>编辑 USB/IP 麦克风参数：复用麦克风对话框（编辑模式预填原值，GUID 沿用不变）。</summary>
+        private async Task ShowEditMicDialogAsync(CameraItemVm cam)
+        {
+            AddMicDialog dlg;
+            try
+            {
+                dlg = new AddMicDialog(_vm, cam) { Owner = this };
+            }
+            catch (Exception ex)
+            {
+                App.LogException(ex);
+                MessageBox.Show(this, $"打开编辑麦克风对话框失败：{ex.Message}", "VNewCam",
+                                MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            if (dlg.ShowDialog() != true)
+                return;
+
+            var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, "usbip-mic", dlg.MicName, 640, 480, 30,
+                                                        new List<string>(), "yuy2", dlg.UsbVersion, "",
+                                                        "", -1,
+                                                        false, dlg.AudioRate, dlg.AudioChannels,
+                                                        dlg.AudioVolume,
+                                                        "", dlg.AudioGuid, dlg.AudioFile);
+            if (!ok)
+            {
+                MessageBox.Show(this, $"保存麦克风参数失败：{err}", "VNewCam",
+                                MessageBoxButton.OK, MessageBoxImage.Error);
+                await _vm.RefreshCamerasAsync();
+                return;
+            }
+            await _vm.RefreshCamerasAsync();
         }
 
         private async Task ShowAddCameraDialogAsync()
         {
-            // 先刷新驱动状态：对话框里"本地模式 / H.264 是否可选"取决于 vcambus 是否已安装，
-            // 而驱动列表只在主窗口 Loaded 时刷过一次 —— 之后用户用设置页 / 命令行 / 脚本
-            // 装了驱动，这里就会拿到过期状态，表现为"本地模式 + 驱动为空 + H.264 灰掉"。
-            await _vm.RefreshDriversAsync();
-
             AddCameraDialog dlg;
             try
             {
@@ -178,90 +237,10 @@ namespace VNewCam
                 await _vm.RefreshCamerasAsync();
         }
 
-        /// <summary>打开"添加麦克风"对话框：名称 / 音源文件 / 采样率 / 声道 / 音量 / USB 版本。
-        /// 提交走 addCamera（type="mic"）—— 后端用**新麦克风设备库**（MicDevice / micdev-D.dll）
-        /// 挂一台纯 UAC 设备；选中的音源文件由库解码播放（留空 = 库内 440Hz 合成音）。</summary>
-        private async Task ShowAddMicDialogAsync()
-        {
-            // 与添加摄像头同理：麦克风也挂在 VCamBus 上，先刷新驱动状态，
-            // 免得本地驱动装了但列表还是旧快照
-            await _vm.RefreshDriversAsync();
-
-            AddMicDialog dlg;
-            try
-            {
-                dlg = new AddMicDialog(_vm) { Owner = this };
-            }
-            catch (Exception ex)
-            {
-                App.LogException(ex);
-                MessageBox.Show(this, $"打开添加麦克风对话框失败：{ex.Message}", "VNewCam",
-                                MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
-            if (dlg.ShowDialog() != true)
-                return;
-
-            // 麦克风没有视频：分辨率 / 帧率 / 帧格式只是配置里的占位值（后端 MicDevice 不读）；
-            // driver 只有 vcambus 一条路；videoPaths 为空；audioEnabled 对纯麦克风无意义（恒 false）。
-            int id = await _vm.AddCameraAsync("mic", dlg.MicName, 640, 480, 30,
-                                              new List<string>(), "yuy2", dlg.UsbVersion, "",
-                                              "vcambus",
-                                              -1,
-                                              false, dlg.AudioRate, dlg.AudioChannels,
-                                              dlg.AudioVolume,
-                                              "", dlg.AudioGuid,
-                                              dlg.AudioFile);
-            if (id < 0)
-                MessageBox.Show(this, "添加麦克风失败（后台不可用）", "VNewCam",
-                                MessageBoxButton.OK, MessageBoxImage.Error);
-            else
-                await _vm.RefreshCamerasAsync();
-        }
-
-        /// <summary>编辑麦克风参数：复用麦克风对话框（编辑模式预填原值，GUID 沿用不变）。
-        /// 走 updateCamera（type 保持 "mic"）；已挂载时后端会拒绝，需先卸载。</summary>
-        private async Task ShowEditMicDialogAsync(CameraItemVm cam)
-        {
-            AddMicDialog dlg;
-            try
-            {
-                dlg = new AddMicDialog(_vm, cam) { Owner = this };
-            }
-            catch (Exception ex)
-            {
-                App.LogException(ex);
-                MessageBox.Show(this, $"打开编辑麦克风对话框失败：{ex.Message}", "VNewCam",
-                                MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
-            if (dlg.ShowDialog() != true)
-                return;
-
-            var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, "mic", dlg.MicName, 640, 480, 30,
-                                                        new List<string>(), "yuy2", dlg.UsbVersion, "",
-                                                        "vcambus",
-                                                        -1,
-                                                        false, dlg.AudioRate, dlg.AudioChannels,
-                                                        dlg.AudioVolume,
-                                                        "", dlg.AudioGuid,
-                                                        dlg.AudioFile);
-            if (!ok)
-            {
-                MessageBox.Show(this, $"保存麦克风参数失败：{err}", "VNewCam",
-                                MessageBoxButton.OK, MessageBoxImage.Error);
-                // 超时场景参数可能已生效，无条件刷一次列表
-                await _vm.RefreshCamerasAsync();
-                return;
-            }
-            await _vm.RefreshCamerasAsync();
-        }
-
-        /// <summary>编辑参数：麦克风与摄像头字段完全不同，必须分开走各自的对话框 ——
-        /// 用摄像头对话框编辑麦克风会把 type 从 "mic" 改成 "local"，麦克风就变成摄像头了。</summary>
+        /// <summary>编辑设备参数：麦克风与摄像头字段不同，分开走各自的对话框。</summary>
         private async Task ShowEditCameraDialogAsync(CameraItemVm cam)
         {
-            if (cam.IsMic)
+            if (cam.IsMic || cam.Type == "usbip-mic")
             {
                 await ShowEditMicDialogAsync(cam);
                 return;

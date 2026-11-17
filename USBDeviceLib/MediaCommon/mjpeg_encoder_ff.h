@@ -1,6 +1,6 @@
 /* mjpeg_encoder_ff.h —— FFmpeg libavcodec MJPEG 编码器（C 接口包装）
  *
- * 方案对齐 VNewCam backend/src/engine/shared/MjpegEncoder（实测出图版）：
+ * 方案对齐既有 MJPEG 编码器实现（实测出图版）：
  * AV_CODEC_ID_MJPEG + YUV420P(JPEG range) + qmin=qmax 恒定量化 + sws YUYV422→YUV420P。
  * 链接依赖：avcodec.lib avutil.lib swscale.lib；运行时 DLL：avcodec-61/avutil-59/swscale-8。
  */

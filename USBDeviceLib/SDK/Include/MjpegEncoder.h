@@ -17,7 +17,7 @@
 #include "vcam_export.h"
 
 /* ---- MJPEG 编码参数：全工程唯一一份（不要再各写一套）----
- * 所有会编 MJPEG 的路径（camera / Usbip / frame_source / 复合库 CompositeEncoder、
+ * 所有会编 MJPEG 的路径（Usbip / frame_source / UsbipComposite 的 CompositeEncoder、
  * 彩条回退）都走本编码器，参数由这里定死，调用方只传质量：
  *   · 输入        YUY2（4:2:2）
  *   · 编码像素格式 YUV420P + AVCOL_RANGE_JPEG（JPEG 全范围；AV_PIX_FMT_YUVJ420P

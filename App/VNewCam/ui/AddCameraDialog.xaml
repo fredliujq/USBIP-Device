@@ -232,24 +232,16 @@
     </Window.Resources>
 
     <StackPanel Margin="20">
-        <!-- 模式选择卡片：两个来源并排一行（下面不再各带一段说明文字） -->
+        <!-- 本程序只管理 USB/IP 网络摄像头，无需选择来源 -->
         <Border Background="White" CornerRadius="8" Padding="14"
                 BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="28"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <RadioButton Grid.Column="0" x:Name="LocalRadio" Content="本地摄像头" GroupName="Mode"
-                             FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
-                             VerticalAlignment="Center" Checked="OnModeChanged"/>
-                <RadioButton Grid.Column="2" x:Name="NetRadio" Content="网络摄像头（USB/IP 服务器）" GroupName="Mode"
-                             FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
-                             VerticalAlignment="Center" Checked="OnModeChanged"/>
-            </Grid>
+            <TextBlock Text="USB/IP 网络摄像头（通过 USB/IP 服务器提供数据，本机无需安装虚拟总线驱动）"
+                       FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                       TextWrapping="Wrap" VerticalAlignment="Center"/>
         </Border>
+        <!-- 隐藏的占位元素：保留 x:Name 以兼容后端仍有引用的代码路径 -->
+        <RadioButton x:Name="LocalRadio" Visibility="Collapsed"/>
+        <RadioButton x:Name="NetRadio" Visibility="Collapsed" IsChecked="True"/>
 
         <!-- 基本信息卡片 -->
         <Border Background="White" CornerRadius="8" Padding="14" Margin="0,12,0,0"
@@ -306,9 +298,9 @@
                             <ComboBoxItem x:Name="FmtNv12" Content="NV12（未压缩 4:2:0）"
                                           ToolTip="UVC 未压缩格式，guidFormat=NV12，半平面 4:2:0，帧长 W*H*3/2。由源视频解码后输出，不编码。"/>
                             <ComboBoxItem Content="MJPEG（压缩传输）"/>
-                            <ComboBoxItem x:Name="FmtH264" Content="H.264（仅 VCamBus）"
+                            <ComboBoxItem x:Name="FmtH264" Content="H.264"
                                           ToolTip="UVC 帧基格式（VS_FORMAT_FRAME_BASED），guidFormat=H264：UVC 1.0 / 1.1 / 1.5 下均实测可用。源视频必须是 H.264（同编码直通）—— 源是 H.265 / MJPEG / MPEG4 等其它编码时本项不可选：那需要把源重新编码成 H.264，产品不做。能否被某个应用采集取决于该应用自身的解码能力，未做穷举验证。"/>
-                            <ComboBoxItem x:Name="FmtH265" Content="H.265 / HEVC（仅直通，仅 VCamBus）"
+                            <ComboBoxItem x:Name="FmtH265" Content="H.265 / HEVC（仅直通）"
                                           ToolTip="UVC 帧基格式，guidFormat=H265（UVC 1.0 / 1.1 / 1.5 下均实测可用）。源视频必须是 H.265/HEVC（同编码直通，且分辨率一致）—— 源是 H.264 / MJPEG / MPEG4 等其它编码时本项不可选：那需要把源重新编码成 H.265，产品不做。"/>
                         </ComboBox>
                     </StackPanel>
@@ -365,7 +357,7 @@
                     </StackPanel>
                 </Grid>
 
-                <StackPanel Margin="0,12,0,0" x:Name="DriverGroup">
+                <StackPanel Margin="0,12,0,0" x:Name="DriverGroup" Visibility="Collapsed">
                     <TextBlock Text="挂载驱动（本地模式，多驱动并存时选择用哪个添加）"
                                Style="{StaticResource FieldLabel}"/>
                     <ComboBox x:Name="DriverBox" SelectionChanged="OnDriverChanged"

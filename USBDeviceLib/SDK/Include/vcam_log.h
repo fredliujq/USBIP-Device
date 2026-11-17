@@ -1,18 +1,18 @@
 /* vcam_log.h —— 库内日志出口（独立动态库 vcam_log-D.dll / vcam_log-R.dll）
  *
  * 库内部不直接依赖宿主的日志系统，改为向外投递：
- *   - 宿主（VNewCam backend / CameraApp ...）可用 VCamLogSetSink() 注册回调，
+ *   - 宿主（UsbipCompositeTest / UsbipMicTest 等）可用 VCamLogSetSink() 注册回调，
  *     把库内日志接进自己的日志体系；
  *   - 未注册时：Debug 构建送 OutputDebugStringA，Release 构建丢弃。
  *
  * 这样 frame_source / VideoDecoder / vcam_source 等库内模块可以在任意宿主中
  * 复用，不必把宿主私有的 Log.h 拖进库里。
  *
- * 为什么是独立 DLL：若用静态库，camera-D/R.dll 与 usbip-D/R.dll 各链一份
+ * 为什么是独立 DLL：若用静态库，usbip_composite-D/R.dll 与 usbip-D/R.dll 各链一份
  * 就会出现【两份 sink 状态】，宿主得给两个 DLL 分别注册一次。DLL 化后
  * 整个进程只有一份状态。
  *
- * 导出宏 VCAM_LOG_API（与 VCAM_API / VCAM_MOUSE_API 同一套机制）：
+ * 导出宏 VCAM_LOG_API（与 VCAM_API / VCAM_COMPOSITE_API 同一套机制）：
  *   - 编译 vcamlog 本身：定义 VCAM_LOG_SHARED + VCAM_LOG_BUILD -> dllexport
  *   - 只定义 VCAM_LOG_SHARED：dllimport
  *   - 都不定义（默认，调用方通常如此）：宏为空 —— 与 DLL 化之前完全一致，

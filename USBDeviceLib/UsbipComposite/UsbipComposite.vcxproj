@@ -28,8 +28,8 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
-  <!-- 【运行库必须与 Composite / MediaCommon / Camera 一致（/MTd、/MT）】
-       本库要复用本地复合库（composite_source.h），那份代码是 /MT 编的；若这里
+  <!-- 【运行库必须与 MediaCommon 一致（/MTd、/MT）】
+       媒体源代码已并入本工程（原 Composite），MediaCommon 是 /MT 编的；若这里
        用 /MD，链接时两套 CRT 的 defaultlib 会打架（LNK4098 / 运行期堆错配）。 -->
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\Build\bin\$(Platform)\$(Configuration)\</OutDir><IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir><TargetName>usbip_composite_static-D</TargetName>
@@ -40,10 +40,10 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>Level3</WarningLevel><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><LanguageStandard>stdcpp17</LanguageStandard><RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
-      <!-- VCAM_COMPOSITE_SHARED（不带 BUILD）：复合库的 C 接口按 dllimport 引用，
-           与 CompositeApp 的用法定全一致（不把 composite 静态库再打一份进本 DLL，
-           避免 CRT / 符号重复）。 -->
-      <PreprocessorDefinitions>_DEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;USBIP_COMP_SHARED;USBIP_COMP_BUILD;VCAM_COMPOSITE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- 媒体源代码（composite_*）已编进本静态库，不能再定义 VCAM_COMPOSITE_SHARED，
+           否则函数声明变 dllimport、与本 TU 的定义冲突（C2491 / LNK2019）。
+           VCAM_API / VCAM_LOG_API 同样不定义，避免把静态库的 MediaCommon 当 DLL 链。 -->
+      <PreprocessorDefinitions>_DEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;USBIP_COMP_SHARED;USBIP_COMP_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>..\SDK\Include;..\Usbip;..\UsbipMic;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul</Command></PostBuildEvent>
@@ -51,7 +51,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>Level3</WarningLevel><FunctionLevelLinking>true</FunctionLevelLinking><IntrinsicFunctions>true</IntrinsicFunctions><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><LanguageStandard>stdcpp17</LanguageStandard><RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <PreprocessorDefinitions>NDEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;USBIP_COMP_SHARED;USBIP_COMP_BUILD;VCAM_COMPOSITE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;USBIP_COMP_SHARED;USBIP_COMP_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>..\SDK\Include;..\Usbip;..\UsbipMic;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul</Command></PostBuildEvent>
@@ -65,11 +65,21 @@
          一份（那两个库用的是各自的设置，混链会撞 CRT）。 -->
     <ClCompile Include="..\Usbip\UvcDevice.cpp" />
     <ClCompile Include="..\UsbipMic\UacDevice.cpp" />
+    <!-- 媒体源（原 Composite，已并入本工程）：一个文件、一个解码循环，音视频同源。
+         直接编进本静态库，不再有独立的 composite-D/R.dll。 -->
+    <ClCompile Include="CompositeSource.cpp" />
+    <ClCompile Include="CompositeColorbar.cpp" />
+    <ClCompile Include="CompositeEncoder.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="UsbipCompositeDevice.h" />
     <ClInclude Include="UsbipCompositeServer.h" />
     <ClInclude Include="..\SDK\Include\usbip_composite.h" />
+    <ClInclude Include="CompositeSource.h" />
+    <ClInclude Include="CompositeColorbar.h" />
+    <ClInclude Include="CompositeEncoder.h" />
+    <ClInclude Include="CompositeInternal.h" />
+    <ClInclude Include="..\SDK\Include\composite_source.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

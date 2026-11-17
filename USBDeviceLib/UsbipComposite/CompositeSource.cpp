@@ -329,9 +329,8 @@ size_t FgRing<T>::Size()
 
 /* ==================== CCompositeSource ==================== */
 
-/* 推流模块要回过头来向本类取帧（FillVideo），所以把自己传给它 */
 CCompositeSource::CCompositeSource()
-    : m_qVideo(FG_VIDEO_RING_CAP), m_qAudio(FG_AUDIO_RING_CAP), m_sink(this)
+    : m_qVideo(FG_VIDEO_RING_CAP), m_qAudio(FG_AUDIO_RING_CAP)
 {
     m_outVideo = {};
     m_audioPara = { FG_DEFAULT_SAMPLES, FG_DEFAULT_CHANNELS, FG_DEFAULT_BITS };
@@ -907,6 +906,17 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
     /* 时间戳以音频为准：内容位置已落后音频已播位置的帧直接丢弃（晚开的
      * 消费者、瞬时卡顿都不让画面拖着声音走）。 */
     const long long audioUs = m_audioPlayedUs.load(std::memory_order_relaxed);
+    /* ---- 目标输出格式 ----
+     * 单格式 = 配置的输出格式；双格式 = 主机 COMMIT 选中的那一路。
+     * ResolveTargetFmt 顺带把结果写给解码线程 —— 它据此决定后续的包"直通还是解码"。
+     * 【提前取值】空队列插帧分支要用它校验缓存格式（换路后旧字节不可用）。 */
+    const int tgt = ResolveTargetFmt();
+    /* 【不启用首播闭环 hold】QVDevice 那份在取帧前发现"画面领先音钟"就压住画面
+     * 等音钟追上，用于收敛接入窗口造成的固定偏差。但本复合设备（USB/IP UVC）的
+     * 音频主时钟会被 FillAudio 的 audio-resume 周期性重锚，音钟-画面在 ±900ms
+     * 间振荡，画面经常"名义领先"而实际并未超音钟内容；此 hold 会把本该送出的帧
+     * 反复压回队列（日志 hold=5~32/5s、视频环堆到 8~11），主机侧表现为播放卡顿。
+     * 这里不启用：帧按音频主时钟 + 500ms stale 追赶 + 插帧补齐即可连续流动。 */
     FgVideoFrame *f = m_qVideo.Pop(0);
     /* 落后音频太多要丢帧追赶，但直通（压缩帧）绝不能"随便丢一帧" —— P/B 帧依赖
      * 前面的参考帧，吞掉中间一帧参考链就断，主机侧表现为花屏而不是卡顿。
@@ -919,15 +929,19 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 回退误武装"等关键帧"，黑屏一个 GOP 且跳变后画面恒定领先音频（永久不同步）。 */
     const long long vCur = m_vCursorUs;
     /* 【聚合诊断】逐帧 [vdrop]/[vhold]/[vstarve] 已移除（会刷爆日志），改为
-     * 5 秒汇总一条，只在实际发生时打印。 */
+     * 5 秒汇总一条，只在实际发生时打印。
+     * 【如实区分两种"环空"】插帧补齐 = 产帧不足，用上一帧重复顶上（流不断，画面
+     * 内容帧率略低）；真无帧可送 = 连插帧缓存都没有（真断帧）。额外打印
+     * "音钟-画面"与"视频环"长度，便于定位"丢帧=0 但持续饿帧"这类游标记死。 */
     {
         const ULONGLONG nowT = GetTickCount64();
         if (m_vLogWinMs == 0) m_vLogWinMs = nowT;
         if (nowT - m_vLogWinMs >= 5000) {
-            if (m_vDropCnt || m_vHoldCnt || m_vStarveCnt)
-                SrcLog("[v-dbg] 5s: 丢帧=%d hold=%d 饿帧=%d\n",
-                       m_vDropCnt, m_vHoldCnt, m_vStarveCnt);
-            m_vDropCnt = 0; m_vHoldCnt = 0; m_vStarveCnt = 0;
+            if (m_vDropCnt || m_vHoldCnt || m_vStarveCnt || m_vRepeatCnt)
+                SrcLog("[v-dbg] 5s: 丢帧=%d hold=%d 无帧可送=%d 插帧补齐=%d ｜ 音钟-画面=%lldms 视频环=%d\n",
+                       m_vDropCnt, m_vHoldCnt, m_vStarveCnt, m_vRepeatCnt,
+                       (audioUs - vCur) / 1000, (int)m_qVideo.Size());
+            m_vDropCnt = 0; m_vHoldCnt = 0; m_vStarveCnt = 0; m_vRepeatCnt = 0;
             m_vLogWinMs = nowT;
         }
     }
@@ -941,9 +955,20 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
          *   关键帧再恢复送帧（对应旧架构 audioSkip → 强制 IDR）；
          *   解码帧（YUY2）：每帧完整画面，丢旧保新即可。 */
         const bool fRef = (f->srcFmt == FgVF_H264 || f->srcFmt == FgVF_H265);
-        const bool stale = (vCur + FG_VIDEO_STALE_US < audioUs);   /* 画面【整体】落后音频 */
         if (!fRef) {
-            if (!stale) break;
+            /* 【真落后才丢，阈值 500ms 与直通武装（REARM）同口径】旧的 80ms
+             * （FG_VIDEO_STALE_US）会把稳态的管道深度残差（实测 36~120ms）误判成
+             * 落后 → 每拍唯一新帧被丢 → 队列恒空 → 画面卡死（日志表现为丢帧=0、
+             * 饿帧=120：旧代码不计数也不推进游标）。超过 500ms 才是真落后。
+             * 【丢帧追赶必须推进游标】游标只在【真正送出】时推进的话，一旦落后
+             * 超阈值，之后每帧都被判 stale 丢掉 → 游标冻结 → 永久卡在旧帧。
+             * 推到"时钟 - 500ms + 80ms"留一帧周期余量，下一拍起恢复正常流动，
+             * 画面一次跳变完成追赶（与 QVDevice 复合设备同一修法）。 */
+            if (!(m_vCursorUs + FG_VIDEO_REARM_US < audioUs)) break;   /* 画面整体落后音频 */
+            if (f->dtsUs > m_vCursorUs) m_vCursorUs = f->dtsUs;
+            if (m_vCursorUs < audioUs - FG_VIDEO_REARM_US + FG_VIDEO_STALE_US)
+                m_vCursorUs = audioUs - FG_VIDEO_REARM_US + FG_VIDEO_STALE_US;
+            ++m_vDropCnt;
             ReleaseVideoFrame(f);
             f = m_qVideo.Pop(0);
             continue;
@@ -967,7 +992,12 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
          * 不同步）。放回队头返回无帧（渲染器维持上一画面），等时钟追到再送。 */
         /* 时钟未锚定（pending）时绝不 hold：时钟不推进，pts>audioUs 永远成立，
          * 会死锁在这里（实测循环边界 + 无音轨文件 → 黑屏到关播）。 */
-        if (m_needKey && f->ptsUs > audioUs &&
+        /* 【无麦克风 = 视频自己的节拍】与首播 hold 同一口径：mic 未在交付时没有
+         * 人推主时钟，audioUs 冻结在锚点，pts>audioUs 永远成立，hold 会把首个
+         * IDR 永久扣住（画面冻结）。此时立即交付，视频按自己的节拍走。 */
+        const bool clkAlive = m_micActive.load(std::memory_order_relaxed) &&
+            (GetTickCount64() - m_lastAudioDeliveredMs.load(std::memory_order_relaxed)) < FG_MIC_FRESH_MS;
+        if (m_needKey && clkAlive && f->ptsUs > audioUs &&
             !m_audioAnchorPending.load(std::memory_order_relaxed)) {
             m_qVideo.PushFront(f);
             ++m_vHoldCnt;
@@ -978,13 +1008,27 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         break;
     }
     if (f == nullptr) {
-        ++m_vStarveCnt;
+        /* 【产帧不足 → 插帧】环空时把最近一次送出的帧再送一遍，保证主机每个帧
+         * 周期都拿到样本（USB/IP UVC 对连续多帧无数据的处理是未定义的：可能重置
+         * 解码器/重新协商 → 黑屏一闪、画面重置）。视觉上就是这一帧重复显示，
+         * 与渲染器维持上一画面等价，但流保持连续。
+         * 【缓存格式必须与当前目标一致】换路后旧缓存是上一路的字节，用它补帧
+         * 等于按新描述符解另一套格式 → 花屏。压缩帧（264/265）从不入缓存。 */
+        {
+            std::lock_guard<std::mutex> lk2(m_lastMx);
+            if (m_lastSentOk && m_lastHdr.eFormat == tgt &&
+                iBufferLen >= (int)m_lastSent.size()) {
+                memcpy(pBuffer, m_lastSent.data(), m_lastSent.size());
+                iBufferLen = (int)m_lastSent.size();
+                h = m_lastHdr;
+                h.iFlags = 0;                  /* 重复帧不算关键帧，避免误导主机 */
+                ++m_vRepeatCnt;
+                return 1;
+            }
+        }
+        ++m_vStarveCnt;                        /* 插帧也失败：这一帧真的没数据 */
         iBufferLen = 0; return 0;
     }                                                       /* 渲染器维持上一画面 */
-    /* ---- 目标输出格式 ----
-     * 单格式 = 配置的输出格式；双格式 = 主机 COMMIT 选中的那一路。
-     * ResolveTargetFmt 顺带把结果写给解码线程 —— 它据此决定后续的包"直通还是解码"。 */
-    const int tgt = ResolveTargetFmt();
 
     /* 这一帧自己是什么格式：彩条帧 = outFmt（已是最终格式）；普通帧 = srcFmt
      * （压缩直通包 = H.264/H.265；解码帧 = YUY2）。 */
@@ -1013,6 +1057,15 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         else { m_vCursorUs = f->dtsUs; m_vCursorInit = true; }   /* 会话首帧：游标初始化到文件时间线 */
         m_vJoinFrames.fetch_add(1, std::memory_order_relaxed);   /* 接入窗口帧数（见门控） */
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
+        /* 【插帧缓存】只留每帧独立的格式（YUY2/MJPEG）：环空时按新送出的字节补帧。
+         * 判据必须是实际送出的格式 ff，绝不能是 srcFmt —— 直送的压缩直通包
+         * （H.264/H.265）不入缓存，重复送同一 AU 会打乱主机参考链/时间戳。 */
+        if (ff != FgVF_H264 && ff != FgVF_H265) {
+            std::lock_guard<std::mutex> lk2(m_lastMx);
+            m_lastSent.assign(pBuffer, pBuffer + n2);
+            m_lastHdr    = h;
+            m_lastSentOk = true;
+        }
         ReleaseVideoFrame(f);
         return 1;
     }
@@ -1064,6 +1117,15 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         else { m_vCursorUs = f->dtsUs; m_vCursorInit = true; }   /* 会话首帧：游标初始化到文件时间线 */
         m_vJoinFrames.fetch_add(1, std::memory_order_relaxed);   /* 接入窗口帧数（见门控） */
         m_lastVideoDeliveredMs.store(GetTickCount64(), std::memory_order_relaxed);
+        /* 【插帧缓存】只缓存每帧独立的输出（YUY2/MJPEG）—— 重复送等价于这一帧
+         * 多显示一次。H.264/H.265 输出不缓存：重复同一 AU 会让主机把同一帧解两次、
+         * 时间戳重复，没有收益反而花屏。判据用实际输出格式 encFmt。 */
+        if (encFmt == FgVF_YUY2 || encFmt == FgVF_MJPEG) {
+            std::lock_guard<std::mutex> lk2(m_lastMx);
+            m_lastSent.assign(pBuffer, pBuffer + encLen);
+            m_lastHdr    = h;
+            m_lastSentOk = true;
+        }
         ReleaseVideoFrame(f);
         return 1;
     }
@@ -1356,6 +1418,11 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
     m_vCursorUs = 0;                       /* 画面游标随会话重来（首帧送达时初始化） */
     m_vCursorInit = false;
     m_vJoinFrames.store(0, std::memory_order_relaxed);   /* 接入窗口帧数随会话重来 */
+    {   /* 【插帧缓存】整场重新开播时清掉，避免首帧到达前补出上一场的内容 */
+        std::lock_guard<std::mutex> lk(m_lastMx);
+        m_lastSentOk = false;
+        m_lastSent.clear();
+    }
     {   /* 【加锁】与虚拟麦线程 FillAudio / 推流线程 FillVideo 共享的裸状态 */
         std::lock_guard<std::mutex> lk(m_audMx);
         m_audioPend.clear(); m_audioPendPos = 0;
@@ -1367,17 +1434,8 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
         m_needKey     = false;
     }
 
-    /* 【开流前置：先把主机选中的那一路定下来】
-     * 主机的 COMMIT（VS_COMMIT_CONTROL）早于开流，设备层此刻已经有答案 —— 在这
-     * 里读一次，后面 OpenFile 与解码线程就都按【已确定】的通道跑。
-     * 不读的后果：解码线程带着"未确定"起步（m_reqFmt < 0），只能按 idx1 猜通道；
-     * 猜成源编码（H.264/H.265）就是直通，开头那个 IDR 被整包透传、不进解码器，
-     * 之后切到需要解码的那一路时要干等下一个 IDR（黑一个 GOP），音频也只能靠兜底
-     * 放行，锚定基准跟着错 → 音视频不同步。
-     * 读不到（返回 -1）不阻塞开流：保持 -1，由 UsePassthroughNow() 的"未确定先
-     * 解码"分支兜底，宁可多解几帧也不丢 IDR。 */
-    if (IsDualFormat())
-        m_reqFmt.store(m_sink.HostSelectedFmt(), std::memory_order_relaxed);
+    /* USB/IP 复合设备没有本地 UVC 回调可查询"主机选中哪一路"：m_reqFmt 保持 -1，
+     * 由 UsePassthroughNow() 的"未确定先解码"分支兜底（宁可多解几帧也不丢 IDR）。 */
 
     /* 【有文件播文件、没文件出彩条】文件取自播放列表首项；列表空 = 彩条模式。
      * 配了文件但打不开时退回彩条（比黑屏好排查，也保证"挂上就有画面"）。 */
@@ -1627,53 +1685,6 @@ static FgVideoHeader CompHeaderToInternal(const COMP_VIDEO_HEADER* in)
     return h;
 }
 
-/* ==================== 推流：转发给子模块 ====================
- * 实现在 CompositeUvcSink.cpp（= UvcSink）。这里只做"源 → 推流模块"的桥接：
- * 把当前输出格式交给它，再转发挂载 / 起停。
- */
-
-int CCompositeSource::AttachCamera(const COMP_CAM_DESC* d, int* outPort)
-{
-    m_sink.SetBitmapInfo(m_outVideo);        /* 宽/高/帧率/格式 */
-    /* 双格式：把第二路交给推流侧 —— 它决定描述符是单路还是双路，
-     * 也决定出口按主机选中的哪一路编码（见 FillVideo）。 */
-    m_sink.SetFormat2(IsDualFormat() ? m_eFormat2 : -1);
-    return m_sink.Attach(d, outPort);
-}
-
-void CCompositeSource::DetachCamera()
-{ m_sink.Detach(); }
-
-int CCompositeSource::StartPush()
-{ return m_sink.Start(); }
-
-void CCompositeSource::StopPush()
-{ m_sink.Stop(); }
-
-int composite_attach_camera(composite_source_t* p, const COMP_CAM_DESC* d, int* outPort)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    return (s != nullptr) ? s->AttachCamera(d, outPort) : -1;
-}
-
-void composite_detach_camera(composite_source_t* p)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    if (s != nullptr) s->DetachCamera();
-}
-
-int composite_start_push(composite_source_t* p)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    return (s != nullptr) ? s->StartPush() : -1;
-}
-
-void composite_stop_push(composite_source_t* p)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    if (s != nullptr) s->StopPush();
-}
-
 composite_source_t* composite_open(const char* path)
 {
     CCompositeSource* s = new CCompositeSource();
@@ -1708,12 +1719,6 @@ void composite_set_playlist(composite_source_t* p, const char* const* pathsUtf8,
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
     if (s != nullptr) s->SetPlaylist(pathsUtf8, count);
-}
-
-int composite_is_streaming(composite_source_t* p)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    return (s != nullptr) ? s->IsStreaming() : 0;
 }
 
 void composite_set_video_out2(composite_source_t* p, int format2)
@@ -1755,10 +1760,9 @@ int composite_start(composite_source_t* p)
 }
 
 /* ---- 开播 / 停播（USB/IP 复合设备的推流侧用，见 SDK 头的说明）----
- * 与本地路径唯一的区别是"谁来决定开播时机"：本地是复合库自己的 UVC 状态
- * 回调，这里是 USB/IP 服务端收到的 UVC CONTROL / SET_INTERFACE。
+ * 开播时机由 USB/IP 服务端收到的 UVC CONTROL / SET_INTERFACE 决定。
  * StartPlay 内部先 StopPlay 再重开，本身幂等；是否重复调用由调用方按开流
- * 边沿把关（本地推流线程也是按边沿调的）。 */
+ * 边沿把关。 */
 int composite_start_play(composite_source_t* p)
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);

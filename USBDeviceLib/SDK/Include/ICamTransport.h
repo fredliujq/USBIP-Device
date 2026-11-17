@@ -1,23 +1,9 @@
 //
 //  ICamTransport.h
-//  VNewCamBackend - 摄像头传输后端抽象接口
+//  USB/IP 摄像头传输后端抽象接口
 //
-//  为本地（vcambus 总线）与网络（USB/IP 服务器）两种摄像头提供统一接口。
-//
-//  架构：
-//    [控制器 CameraManager]  只依赖 ICamTransport，不感知底层是本地还是网络；
-//                            只在"按类型创建实现"这一处知道具体类型。
-//    [后端]  CompositeDevice    = 本地 vcambus 总线（engine/local，复合库）
-//            UsbipCameraDevice  = 网络 USB/IP（engine/net）
-//
-//  新增一种后端只需实现 ICamTransport，控制器无需改动。
-//
-//  【2026-09-15】本文件原为 engine/local/transport.h：
-//    - 位置在 local/ 下，语义上像是"只属于本地"的接口；
-//    - 网络后端一直没接入，控制器仍在用 if(local)/else(net) 直接操作
-//      UsbipServer / FrameSource 具体类型。
-//  现提升到 engine/ 作为公共抽象，并补上 clientConnected()，供网络后端上报
-//  "usbip 客户端是否已 attach"（本地无此概念，恒 false）。
+//  UsbipCameraDevice 实现本接口；控制器只依赖它，不感知底层细节。
+//  clientConnected() 由网络后端上报"usbip 客户端是否已 attach"。
 //
 
 #pragma once
@@ -53,8 +39,8 @@ struct CamConfig {
     std::string videoPath = "";
     std::string usbVersion = "USB2.0"; // "USB2.0" / "USB3.0"（决定 bcdUSB 与带宽）
     // UVC 版本号 → 描述符 VC Header 的 bcdUVC："1.5"（默认）/ "1.1" / "1.0"。
-    // 帧基格式（H.264 / H.265）与版本无关：1.0 / 1.1 下实测同样可用（见
-    // vcam_camera.h 的 UvcVersion 说明）。Win7 的 USB 视频栈只认到 1.1 ——
+    // 帧基格式（H.264 / H.265）与版本无关：1.0 / 1.1 下实测同样可用。
+    // Win7 的 USB 视频栈只认到 1.1 ——
     // 按系统版本限制的是【可用版本上限】，不是帧格式。
     std::string uvcVersion = "1.5";
 
@@ -81,10 +67,6 @@ struct CamConfig {
     // 启停"的既有行为冲突）。保留字段以便后续需要零开流延迟时补齐。
     int prebufferFrames = 0;
 
-    // 纯麦克风设备（MicDevice 库）用的测试音频率：>0 = 库内正弦音（默认 440Hz），
-    // 0 = 静音。只对"只挂麦克风"的设备类型（type=mic）有意义。
-    int  micToneHz = 440;
-
     // ---- 虚拟麦克风（UAC，可选）----
     // 仅本地（复合设备）使用：audioEnabled=1 时额外挂一台 CC20 音频设备，
     // 音源与视频同源同播放头（未配视频文件 = 彩条 + 静音）。
@@ -97,6 +79,12 @@ struct CamConfig {
     // 视频设备（CC10）与音频设备（CC20）各自独立，不共用。见 docs/GUID-上层接入指南.md。
     std::string videoGuid;
     std::string audioGuid;
+
+    // ---- USB/IP 独立麦克风（type=usbip-mic）专用 ----
+    // 音源文件（含音频的媒体文件）；空 = 库内合成音。
+    std::string audioFile;
+    // 该设备的 USB/IP TCP 监听端口（0 = 默认 3241，避开摄像头池的 3240）。
+    int  tcpPort = 3241;
 };
 
 // 传输后端接口

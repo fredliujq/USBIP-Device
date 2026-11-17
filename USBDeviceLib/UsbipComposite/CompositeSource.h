@@ -17,11 +17,10 @@
 #pragma once
 /* 公共类型 / 常量在 CompositeInternal.h（三个模块共用，避免互相包含） */
 #include "CompositeInternal.h"
-/* 子模块：推流（= UvcSink）与编码（共用库 MjpegEncoder / H264 / H265），
+/* 子模块：编码（共用库 MjpegEncoder / H264 / H265）与彩条源。
  * 本类只管"源"：解封装 / 解码 / 双环 / 主时钟 / 取数。
  * 【库内不再有 MJPEG 编码模块】原先那份 CompositeMjpeg 已删除，MJPEG 一律走
  * MediaCommon 的 MjpegEncoder（参数清单见 MjpegEncoder.h）。 */
-#include "CompositeUvcSink.h"
 #include "CompositeColorbar.h"
 
 #include <vector>
@@ -46,10 +45,6 @@ public:
      * 即"不打断正在播的文件"，与原来的 camera 库源引擎同语义。 */
     void SetPlaylist(const char *const *pathsUtf8, int count);
 
-    /* 主机是否已打开本摄像头（= 外部应用正在播）。转发给推流侧，它由 UVC
-     * 开/关流事件维护。 */
-    int  IsStreaming() const { return m_sink.HostOpen(); }
-
     /* MJPEG 质量 1..100（<=0 忽略）。两条会编 MJPEG 的路径都用它，否则画质口径
      * 会不一致：彩条源（无视频文件时的回退画面）与出口编码器 —— FillVideo 每帧
      * 把 m_jpegQuality 带给 m_outEnc，单格式 MJPEG 与双格式选中 MJPEG 那一路都
@@ -60,14 +55,6 @@ public:
         m_jpegQuality.store(q, std::memory_order_relaxed);
         m_bar.SetMjpegQuality(q);
     }
-
-    /* ---- 推流：转发给子模块 CCompositeSink（= UvcSink）----
-     * 推流逻辑在 CompositeUvcSink.cpp，不在本文件 —— 与 FilterGraph 的
-     * "源 / 渲染器"分工一致。 */
-    int  AttachCamera(const COMP_CAM_DESC *d, int *outPort);
-    void DetachCamera();
-    int  StartPush();
-    void StopPush();
 
     /* —— 内部数据核 —— */
     int  OpenFile(const char *utf8);                    /* avformat 打开 + 流选择 + 解码器创建 */
@@ -150,8 +137,7 @@ private:
      * 默认值见 MjpegEncoder.h（全工程一份）。 */
     std::atomic<int> m_jpegQuality{ MJPEG_DEFAULT_QUALITY };
     /* ---- 子模块 ---- */
-    CCompositeSink   m_sink;      /* 推流（= UvcSink） */
-    CCompositeColorbar m_bar;     /* 彩条源（= Camera 库的 TakeColorbar） */
+    CCompositeColorbar m_bar;     /* 彩条源 */
     CCompositeEncoder m_outEnc;   /* 双格式出口：把解码帧编成主机选中的那一路 */
 
     /* ---- 视频文件播放列表（顺序即播放顺序，循环）----
@@ -244,8 +230,22 @@ private:
      * 仅推流线程（FillVideo）读写。 */
     int                  m_vDropCnt = 0;      /* 落后帧丢弃（直通=丢到关键帧） */
     int                  m_vHoldCnt = 0;      /* 关键帧领先时钟被 hold 的次数 */
-    int                  m_vStarveCnt = 0;    /* 视频环空（无帧可送）次数 */
+    int                  m_vRepeatCnt = 0;    /* 环空但插帧补齐（产帧不足，正常降级） */
+    int                  m_vStarveCnt = 0;    /* 视频环空且插帧也拿不出帧（真断帧）次数 */
     ULONGLONG            m_vLogWinMs = 0;
+    /* 【插帧缓存】视频环空时把最近一次送出的帧再送一遍：主机（USB/IP 上的 UVC）
+     * 对"连续多帧没有数据"的处理未定义，可能当成流中断而重置解码器/重新协商，
+     * 表现为黑屏一闪或画面重置。插帧在视觉上就是重复显示一帧（等价渲染器维持
+     * 上一画面），但流保持连续。
+     * 只缓存【每帧独立】的格式（YUY2/MJPEG）：H.264/H.265 压缩包重复送会让主机
+     * 把同一 AU 解两遍、破坏时间戳单调与参考链，故绝不缓存（见 FillVideo 缓存点）。
+     * 用 m_lastMx 保护（FillVideo 单线程读写，但 CloseFile/切文件时从其内部清）：
+     * StartPlay 整场开播清一次，CloseFile/NextFile 故意不清 —— 切文件空窗期仍靠
+     * 它补帧，避免黑屏。缓存格式必须与当前目标一致，换路后旧字节不可用。 */
+    std::mutex           m_lastMx;
+    std::vector<uint8_t> m_lastSent;
+    FgVideoHeader        m_lastHdr{};
+    bool                 m_lastSentOk = false;
     /* 【临时诊断】供数不足统计（FillAudio 每 1ms 一窗，5 秒汇总一条，提交前移除）：
      * take<want = 本窗 UAC 会补静音（听感断续）；配合麦侧 PUSH 突发计数定位
      * "开播后一段时间音质不好"。仅 FillAudio 线程读写。 */

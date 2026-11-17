@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <!--
-    VNewCamBackend —— 标准 C++ 工程，不使用 CMake。
+    VNewCamCore —— 原生核心动态库（标准 C++ 工程，不使用 CMake）。
+    编译为 VNewCamCore.dll，由 UI 进程直接加载调用；所有设备/驱动能力都在
+    同一进程内完成。
+
     PlatformToolset = v142：Win7 机上是 VS2019（只有 v142），Win10/11 上用 VS2019 或 VS2022
     都能构建（VS2022 需勾选 v142 工具集组件）。整机（含 Win7）统用这一套配置。
 
@@ -9,18 +12,12 @@
       1) FFmpeg SDK（含 include/、lib/、bin/*.dll）：
          默认路径见下方 UserMacros 中的 $(FFmpegRoot)，
          拷贝工程到其它电脑后如路径不同，只需修改这一处。
-      2) VCamBus SDK（vcam_camera.h + camera-D.lib / camera-R.lib，【DLL 形态】）：
-         不拷贝，直接引用唯一权威副本 <QVDevice>\USBDeviceLib\SDK，
-         路径见 UserMacros 的 $(VCamSdkRoot)；CameraApp 等其它消费方同源，
-         升级 SDK 时只在 USBDeviceLib\SDK 更新一份，各处自动一致。
-         注意：链接的是 CameraDll 的导入库（camera-D.lib / camera-R.lib），
-         运行时需要同目录的 camera-D.dll / camera-R.dll（post-build 复制）；
-         C++ 类型（VideoDecoder / MjpegEncoder）经 VCAM_API 从 DLL 导出，
-         故 CameraDll 两个配置都必须 /WHOLEARCHIVE 静态库，否则 Release 下
-         这些类的 /EXPORT 不进导出表，链接报 LNK2019。
-      3) 后端源码均以相对路径引用；仅 FFmpeg/SDK 两个外部根目录在 UserMacros 配置。
-    输出：$(ProjectDir)..\build\backend\$(Configuration)\VNewCamBackend.exe
-          （构建后自动把 FFmpeg 运行时 DLL 复制到同一目录）
+      2) USB/IP SDK（usbip-D/R.lib + vcam_log-D/R.lib）：
+         路径见 UserMacros 的 $(VCamSdkRoot)；复合设备（UsbipCompositeDevice）
+         通过它提供 USB/IP 摄像头 + 麦克风。
+      3) 源码均以相对路径引用；仅 FFmpeg/SDK 两个外部根目录在 UserMacros 配置。
+    输出：$(ProjectDir)..\build\backend\$(Configuration)\VNewCamCore.dll
+          （构建后自动把依赖 DLL 复制到同一目录）
   -->
   <PropertyGroup>
     <PreferredToolArchitecture>x64</PreferredToolArchitecture>
@@ -37,19 +34,19 @@
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{E2E71BC9-4412-351A-B92D-2FC9B02EA2EC}</ProjectGuid>
-    <RootNamespace>VNewCamBackend</RootNamespace>
+    <RootNamespace>VNewCamCore</RootNamespace>
     <Keyword>Win32Proj</Keyword>
-    <ProjectName>VNewCamBackend</ProjectName>
+    <ProjectName>VNewCamCore</ProjectName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
     <PlatformToolset>v142</PlatformToolset>
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v142</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
@@ -72,34 +69,31 @@
          7.0 的 avcodec 导入表干净（soname 与 7.1 相同，接口一致），Win7/10/11 通吃。
          升级 ffmpeg 前请务必用 dumpbin /imports 复核 avcodec 的导入表。 -->
     <FFmpegRoot>..\..\..\USBDeviceLib\third_party\ffmpeg</FFmpegRoot>
-    <!-- VCamBus SDK 唯一权威副本（Include/ + Lib/） -->
+    <!-- USB/IP SDK 唯一权威副本（Include/ + Lib/） -->
     <VCamSdkRoot>..\..\..\USBDeviceLib\SDK</VCamSdkRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <LinkIncremental>true</LinkIncremental>
     <OutDir>$(ProjectDir)..\build\backend\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)..\build\backend\obj\$(Configuration)\</IntDir>
-    <TargetName>VNewCamBackend</TargetName>
+    <TargetName>VNewCamCore</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <LinkIncremental>false</LinkIncremental>
     <OutDir>$(ProjectDir)..\build\backend\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)..\build\backend\obj\$(Configuration)\</IntDir>
-    <TargetName>VNewCamBackend</TargetName>
+    <TargetName>VNewCamCore</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
-      <!-- VCamBus SDK：现消费 CameraDll 形态（camera-D.dll，由 CameraDll.vcxproj
-           以 /WHOLEARCHIVE:camera_static-D.lib 打包静态库而成）。
+      <!-- 只消费 USB/IP SDK（usbip-D.dll / vcam_log-D.dll）。
            FFmpeg 用 $(FFmpegRoot)（7.0，Debug/Release 同源）。
            【Debug 一律静态 CRT /MTd】——不再依赖 ucrtbased.dll：Win7 上 ucrtbased 会从
            Win8+ 的 api-ms-win-core-synch-l1-2-0 取 Sleep，加载即失败。 -->
-      <!-- VCAM_COMPOSITE_SHARED：复合库用 DLL 形态（composite-D.dll），
-           VCAM_COMPOSITE_API 展开为 dllimport，见 vcam_export.h。 -->
-      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;_DEBUG;VCAM_USBIP_SHARED;VCAM_COMPOSITE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)vendor;$(ProjectDir)src;$(ProjectDir);$(ProjectDir)src\engine\local;$(ProjectDir)src\engine\net;$(ProjectDir)src\engine\shared;$(FFmpegRoot)\include;..\..\..\USBDeviceLib\SDK\Include;..\..\..\USBDeviceLib\Usbip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;_DEBUG;VCAM_USBIP_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)vendor;$(ProjectDir)src;$(ProjectDir);$(FFmpegRoot)\include;..\..\..\USBDeviceLib\SDK\Include;..\..\..\USBDeviceLib\Usbip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc11</LanguageStandard_C>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
@@ -109,9 +103,8 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
-      <!-- camera-D.lib = CameraDll 的导入库（源码仍在 Camera\，DLL 只是打包层） -->
-      <!-- composite-D.lib：复合库（engine=composite 时用；源+推流自 FilterGraph 移植） -->
-      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-D.lib;audio-D.lib;usbip-D.lib;vcam_log-D.lib;composite-D.lib;micdev-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- usbip-D.lib + vcam_log-D.lib：USB/IP 网络摄像头；无本地设备库。 -->
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;usbip-D.lib;vcam_log-D.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(FFmpegRoot)\lib;..\..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -123,13 +116,10 @@
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + camera-D.dll + audio-D.dll + composite-D.dll + micdev-D.dll to backend output</Message>
-      <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-D.dll ..\..\..\RunFiles\Debug\
-copy  ..\..\..\USBDeviceLib\SDK\Lib\audio-D.dll ..\..\..\RunFiles\Debug\
-copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-D.dll ..\..\..\RunFiles\Debug\
+      <Message>Copying FFmpeg runtime DLLs + usbip-D.dll + usbip_composite-D.dll + vcam_log-D.dll to backend output</Message>
+      <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-D.dll ..\..\..\RunFiles\Debug\
+copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip_composite-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll ..\..\..\RunFiles\Debug\
-if exist "..\..\..\USBDeviceLib\SDK\Lib\composite-D.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\composite-D.dll" ..\..\..\RunFiles\Debug\
-if exist "..\..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\micdev-D.dll" ..\..\..\RunFiles\Debug\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Debug\
 xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
 </Command>
@@ -141,8 +131,8 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <Optimization>MaxSpeed</Optimization>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;NDEBUG;VCAM_USBIP_SHARED;VCAM_COMPOSITE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)vendor;$(ProjectDir)src;$(ProjectDir);$(ProjectDir)src\engine\local;$(ProjectDir)src\engine\net;$(ProjectDir)src\engine\shared;$(FFmpegRoot)\include;..\..\..\USBDeviceLib\SDK\Include;..\..\..\USBDeviceLib\Usbip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;WIN32_LEAN_AND_MEAN;NOMINMAX;_CRT_SECURE_NO_WARNINGS;NDEBUG;VCAM_USBIP_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)vendor;$(ProjectDir)src;$(ProjectDir);$(FFmpegRoot)\include;..\..\..\USBDeviceLib\SDK\Include;..\..\..\USBDeviceLib\Usbip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc11</LanguageStandard_C>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
@@ -152,7 +142,7 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;camera-R.lib;audio-R.lib;usbip-R.lib;vcam_log-R.lib;composite-R.lib;micdev-R.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swscale.lib;usbip-R.lib;vcam_log-R.lib;advapi32.lib;setupapi.lib;newdev.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(FFmpegRoot)\lib;..\..\..\USBDeviceLib\SDK\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -165,49 +155,29 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + camera-R.dll + audio-R.dll + composite-R.dll + micdev-R.dll to backend output</Message>
-      <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\camera-R.dll ..\..\..\RunFiles\Release\
-copy  ..\..\..\USBDeviceLib\SDK\Lib\audio-R.dll ..\..\..\RunFiles\Release\
-copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-R.dll ..\..\..\RunFiles\Release\
+      <Message>Copying FFmpeg runtime DLLs + usbip-R.dll + usbip_composite-R.dll + vcam_log-R.dll to backend output</Message>
+      <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-R.dll ..\..\..\RunFiles\Release\
+copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip_composite-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll ..\..\..\RunFiles\Release\
-if exist "..\..\..\USBDeviceLib\SDK\Lib\composite-R.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\composite-R.dll" ..\..\..\RunFiles\Release\
-if exist "..\..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" copy /Y "..\..\..\USBDeviceLib\SDK\Lib\micdev-R.dll" ..\..\..\RunFiles\Release\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Release\
 xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="src\main.cpp" />
-    <ClCompile Include="src\Handlers.cpp" />
+    <ClCompile Include="src\CoreApi.cpp" />
+    <ClCompile Include="src\UsbipCompositeDevice.cpp" />
     <ClCompile Include="src\CameraManager.cpp" />
     <ClCompile Include="src\Config.cpp" />
     <ClCompile Include="src\DriverManager.cpp" />
-    <ClCompile Include="src\IpcServer.cpp" />
-    <!-- 本地摄像头只有一个后端：复合库（CompositeDevice）。旧的 vcambus 后端
-         （VcamBusDevice + camera 库自带源引擎）已随 Camera 库瘦身一起删除；
-         usbip-win 本地 vhci 模式、urb_handler/core_bridge/uvc_desc_dyn 也已移除
-         （本地只留复合设备，网络只留 USB/IP）。 -->
-    <ClCompile Include="src\engine\local\composite_device.cpp" />
-    <!-- 纯麦克风设备（type=mic）：只挂一台 UAC 麦克风，用 MicDevice 库 -->
-    <ClCompile Include="src\engine\local\mic_device.cpp" />
-    <ClCompile Include="src\engine\local\vcam_port_pool.cpp" />
-    <ClCompile Include="src\engine\local\vcam_device_common.cpp" />
-    <!-- 应用图标（与 UI 共用 App\VNewCam\ui\app.ico，见 VNewCamBackend.rc） -->
-    <ResourceCompile Include="VNewCamBackend.rc" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\CoreApi.h" />
     <ClInclude Include="src\CameraManager.h" />
     <ClInclude Include="src\Config.h" />
     <ClInclude Include="src\DriverManager.h" />
-    <ClInclude Include="src\Handlers.h" />
-    <ClInclude Include="src\IpcServer.h" />
+    <ClInclude Include="src\UsbipCompositeDevice.h" />
     <ClInclude Include="src\Log.h" />
-    <ClInclude Include="src\Protocol.h" />
-    <ClInclude Include="src\engine\local\composite_device.h" />
-    <ClInclude Include="src\engine\local\mic_device.h" />
-    <ClInclude Include="src\engine\local\vcam_port_pool.h" />
-    <ClInclude Include="src\engine\local\vcam_device_common.h" />
     <ClInclude Include="vendor\nlohmann\json.hpp" />
   </ItemGroup>
   <!-- 不要在这里加 ProjectReference 到 CameraDll：UI 是 AnyCPU，平台经

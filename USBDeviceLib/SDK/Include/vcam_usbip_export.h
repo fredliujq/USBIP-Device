@@ -1,8 +1,8 @@
 /* vcam_usbip_export.h —— Usbip（网络摄像头）库的符号可见性宏
  *
- * 与 vcam_export.h（Camera 库）分开的原因：backend 同时用到两个库，而对
- * camera 用的是动态形态（定义了 VCAM_CAMERA_SHARED）。若 Usbip 复用 VCAM_API，
- * backend 侧会把 UsbipCameraDevice 也当成 dllimport，但静态链接时符号是
+ * 与 vcam_export.h 分开的原因：调用方可能同时用到两个库，而对 MediaCommon
+ * 用的是动态形态（定义了 VCAM_MEDIA_SHARED）。若 Usbip 复用 VCAM_API，
+ * 调用方会把 UsbipCameraDevice 也当成 dllimport，但静态链接时符号是
  * 普通符号，链接会 LNK2019。故用独立的 VCAM_USBIP_* 宏。
  *
  * 用法（库的头文件里）：

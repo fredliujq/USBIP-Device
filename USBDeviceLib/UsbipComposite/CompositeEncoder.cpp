@@ -1,6 +1,6 @@
 /* CompositeEncoder.cpp —— 实现见头文件说明。
- * 编码部分与 AU 组装逻辑来自 Camera 库 vcam_source.cpp 的 TakeColorbar /
- * BuildH264Au / BuildH265Au（随源引擎移出后，那份实现在复合库里继续用）。 */
+ * 编码部分与 AU 组装逻辑来自既有源引擎的 TakeColorbar / BuildH264Au /
+ * BuildH265Au，现随媒体源一起编入 UsbipComposite。 */
 #include "CompositeEncoder.h"
 
 #include <cstring>

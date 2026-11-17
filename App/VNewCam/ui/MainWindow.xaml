@@ -205,18 +205,11 @@
                 <TextBlock DockPanel.Dock="Left" Text="VNewCam" FontSize="15" FontWeight="Bold"
                            Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                 <!-- 与其它工具条按钮同一风格（不再用主按钮蓝色块），图标用矢量几何 -->
-                <Button DockPanel.Dock="Left" Command="{Binding AddCameraCommand}" ToolTip="添加摄像头"
+                <Button DockPanel.Dock="Left" Command="{Binding AddCameraCommand}" ToolTip="添加摄像头（USB/IP 摄像头 + 麦克风，单端口）"
                         Style="{StaticResource ToolbarButton}">
                     <StackPanel Orientation="Horizontal">
                         <Path Data="M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                         <TextBlock Text="添加摄像头" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
-                <Button DockPanel.Dock="Left" Command="{Binding AddMicCommand}" ToolTip="添加麦克风"
-                        Style="{StaticResource ToolbarButton}">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                        <TextBlock Text="添加麦克风" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
                 <Button DockPanel.Dock="Left" Command="{Binding OpenSettingsCommand}" ToolTip="设置"
@@ -234,23 +227,7 @@
                         <TextBlock Text="刷新" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <Button DockPanel.Dock="Left" Command="{Binding RefreshDriversCommand}" ToolTip="重新检测驱动状态"
-                        Style="{StaticResource ToolbarButton}">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="M22.7,19 L13.6,9.9 C14.5,7.6 14,4.9 12.1,3 C10.1,1 7.1,0.6 4.7,1.7 L9,6 L6,9 L1.6,4.7 C0.4,7.1 0.9,10.1 2.9,12.1 C4.8,14 7.5,14.5 9.8,13.6 L18.9,22.7 C19.3,23.1 19.9,23.1 20.3,22.7 L22.6,20.4 C23.1,20 23.1,19.3 22.7,19" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                        <TextBlock Text="检测驱动" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
-                <!-- 后台程序启停：在"关于"前面。文字/图标随运行状态变化
-                     （运行中=停止后台，未运行=启动后台） -->
-                <Button DockPanel.Dock="Left" Command="{Binding ToggleBackendCommand}"
-                        Style="{StaticResource ToolbarButton}"
-                        ToolTip="启动 / 停止后台程序（VNewCamBackend.exe）">
-                    <StackPanel Orientation="Horizontal">
-                        <Path Data="{Binding BackendButtonIconGeom}" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                        <TextBlock Text="{Binding BackendButtonText}" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
+                <!-- “检测驱动”已移除：USB/IP 设备无需本机虚拟总线驱动 -->
                 <Button DockPanel.Dock="Left" Command="{Binding AboutCommand}" ToolTip="关于"
                         Style="{StaticResource ToolbarButton}">
                     <StackPanel Orientation="Horizontal">
@@ -258,11 +235,11 @@
                         <TextBlock Text="关于" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <!-- 最右侧：只放后台程序运行状态（绿=运行中，红=未运行） -->
+                <!-- 最右侧：引擎运行状态 + USB/IP 驱动状态 -->
                 <Border DockPanel.Dock="Right" Background="#F9FAFB" BorderBrush="{StaticResource BorderLight}"
                         BorderThickness="1" CornerRadius="12" Padding="10,3" Margin="8,0,0,0"
                         VerticalAlignment="Center"
-                        ToolTip="后台程序 VNewCamBackend.exe 运行状态">
+                        ToolTip="服务运行状态">
                     <StackPanel Orientation="Horizontal">
                         <Ellipse Width="9" Height="9" VerticalAlignment="Center" Margin="0,0,6,0">
                             <Ellipse.Style>
@@ -277,6 +254,23 @@
                             </Ellipse.Style>
                         </Ellipse>
                         <TextBlock Text="{Binding BackendStatusText}" 
+                                   Foreground="{StaticResource TextSecondary}"
+                                   VerticalAlignment="Center"/>
+                        <Border Width="1" Height="14" Background="{StaticResource BorderLight}"
+                                VerticalAlignment="Center" Margin="10,0"/>
+                        <Ellipse Width="9" Height="9" VerticalAlignment="Center" Margin="0,0,6,0">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="#EF4444"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding UsbipDriverOk}" Value="True">
+                                            <Setter Property="Fill" Value="#22C55E"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding UsbipDriverText}"
                                    Foreground="{StaticResource TextSecondary}"
                                    VerticalAlignment="Center"/>
                     </StackPanel>
@@ -316,62 +310,11 @@
 
         <!-- 中部内容 -->
         <Grid Margin="12">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
-
-            <!-- 驱动状态条 -->
-            <Border Grid.Row="0" Background="White" BorderBrush="{StaticResource BorderLight}"
-                    BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10">
-                <DockPanel>
-                    <TextBlock DockPanel.Dock="Left" Text="驱动状态" FontWeight="SemiBold"
-                               Foreground="{StaticResource TextSecondary}" 
-                               VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <ItemsControl ItemsSource="{Binding Drivers}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <WrapPanel/>
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Border Background="#F9FAFB" BorderBrush="{StaticResource BorderLight}"
-                                        BorderThickness="1" CornerRadius="12" Margin="0,2,8,2"
-                                        Padding="10,3">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Ellipse Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,6,0">
-                                            <Ellipse.Style>
-                                                <Style TargetType="Ellipse">
-                                                    <Setter Property="Fill" Value="#9CA3AF"/>
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding State}" Value="已运行">
-                                                            <Setter Property="Fill" Value="#22C55E"/>
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding State}" Value="已安装">
-                                                            <Setter Property="Fill" Value="#3B82F6"/>
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Ellipse.Style>
-                                        </Ellipse>
-                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
-                                                    Foreground="{StaticResource TextPrimary}"/>
-                                        <TextBlock Text="{Binding State}"  Margin="6,0,0,0"
-                                                   Foreground="{StaticResource TextSecondary}"/>
-                                    </StackPanel>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </DockPanel>
-            </Border>
-
-            <!-- 摄像头列表 -->
+            <!-- 摄像头列表（驱动状态已移到顶部后台运行状态后） -->
             <!-- 双击任意一行 = 编辑该摄像头的视频文件播放列表（换文件 / 调顺序）。
                  这个入口在【任何状态下】都可用：播放列表支持运行期热替换，
                  正在推流也能改（新列表从下一个文件边界生效），不必先卸载。 -->
-            <DataGrid Grid.Row="1" ItemsSource="{Binding Cameras}"
+            <DataGrid ItemsSource="{Binding Cameras}"
                       AutoGenerateColumns="False" IsReadOnly="True"
                       SelectionMode="Single" CanUserAddRows="False"
                       HeadersVisibility="Column" RowHeaderWidth="0"

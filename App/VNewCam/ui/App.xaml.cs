@@ -34,14 +34,14 @@ namespace VNewCam
         // 句柄关闭 → 互斥量被释放，单实例保护就失效了（别人再启动会成功）。
         private Mutex? _instanceMutex;
 
-        /// <summary>把异常写入 %ProgramData%\VNewCam\logs\ui_exception.log，便于定位。</summary>
+        /// <summary>把异常写入 %ProgramData%\USBIPCAM\logs\ui_exception.log，便于定位。</summary>
         internal static void LogException(Exception ex)
         {
             try
             {
                 var dir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                    "VNewCam", "logs");
+                    "USBIPCAM", "logs");
                 Directory.CreateDirectory(dir);
                 File.AppendAllText(Path.Combine(dir, "ui_exception.log"),
                     $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {ex}\n");

@@ -63,7 +63,7 @@
       <ConformanceMode>true</ConformanceMode>
       <!-- UsbipProtocol.h / NetSocket.h 使用了 C++17 内联变量 -->
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\..\App\VNewCam\backend\src;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <!-- 与 camera 静态库 / backend 一致用 /MDd，共享同一调试堆，避免跨堆断言 -->
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
@@ -83,7 +83,7 @@
       <ConformanceMode>true</ConformanceMode>
       <!-- UsbipProtocol.h / NetSocket.h 使用了 C++17 内联变量 -->
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\..\App\VNewCam\backend\src;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\common;..\SDK\Include;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
@@ -92,9 +92,8 @@
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <!--
-    网络摄像头引擎（USB/IP）：原在 VNewCam backend\src\engine\net 下，2026-09-15
-    下沉到本库，与本地摄像头库（Camera）对称。
-    对外以 SDK\Include\ICamTransport.h 为抽象契约，UsbipCameraDevice.h 为网络实现。
+    网络摄像头引擎（USB/IP）：以 SDK\Include\ICamTransport.h 为抽象契约，
+    UsbipCameraDevice.h 为网络实现。
     依赖：swscale（FrameSource 用，静态库不链接，由宿主链接）、ws2_32（NetSocket）。
     日志：已改用库内 vcam_log（vcam_log-D/R.dll），不再 include backend 私有的
           Log.h，彻底去掉库对宿主的依赖；宿主在进程启动时调用一次

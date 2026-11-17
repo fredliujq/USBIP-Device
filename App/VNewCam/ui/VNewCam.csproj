@@ -42,33 +42,29 @@
     <PackageReference Include="System.Text.Json" Version="8.0.5" />
   </ItemGroup>
 
-  <!-- 后端 C++ 工程（标准 VS2019/v142 工程 backend\VNewCamBackend.vcxproj，非 CMake）：
-       Build 前显式构建后端（MSBuild task，Properties 用 name=value 语法避免 MSB3100）；
-       Platform 固定 x64（后端工程只有 x64 平台）。
-       dotnet CLI（MSBuildRuntimeType=Core）加载不了 VC++ 工具集（MSB4278），
-       此时跳过构建、仅由 CopyBackendExe 从已构建产物复制。 -->
+  <!-- 原生核心库 C++ 工程（backend\VNewCamBackend.vcxproj，输出 VNewCamCore.dll）：
+       Build 前显式构建（MSBuild task，Properties 用 name=value 语法避免 MSB3100）；
+       Platform 固定 x64。dotnet CLI（MSB4278）加载不了 VC++ 工具集，此时跳过构建、
+       仅由 CopyCoreLib 从已构建产物复制。 -->
   <Target Name="BuildBackend" BeforeTargets="Build" Condition="'$(MSBuildRuntimeType)' != 'Core' and Exists('..\backend\VNewCamBackend.vcxproj')">
     <MSBuild Projects="..\backend\VNewCamBackend.vcxproj" Properties="Configuration=$(Configuration);Platform=x64" />
   </Target>
 
-  <!-- 后端 exe + FFmpeg DLL 复制：
-       Build 后复制到 UI 输出目录（$(OutDir)，UI 启动时从 BaseDirectory 拉起后端）；
-       Publish 后额外复制到发布目录（$(PublishDir)）。
-       后端输出固定为 ..\build\backend\$(Configuration)\（见后端 vcxproj OutDir）。
+  <!-- 核心库 VNewCamCore.dll + 其依赖 DLL 复制：Build/Publish 后复制到输出目录。
+       核心输出固定为 ..\build\backend\$(Configuration)\（见 vcxproj OutDir）。
        驱动包资源【不做自动拷贝】：由部署时手工放到 <exe>\drivers\<id>\。 -->
   <ItemGroup>
-    <_BackendBin Include="..\build\backend\$(Configuration)\VNewCamBackend.exe" Condition="Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')" />
-    <_BackendBin Include="..\build\backend\Release\VNewCamBackend.exe" Condition="!Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')&#xD;&#xA;                            and Exists('..\build\backend\Release\VNewCamBackend.exe')" />
-    <!-- 后端运行时依赖的 FFmpeg DLL（后端 vcxproj post-build 复制到其输出目录） -->
-    <_BackendBin Include="..\build\backend\$(Configuration)\*.dll" Condition="Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')" />
-    <_BackendBin Include="..\build\backend\Release\*.dll" Condition="!Exists('..\build\backend\$(Configuration)\VNewCamBackend.exe')&#xD;&#xA;                            and Exists('..\build\backend\Release\VNewCamBackend.exe')" />
+    <_BackendBin Include="..\build\backend\$(Configuration)\VNewCamCore.dll" Condition="Exists('..\build\backend\$(Configuration)\VNewCamCore.dll')" />
+    <_BackendBin Include="..\build\backend\Release\VNewCamCore.dll" Condition="!Exists('..\build\backend\$(Configuration)\VNewCamCore.dll')&#xD;&#xA;                            and Exists('..\build\backend\Release\VNewCamCore.dll')" />
+    <_BackendBin Include="..\build\backend\$(Configuration)\*.dll" Condition="Exists('..\build\backend\$(Configuration)\VNewCamCore.dll')" />
+    <_BackendBin Include="..\build\backend\Release\*.dll" Condition="!Exists('..\build\backend\$(Configuration)\VNewCamCore.dll')&#xD;&#xA;                            and Exists('..\build\backend\Release\VNewCamCore.dll')" />
   </ItemGroup>
 
-  <Target Name="CopyBackendExe" AfterTargets="Build">
+  <Target Name="CopyCoreLib" AfterTargets="Build">
     <Copy SourceFiles="@(_BackendBin)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 
-  <Target Name="CopyBackendToPublish" AfterTargets="Publish">
+  <Target Name="CopyCoreToPublish" AfterTargets="Publish">
     <Copy SourceFiles="@(_BackendBin)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>
 
