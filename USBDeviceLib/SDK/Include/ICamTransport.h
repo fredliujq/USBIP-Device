@@ -15,22 +15,13 @@
 
 // 摄像头配置（与传输无关，供控制器和后端共用）
 struct CamConfig {
-    std::string name    = "VCam Virtual Camera";
+    std::string name    = "USB/IP Camera";
     int         width   = 640;
     int         height  = 480;
     int         fps     = 30;
     std::string format  = "mjpeg";  // "mjpeg"（默认） / "yuy2"
 
-    // 等时数据传输模式（全局配置 Config::isoMode 注入）：
-    //   "push"（默认）= 上层按自己的节拍推帧（现行行为）
-    //   "pull"        = 驱动按 URB 到达向库取帧，节奏由主机 URB 驱动
-    // 只对本地 vcambus 后端生效（网络 USB/IP 路径由 usbip 自己的机制决定）。
-    std::string isoMode = "push";
-
-    // UVC 描述符里的 VID/PID。
-    // 【只对网络摄像头生效】UsbipCameraDevice 用它填 UVC 描述符（默认 0xBB20/0xCC10）。
-    // 本地 vcambus 摄像头【不用这两个字段】—— 它的 VID/PID 由驱动的 UVC 描述符
-    // 决定（BB10/CC10），改这里对本地挂载没有任何效果，改 ID 必须改驱动侧。
+    // UVC 描述符里的 VID/PID（UsbipCameraDevice 用它填描述符，默认 0xBB20/0xCC10）。
     std::string vid     = "0xBB20";
     std::string pid     = "0xCC10";
     // 视频文件播放列表（按顺序循环播放）；空 = 彩条/测试图案。
@@ -39,14 +30,10 @@ struct CamConfig {
     std::string videoPath = "";
     std::string usbVersion = "USB2.0"; // "USB2.0" / "USB3.0"（决定 bcdUSB 与带宽）
     // UVC 版本号 → 描述符 VC Header 的 bcdUVC："1.5"（默认）/ "1.1" / "1.0"。
-    // 帧基格式（H.264 / H.265）与版本无关：1.0 / 1.1 下实测同样可用。
+    // 两种帧格式（YUY2 / MJPEG）与版本无关：1.0 / 1.1 下实测同样可用。
     // Win7 的 USB 视频栈只认到 1.1 ——
     // 按系统版本限制的是【可用版本上限】，不是帧格式。
     std::string uvcVersion = "1.5";
-
-    // 设备卸载后是否清理幽灵节点（PnP 里已移除、实例键还留着的历史设备）。
-    // 由 backend 从配置（Config::purgeGhosts）填入。false = 卸载后不做任何清理。
-    bool purgeGhosts = true;
 
     // MJPEG 质量 1..100。0 = 交给库内自动决定（按分辨率分档：分辨率越大越保守，
     // 以保证单帧塞得进一个 ISO URB）。>0 则直接用该值，分档不再生效。
@@ -55,13 +42,11 @@ struct CamConfig {
 
     // ---- 编解码参数：全部由 backend 从配置（CodecCfg）显式填入 ----
     // 引擎不读 VCAM_* 环境变量，参数一律显式传入。
-    // 【H.264 编码参数（GOP / CRF / 码率 / 单帧预算）已移除】产品不做 H.264/H.265
-    // 编码：目标格式与源视频编码相同就直通，不同就转 MJPEG / YUY2，因此这些字段
-    // 没有任何读取者，配置里也不再存在。
+    // 只有 MJPEG 有编码参数（mjpegQuality，见上）。H.264 / H.265 编码与直通已整体
+    // 删除，原来那些 GOP / CRF / 码率 / 落盘字段一并移除。
     int idrHoldMs     = -1;   // 开流后重复推首帧的时长：<0 = 库内默认 300ms；0 = 关闭
     int idrBurstMs    = -1;   // 开流后密集 IDR 窗口：<0 = 库内默认 3000ms；0 = 关闭
     int pushPeriodPct = 0;    // 推帧周期百分比：0 = 100（精确帧周期）
-    int dumpH264      = 0;    // 非 0 = 把推给驱动的 H.264 码流落盘（诊断用）
 
     // 预留：库内当前恒按 0 处理（预读要求文件句柄随挂载常驻，与"文件随播放
     // 启停"的既有行为冲突）。保留字段以便后续需要零开流延迟时补齐。
@@ -75,8 +60,8 @@ struct CamConfig {
     int  audioChannels = 1;       // 声道数（1/2）
     int  audioVolume   = 100;     // 音量 0..100（100 = 原始；挂载时应用，可运行期热调）
 
-    // ---- 设备 GUID（每台设备一个，驱动当实例 ID；空 = 未提供）----
-    // 视频设备（CC10）与音频设备（CC20）各自独立，不共用。见 docs/GUID-上层接入指南.md。
+    // ---- 设备 GUID（每台设备一个，作实例 ID；空 = 未提供）----
+    // 视频设备（CC10）与音频设备（CC20）各自独立，不共用。
     std::string videoGuid;
     std::string audioGuid;
 
@@ -92,8 +77,7 @@ class ICamTransport {
 public:
     virtual ~ICamTransport() = default;
 
-    // 挂载一个摄像头（本地：attach 到 VCamBus 总线；网络：注册到 usbip server）。
-    // 返回 true 表示成功且开始工作。
+    // 挂载一个摄像头（注册到 usbip server）。返回 true 表示成功且开始工作。
     virtual bool start(const CamConfig& cfg) = 0;
 
     // 停止当前摄像头（不阻塞，安全）。
@@ -108,11 +92,10 @@ public:
     // 是否正在播放（usbvideo 已发 STREAM START / VS_COMMIT，ISO 流活跃）。
     virtual bool streaming() const { return false; }
 
-    // 是否有客户端连接：网络后端 = usbip 客户端是否已 attach；
-    // 本地后端没有"客户端"概念，恒 false。
+    // 是否有客户端连接（usbip 客户端是否已 attach）。
     virtual bool clientConnected() const { return false; }
 
-    // 附加信息（本地 = vcambus 端口号 1..16；网络 = 服务器池索引；未挂载 -1）
+    // 附加信息（服务器池索引；未挂载 -1）
     virtual int  attachInfo() const { return -1; }
 
     // 运行期替换视频文件播放列表（换文件 / 调顺序）。

@@ -161,7 +161,7 @@ void UsbipServer::fillUdev(uint8_t* p, const UvcDevice& dev,
     memset(p, 0, sizeof(usb_device));
     char busid[32];
     snprintf(busid, sizeof(busid), "1-%u", devnum);
-    snprintf((char*)p, 256, "/sys/devices/platform/vcambus/usb1/%s", busid);
+    snprintf((char*)p, 256, "/sys/devices/platform/usbip/usb1/%s", busid);
     snprintf((char*)p + 256, 32, "%s", busid);
     w32(p + 288, busnum);
     w32(p + 292, devnum);

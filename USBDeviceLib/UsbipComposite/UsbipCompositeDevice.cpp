@@ -176,7 +176,7 @@ void UsbipCompositeDevice::buildUtf16Descriptor(std::vector<uint8_t>& output,
 void UsbipCompositeDevice::buildStringDescriptors()
 {
     m_langDescriptor = {0x04, 0x03, 0x09, 0x04};
-    buildUtf16Descriptor(m_manufacturerDescriptor, "QVDevice");
+    buildUtf16Descriptor(m_manufacturerDescriptor, "VNewCam");
     buildUtf16Descriptor(m_productDescriptor, m_config.name);
     /* 序列号里带上视频/音频格式：Windows 会按"VID/PID + 序列号"缓存设备的
      * 音频格式，换一个采样率/分辨率不同的文件却用同一个序列号时，主机仍按

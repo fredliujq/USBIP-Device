@@ -1,6 +1,6 @@
 // CameraManager.h - 摄像头列表管理 + 引擎操作
-// 两种摄像头：本地（vcambus 总线，复合库后端 CompositeDevice）+ 网络（USB/IP
-// 服务器，UsbipServer）。管理列表 + 挂载/卸载 + 服务器启停。
+// 摄像头全部走 USB/IP：设备由复合库（CompositeDevice）经 UsbipServer 对外提供。
+// 管理列表 + 挂载/卸载 + 服务器启停。
 #pragma once
 
 #include <cstdint>
@@ -36,9 +36,9 @@ struct Cam {
     std::string pid;
     std::string uvcVersion;
     std::string usbVersion;
-    std::string driver;      // 本地挂载用驱动："auto" / "vcambus"（空 = auto）
-    std::string engine;      // 本地媒体源引擎：只有"composite"（复合库）。字段保留是为了
-                             // 兼容旧配置（旧值 "vcambus" 会被忽略，一律走复合后端）
+    std::string driver;      // 旧字段（USB/IP 设备不需要本地驱动，恒为 auto）
+    std::string engine;      // 媒体源引擎：只有"composite"（复合库）。字段保留是为了
+                             // 兼容旧配置（旧值一律被忽略，全部走复合后端）
     std::string status;      // idle / attached / streaming / error
     CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
 
@@ -110,25 +110,6 @@ public:
         m_codec = codec;
     }
 
-    // 等时数据传输模式（全局，启动时从 Config 注入 + setConfig 后再次注入）。
-    // 同 SetCodec：挂载时经 CamConfig 下发到本地引擎，改完对【下一次挂载】
-    // 生效（模式是 ATTACH 时告知驱动的，已在跑的摄像头不受影响）。
-    // 这里再兜一次校验：非法值一律回落 "push"，避免把全部本地摄像头变成不可用。
-    void SetIsoMode(const std::string& mode)
-    {
-        std::lock_guard<std::mutex> lock(m_mx);
-        m_isoMode = (mode == "pull") ? "pull" : "push";
-    }
-
-    // 卸载设备后是否清理幽灵节点（全局，启动时从 Config 注入 + setConfig 后再次注入）。
-    // 同 SetIsoMode：挂载时经 CamConfig 下发到本地引擎；后台退出 / 删除摄像头 /
-    // 驱动卸载这三条清理路径都看它。false = 完全不做设备删除。
-    void SetPurgeGhosts(bool on)
-    {
-        std::lock_guard<std::mutex> lock(m_mx);
-        m_purgeGhosts = on;
-    }
-
     // ---- 引擎操作 ----
     // err：可选的失败原因出参。命令层把它原样回给 UI —— 旧版只有"挂载失败
     // （本地引擎 M3 开发中）"这类开发期文案，与实际原因（驱动未安装 /
@@ -197,12 +178,9 @@ private:
     // ---- 引擎状态 ----
     int m_usbipPort = 3240;
     CodecCfg m_codec;                     // 编解码参数（由 SetCodec 注入）
-    std::string m_isoMode = "push";       // 等时传输模式（由 SetIsoMode 注入）
-    bool m_purgeGhosts = true;            // 卸载后清幽灵节点（由 SetPurgeGhosts 注入）
 
-    // 已挂载设备：cam id -> ICamTransport 实现（本地 CompositeDevice /
-    // 网络 UsbipCameraDevice）。控制器只按接口操作，不感知具体类型。
-    // 注：vcambus 端口分配（1..16）由 vcam_port_pool 的进程级分配器统一管。
+    // 已挂载设备：cam id -> ICamTransport 实现（CompositeDevice /
+    // UsbipCameraDevice）。控制器只按接口操作，不感知具体类型。
     //
     // 用 shared_ptr 是为了让 ListJson 能在锁外安全地查询设备状态：
     // streaming() 要走内核 IOCTL，持着控制器锁做它，会把 UI 每秒一次的

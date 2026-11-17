@@ -68,12 +68,11 @@
                    Foreground="{StaticResource TextPrimary}" Margin="0,0,0,10"/>
         <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap"
                    Foreground="{StaticResource TextPrimary}">
-            尚未安装任何虚拟摄像头驱动，<Run FontWeight="SemiBold" Foreground="{StaticResource Accent}">本地摄像头功能暂不可用</Run>。建议立即配置驱动：
+            尚未安装 USB/IP 虚拟主机控制器驱动，<Run FontWeight="SemiBold" Foreground="{StaticResource Accent}">摄像头暂时无法挂载</Run>。建议立即配置驱动：
         </TextBlock>
         <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,8,0,4"
                    Foreground="{StaticResource TextSecondary}">
-            · usbip-win2：网络摄像头（USB/IP 远端客户端），稳定成熟<LineBreak/>
-            · VCamBus：自研虚拟总线（需开启测试签名并重启）
+            · usbip-win2：USB/IP 远端设备接入（UDE 控制器 + USBHUB3 过滤驱动）
         </TextBlock>
         <CheckBox x:Name="RememberBox" DockPanel.Dock="Top" Content="记住选择，不再提示"
                   Foreground="{StaticResource TextSecondary}"

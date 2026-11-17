@@ -1,11 +1,11 @@
 /* CompositeColorbar.h —— 彩条源：未配视频文件时的回退画面
  *
  * 用【动态】彩条（横向白游标 + 底部帧计数带）：静态彩条看起来像卡死，动的一眼
- * 能看出画面在推进。生成器是 MediaCommon\colorbar.c（与 vcambus 时代同一份实现，
+ * 能看出画面在推进。生成器是 MediaCommon\colorbar.c（与 MediaCommon 同一份实现，
  * 画面完全一致）。
  *
  * 本类只负责"按帧号生成 YUY2 彩条 + 决定关键帧节奏（每秒第一个）"，
- * 真正的按格式编码（YUY2 原样 / MJPEG / H.264 / H.265）交给共用的
+ * 真正的按格式编码（YUY2 原样 / MJPEG）交给共用的
  * CCompositeEncoder —— 双格式出口用的是同一份编码器。
  */
 #pragma once

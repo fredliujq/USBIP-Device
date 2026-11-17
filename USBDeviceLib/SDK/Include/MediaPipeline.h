@@ -5,10 +5,10 @@
 // 新增本文件不改动 frame_source.cpp 与任何已有调用方。
 //
 // 两种用法：
-//   拉取式：open() -> get() / readNext() -> close()   （本地 camera 路径）
+//   拉取式：open() -> get() -> close()                （本地 camera 路径）
 //   推送式：start(onFrame) / setPauseCheck() -> stop() （网络 usbip 路径）
 // videoPath 非空走 VideoDecoder，为空输出测试图案
-// 格式 yuy2 / mjpeg / h264（直通仅拉取式，同步读不吞帧）
+// 格式 yuy2 / mjpeg（H.264 / H.265 支持已随格式一起删除）
 //
 // 日志由宿主注入（实例级 Config::logSink 优先，其次进程级默认），
 // 不依赖 vcam_log，也不依赖宿主的 Log.h。
@@ -65,7 +65,6 @@ public:
     bool open();
     void close();
     size_t get(uint8_t* out, int cap);
-    size_t readNext(uint8_t* out, size_t cap, bool* key);
     void colorinfo(int* range, int* space, int* primaries, int* trc) const;
 
     // ---- 音频（与视频同一个解码循环产出）----
@@ -98,7 +97,7 @@ private:
     void rebuildPaths();
     // 当前应播的文件；没有视频源时返回空串
     std::string currentPath();
-    // 用 path 打开解码器并备好缓冲 / 缩放器 / MJPEG 编码器（含直通条件校验）。
+    // 用 path 打开解码器并备好缓冲 / 缩放器 / MJPEG 编码器。
     // 只管"有视频文件"这一路，失败返回 false（不改动已有状态）。
     bool openFileSource(const std::string& path);
     // 切到播放列表的下一个文件（会重新打开解码器）。返回 false = 列表为空或
@@ -136,9 +135,7 @@ private:
     int  m_outW = 0, m_outH = 0;
     bool m_scaleDown = false;
     bool m_mjpeg = false;
-    bool m_passthrough = false;
     bool m_nv12 = false;          // 输出 NV12（半平面 4:2:0），Config::format="nv12"
-    bool m_sync = false;
     uint64_t m_patternIdx = 0;
     long m_decFail = 0;
     long m_encFail = 0;

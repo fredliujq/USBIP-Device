@@ -324,11 +324,10 @@ namespace VNewCam.ViewModels
         }
 
         /// <summary>根据驱动安装状态刷新摄像头可用性：
-        /// 本地摄像头需本机安装 VCamBus 驱动，未安装驱动时禁止挂载；网络摄像头恒可用。
+        /// USB/IP 摄像头（含纯麦克风）不依赖本机驱动，恒可用。
         ///
         /// 【重要】驱动状态未知（还没查到过 / 列表为空 / 查询失败）时保持原状，不做
-        /// 全量禁用：用户反馈过"改完一个摄像头参数后所有加载按钮一起变灰不能按"，
-        /// 只要有一次空/失败的驱动状态，旧逻辑就会把全部本地摄像头判成不可用。</summary>
+        /// 全量禁用：用户反馈过"改完一个摄像头参数后所有加载按钮一起变灰不能按"。</summary>
         private void UpdateCameraUsability()
         {
             bool any = AnyDriverInstalled;
@@ -337,13 +336,11 @@ namespace VNewCam.ViewModels
                 return;
 
             foreach (var c in Cameras)
-                // 本地摄像头与纯麦克风都挂在 VCamBus 上，都要本机驱动；网络摄像头不需要。
-                c.CanUse = (c.Type != "local" && c.Type != "mic") || any;
+                c.CanUse = true;
         }
 
         /// <summary>组装"本摄像头编码参数"片段（-1 = 跟随全局设置）。
-        /// 只剩 MJPEG 画质一项：H.264/H.265 与源编码相同即直通，产品自身不做
-        /// H.264/H.265 编码，所以没有按摄像头区分的编码参数。</summary>
+        /// 只剩 MJPEG 画质一项：YUY2 未压缩、不经过编码器，没有可调项。</summary>
         private static JsonObject CamCodecJson(int mjpegQuality)
             => new()
             {
@@ -476,12 +473,12 @@ namespace VNewCam.ViewModels
         }
 
         /// <summary>新增摄像头。
-        /// mjpegQuality 是本摄像头【独立】的 MJPEG 画质（H.264/H.265 直通，没有
-        /// 按摄像头区分的编码参数），传 -1 表示跟随全局（设置 → 编解码参数）。</summary>
+        /// format 只有 "yuy2" / "mjpeg" 两种（后端会按同一规则收敛）。
+        /// mjpegQuality 是本摄像头【独立】的 MJPEG 画质，传 -1 表示跟随全局
+        /// （设置 → 编解码参数）。</summary>
         public async Task<int> AddCameraAsync(string type, string name, int w, int h, int fps,
                                               IReadOnlyList<string> videoPaths, string format,
                                               string usbVersion, string uvcVersion,
-                                              string driver = "auto",
                                               int mjpegQuality = -1,
                                               bool audioEnabled = false, int audioRate = 48000,
                                               int audioChannels = 1, int audioVolume = 100,
@@ -502,7 +499,6 @@ namespace VNewCam.ViewModels
                 ["format"] = format,
                 ["usbVersion"] = usbVersion,
                 ["uvcVersion"] = uvcVersion,
-                ["driver"] = driver,
                 ["codec"] = CamCodecJson(mjpegQuality),
                 // 虚拟麦克风（UAC，可选）：文件含音轨且用户勾选"是否添加声音"时才为 true。
                 // 后端据此在挂载时额外挂一台 CC20 音频设备。
@@ -532,7 +528,6 @@ namespace VNewCam.ViewModels
                                                                     IReadOnlyList<string> videoPaths,
                                                                     string format,
                                                                     string usbVersion, string uvcVersion,
-                                                                    string driver,
                                                                     int mjpegQuality = -1,
                                                                     bool audioEnabled = false,
                                                                     int audioRate = 48000,
@@ -557,7 +552,6 @@ namespace VNewCam.ViewModels
                 ["format"] = format,
                 ["usbVersion"] = usbVersion,
                 ["uvcVersion"] = uvcVersion,
-                ["driver"] = driver,
                 ["codec"] = CamCodecJson(mjpegQuality),
                 // 虚拟麦克风（UAC）：是否启用 / 采样率 / 声道 / 音量。
                 ["audioEnabled"] = audioEnabled,
@@ -621,7 +615,7 @@ namespace VNewCam.ViewModels
             return (true, "");
         }
 
-        /// <summary>探测视频文件（参考 VCamLocalGUI probeVideo）：返回宽、高、帧率、编码格式，
+        /// <summary>探测视频文件：返回宽、高、帧率、编码格式，
         /// 以及音频流信息（HasAudio + 真实采样率/声道）。无法识别返回 null。
         /// HasAudio 供"添加摄像头"决定是否出现"是否添加声音"勾选框；AudioRate/AudioChannels
         /// 由对话框自动填进麦克风配置 —— 与文件一致可避免运行期重采样（音视频不同步
@@ -793,7 +787,7 @@ namespace VNewCam.ViewModels
         // M2：驱动安装 / 卸载 / 测试签名 / 配置
         // ------------------------------------------------------------------
 
-        /// <summary>安装指定驱动（usbip-win2 / vcambus）。</summary>
+        /// <summary>安装指定驱动（usbip-win2）。</summary>
         public async Task<(bool ok, string error)> InstallDriverAsync(string id)
         {
             var resp = await _ipc.SendAsync("installDriver",

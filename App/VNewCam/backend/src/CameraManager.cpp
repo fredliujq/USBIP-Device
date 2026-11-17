@@ -1,6 +1,6 @@
 // CameraManager.cpp - 摄像头列表管理 + 引擎操作实现
 // USB/IP 设备统一走 UsbipCompositeDevice：摄像头+麦克风复合设备，单端口单 busid。
-// 本程序只管理 USB/IP 设备，不含本地 vcambus 设备。
+// 本程序只管理 USB/IP 设备。
 #include "CameraManager.h"
 
 #include <cstdlib>   // strtoul
@@ -31,7 +31,6 @@ void ApplyCodecToCamConfig(CamConfig& cfg, const CodecCfg& codec)
 {
     cfg.mjpegQuality  = codec.mjpegQuality > 0 ? codec.mjpegQuality : 0;
     cfg.pushPeriodPct = codec.pushPeriodPct > 0 ? codec.pushPeriodPct : 0;
-    cfg.dumpH264      = codec.dumpH264      > 0 ? 1 : 0;
     // 这两项的 -1 / 0 / >0 在两层语义一致，直接透传
     cfg.idrHoldMs     = codec.idrHoldMs;
     cfg.idrBurstMs    = codec.idrBurstMs;
@@ -64,7 +63,8 @@ CamConfig ToCompositeConfig(const Cam& c, const CodecCfg& codec, int tcpPort)
     cfg.width         = c.width;
     cfg.height        = c.height;
     cfg.fps           = c.fps;
-    cfg.format        = c.format.empty() ? "mjpeg" : c.format;
+    // 帧格式：只可能是 yuy2 / mjpeg（见 Config::SanitizeVideoFormat）。
+    cfg.format        = Config::SanitizeVideoFormat(c.format);
     cfg.videoPaths    = c.videoPaths;
     cfg.videoPath     = FirstVideoPath(c.videoPaths);
     // 音频参数
@@ -163,7 +163,7 @@ void CameraManager::LoadFromConfig(const std::vector<CameraCfg>& cfgs)
         cam.width = c.width;
         cam.height = c.height;
         cam.fps = c.fps;
-        cam.format = c.format.empty() ? "yuy2" : c.format;
+        cam.format = Config::SanitizeVideoFormat(c.format);
         cam.videoPaths = c.videoPaths;
         cam.vid = c.vid;
         cam.pid = c.pid;
@@ -230,7 +230,7 @@ int CameraManager::Add(const CameraCfg& cfg)
     cam.width = cfg.width > 0 ? cfg.width : 640;
     cam.height = cfg.height > 0 ? cfg.height : 480;
     cam.fps = cfg.fps > 0 ? cfg.fps : 30;
-    cam.format = cfg.format.empty() ? "yuy2" : cfg.format;
+    cam.format = Config::SanitizeVideoFormat(cfg.format);
     cam.videoPaths = cfg.videoPaths;
     cam.vid = cfg.vid;
     cam.pid = cfg.pid;
@@ -309,7 +309,7 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
     cam->width    = cfg.width  > 0 ? cfg.width  : 640;
     cam->height   = cfg.height > 0 ? cfg.height : 480;
     cam->fps      = cfg.fps    > 0 ? cfg.fps    : 30;
-    cam->format   = cfg.format.empty() ? "yuy2" : cfg.format;
+    cam->format   = Config::SanitizeVideoFormat(cfg.format);
     cam->videoPaths = cfg.videoPaths;
     cam->vid      = cfg.vid;
     cam->pid      = cfg.pid;

@@ -1,11 +1,11 @@
 /* vcam_log.h —— 库内日志出口（独立动态库 vcam_log-D.dll / vcam_log-R.dll）
  *
  * 库内部不直接依赖宿主的日志系统，改为向外投递：
- *   - 宿主（UsbipCompositeTest / UsbipMicTest 等）可用 VCamLogSetSink() 注册回调，
- *     把库内日志接进自己的日志体系；
+ *   - 宿主（VNewCam 后端等）可用 VCamLogSetSink() 注册回调，把库内日志接进
+ *     自己的日志体系；
  *   - 未注册时：Debug 构建送 OutputDebugStringA，Release 构建丢弃。
  *
- * 这样 frame_source / VideoDecoder / vcam_source 等库内模块可以在任意宿主中
+ * 这样 frame_source / VideoDecoder 等库内模块可以在任意宿主中
  * 复用，不必把宿主私有的 Log.h 拖进库里。
  *
  * 为什么是独立 DLL：若用静态库，usbip_composite-D/R.dll 与 usbip-D/R.dll 各链一份

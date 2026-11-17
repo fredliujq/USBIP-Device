@@ -38,7 +38,7 @@ public:
         std::string serial  = "";           // optional iSerial
         int         serialIdx = 0;          // per-device serial desc index (0=none)
         bool        pidExplicit = false;    // true if the caller set idProduct explicitly
-        std::string format = "yuy2";        // "yuy2" / "mjpeg" (h264/h265 reserved)
+        std::string format = "yuy2";        // "yuy2" / "mjpeg"
         std::string videoPath = "";         // optional local video file to play
     };
 

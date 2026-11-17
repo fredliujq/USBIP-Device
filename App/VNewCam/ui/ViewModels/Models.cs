@@ -198,8 +198,7 @@ namespace VNewCam.ViewModels
 
         // ---- 本摄像头独立的编码参数 ----
         // -1 = 跟随全局（设置 → 编解码参数）。只有 MJPEG 画质按摄像头区分：
-        // H.264 / H.265 与源视频编码相同即直通，产品自身不做 H.264/H.265 编码，
-        // 因此没有按摄像头区分的 H.264 参数。
+        // YUY2 是未压缩格式，不经过编码器，没有可调项。
         private int _mjpegQuality = -1;
         public int MjpegQuality
         {
@@ -307,26 +306,18 @@ namespace VNewCam.ViewModels
         /// 麦克风 = 音频规格（"48000Hz 单声道"）—— 麦克风没有视频规格 / 帧格式。</summary>
         public string SpecFormatText => IsMic ? AudioSpecText : $"{Spec}  {FormatText}";
 
-        public string FormatText => Format.ToLowerInvariant() switch
+        /// <summary>帧格式显示名。后端只有两路（YUY2 / MJPEG），配置里的历史值
+        /// （nv12 / h264 / h265 / "h264+mjpeg" 等）由后端
+        /// Config::SanitizeVideoFormat 收敛成 mjpeg，这里跟同一规则，不再显示一个
+        /// 设备根本做不到的格式。</summary>
+        public string FormatText => Format.Trim().ToLowerInvariant() switch
         {
-            "mjpeg"       => "MJPEG",
-            "h264"        => "H.264",
-            "h264+mjpeg"  => "H.264+MJPEG", // 双格式：MJPEG(idx1) + H.264(idx2)
-            "nv12"        => "NV12",
-            "h265"        => "H.265",
-            "h265+mjpeg"  => "H.265+MJPEG", // 双格式：MJPEG(idx1) + H.265(idx2)
-            // 早期写出的 "+nv12" 配置：idx1 已改用 MJPEG，显示也按 MJPEG 双格式
-            "h264+nv12"   => "H.264+MJPEG",
-            "h265+nv12"   => "H.265+MJPEG",
-            _             => "YUY2",
+            "yuy2"  => "YUY2",
+            _       => "MJPEG",
         };
         public string UsbText => string.IsNullOrEmpty(UsbVersion) ? "-" : $"USB {UsbVersion}";
-        /// <summary>挂载驱动显示名：本地摄像头由哪个驱动添加。</summary>
-        public string DriverText => Driver switch
-        {
-            "vcambus" => "vcambus",
-            _ => "自动",
-        };
+        /// <summary>挂载驱动显示名（USB/IP 摄像头不需要本地驱动）。</summary>
+        public string DriverText => "USB/IP";
         /// <summary>视频文件显示名：空 = 彩条；多个文件显示"首文件 等 N 个"。
         /// 纯麦克风没有视频文件，这里显示它的音源文件（空 = 库内合成音）。</summary>
         public string VideoText => IsMic
@@ -432,8 +423,7 @@ namespace VNewCam.ViewModels
             OnPropertyChanged(nameof(StatusToolTip));
         }
 
-        /// <summary>是否允许挂载/使用：网络摄像头不依赖本机驱动恒可用；
-        /// 本地摄像头需本机安装 VCamBus 驱动，未安装驱动时为 false。</summary>
+        /// <summary>是否允许挂载/使用（USB/IP 摄像头不依赖本机驱动，恒可用）。</summary>
         private bool _canUse = true;
         public bool CanUse
         {

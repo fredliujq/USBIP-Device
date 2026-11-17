@@ -31,15 +31,15 @@
 extern "C" {
 #endif
 
-/* ---- 视频输出格式 ---- */
+/* ---- 视频输出格式 ----
+ * 只有两路：YUY2（未压缩，原样送帧）与 MJPEG（每帧独立 JPEG）。
+ * 1 / 2 是已删除的 H.264 / H.265，编号留空不复用（老调用方传进来会按 MJPEG 处理）。 */
 typedef enum _COMP_VIDEO_FORMAT {
     COMP_VF_YUY2  = 0,
-    COMP_VF_H264  = 1,
-    COMP_VF_H265  = 2,
     COMP_VF_MJPEG = 3
 } COMP_VIDEO_FORMAT;
 
-/* 帧标志：关键帧（H.264 IDR / H.265 IRAP；解码输出的每一帧恒为关键帧） */
+/* 帧标志：关键帧（YUY2 / MJPEG 每帧独立，恒为关键帧） */
 #define COMP_FRAME_FLAG_KEY 0x01
 
 typedef struct _COMP_VIDEO_HEADER {
@@ -65,22 +65,6 @@ VCAM_COMPOSITE_API void               composite_close(composite_source_t* s);
  * format: COMP_VIDEO_FORMAT；w/h/fps 为期望输出（非直通时库内缩放/转码）。 */
 VCAM_COMPOSITE_API void composite_set_video_out(composite_source_t* s, int w, int h, int fps, int format);
 
-/* 第二路输出格式（双格式）：UVC 描述符同时声明两路，主机按自己的解码能力
- * COMMIT 选一路；库按选中的那一路出帧（选 YUY2 直出，其余现场编码）。
- * 与 composite_set_video_out 的 format 一起构成描述符的 idx1 / idx2。
- * 只有三种组合会被接受：
- *   (H.264, MJPEG) / (MJPEG, H.264) / (H.265, MJPEG)
- * 其余组合落回单格式（按 idx1 声明一路）。
- * 传 -1 = 关闭双格式（默认）。必须在 composite_start 之前调用 —— 源打开时要按
- * "单格式还是双格式"决定直通策略，start 之后设已来不及。
- * 【直通是动态的，不是"双格式一律不直通"】按【主机选中的那一路】逐包决定：
- *   选中的路 == 源的编码（H.264 / H.265）→ 直通，压缩帧原样透传，零解码开销；
- *   选中的路是另一路（如 MJPEG）        → 解码成 YUY2 后现场编码。
- * 【已知代价】直通期间解码器没有喂数据，主机【中途】换到另一路时解码器是冷的，
- * 要等下一个 IDR 才能重新起链 —— 表现为换路后黑屏一段（最长约一个 GOP）。
- * 中途换路很少见，暂不处理。真要修请走"换路时 seek 回上一个 IDR + 全速追帧"，
- * 【不要】改成双格式恒不直通 —— 那会让 H.264 那一路退化成"解码 + 重编码"。 */
-VCAM_COMPOSITE_API void composite_set_video_out2(composite_source_t* s, int format2);
 VCAM_COMPOSITE_API void composite_set_audio_out(composite_source_t* s, int rate, int channels);
 VCAM_COMPOSITE_API void composite_get_video_out(composite_source_t* s, COMP_VIDEO_HEADER* h);
 
@@ -93,7 +77,7 @@ VCAM_COMPOSITE_API void composite_set_mjpeg_quality(composite_source_t* s, int q
 /* 设置视频文件播放列表（UTF-8 路径，顺序即播放顺序，循环播放）。
  *   count <= 0 或 pathsUtf8 == NULL  → 清空列表 = 【彩条模式】（未配视频文件时的
  *   回退画面：动态彩条，横向白游标 + 底部帧计数带）。彩条按当前输出格式现场编码，
- *   YUY2 / MJPEG / H.264 / H.265 都支持。
+ *   YUY2 / MJPEG 两种都支持。
  *   运行期可调：当前文件播到末尾（EOF）后才按新列表继续，不打断正在播的文件
  *   （原来的 camera 库源引擎也是这个语义）。 */
 VCAM_COMPOSITE_API void composite_set_playlist(composite_source_t* s,

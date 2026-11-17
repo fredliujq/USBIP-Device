@@ -107,9 +107,9 @@ copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <!--
-    共用库（MediaCommon）：与传输方式无关的媒体件 —— 解码、MJPEG / H.264 编码、
-    彩条。本地摄像头库（Camera）与网络摄像头库（Usbip）都依赖它，避免两边各
-    维护一份编解码实现。
+    共用库（MediaCommon）：与传输方式无关的媒体件 —— 解码、MJPEG 编码、彩条。
+    本地摄像头库（Camera）与网络摄像头库（Usbip）都依赖它，避免两边各
+    维护一份编解码实现。（H.264 / H.265 编码器已随格式支持一起删除。）
     依赖：avformat / avcodec / avutil / swscale（静态库不链接，由宿主链接）。
     注：vcam_log 暂留在 Camera（若静态链进两个 DLL 会出现两份日志状态），
         待日志方案确定后再迁。
@@ -118,10 +118,7 @@ copy /Y "$(OutDir)$(TargetName)$(TargetExt)" "$(ProjectDir)..\SDK\Lib" &gt;nul</
     <ClCompile Include="colorbar.c" />
     <ClCompile Include="VideoDecoder.cpp" />
     <ClCompile Include="MjpegEncoder.cpp" />
-    <ClCompile Include="H264Encoder.cpp" />
-    <ClCompile Include="H265Encoder.cpp" />
     <ClCompile Include="mjpeg_encoder_ff.cpp" />
-    <ClCompile Include="h264_encoder_ff.cpp" />
     <ClCompile Include="frame_source.cpp" />
     <ClCompile Include="MediaPipeline.cpp" />
   </ItemGroup>

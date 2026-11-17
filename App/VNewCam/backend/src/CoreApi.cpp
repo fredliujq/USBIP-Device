@@ -73,20 +73,6 @@ void SaveAll()
     g_config.Save();
 }
 
-// 重启后续跑安装
-void RunPendingInstall()
-{
-    if (g_config.pendingInstall.empty()) return;
-    for (auto& d : g_config.pendingInstall) {
-        vcam::LogLine("[Core] resume install driver: %s", d.c_str());
-        std::string err;
-        g_drivers.InstallDriver(d, &err);
-        vcam::LogLine("[Core] install %s done, err=%s", d.c_str(), err.c_str());
-    }
-    g_config.pendingInstall.clear();
-    g_config.Save();
-}
-
 // UI -> 核心的摄像头参数
 vcam::CameraCfg ParseCameraCfg(const json& p)
 {
@@ -290,30 +276,18 @@ json Dispatch(const std::string& method, const json& p, std::string& err)
     }
     if (method == "enableTestSigningAndReboot") {
         if (!g_drivers.SetTestSigning(true)) { err = "设置测试签名失败"; return {}; }
-        {
-            std::lock_guard<std::mutex> lk(g_configMx);
-            if (p.contains("driver"))
-                g_config.pendingInstall.push_back(p["driver"].get<std::string>());
-            SaveAll();
-        }
         if (!g_drivers.RebootNow()) { err = "发起重启失败，请手动重启"; return {}; }
         return {{"rebooting", true}};
     }
     if (method == "getConfig") {
         std::lock_guard<std::mutex> lk(g_configMx);
-        json pi = json::array();
-        for (auto& d : g_config.pendingInstall) pi.push_back(d);
         return {{"driverPromptRemembered", g_config.driverPromptRemembered},
                 {"usbipPort", g_config.usbipPort},
-                {"isoMode", g_config.isoMode},
-                {"purgeGhosts", g_config.purgeGhosts},
-                {"pendingInstall", pi},
                 {"codec", {
                     {"mjpegQuality",  g_config.codec.mjpegQuality},
                     {"idrHoldMs",     g_config.codec.idrHoldMs},
                     {"idrBurstMs",    g_config.codec.idrBurstMs},
                     {"pushPeriodPct", g_config.codec.pushPeriodPct},
-                    {"dumpH264",      g_config.codec.dumpH264},
                 }}};
     }
     if (method == "setConfig") {
@@ -331,22 +305,15 @@ json Dispatch(const std::string& method, const json& p, std::string& err)
             portChanged = (port != g_config.usbipPort);
             g_config.usbipPort = port;
         }
-        if (p.contains("isoMode") && p["isoMode"].is_string())
-            g_config.isoMode = vcam::Config::SanitizeIsoMode(p["isoMode"].get<std::string>());
-        if (p.contains("purgeGhosts") && p["purgeGhosts"].is_boolean())
-            g_config.purgeGhosts = p["purgeGhosts"].get<bool>();
         if (p.contains("codec") && p["codec"].is_object()) {
             const auto& c = p["codec"];
             if (c.contains("mjpegQuality"))  g_config.codec.mjpegQuality  = c["mjpegQuality"].get<int>();
             if (c.contains("idrHoldMs"))     g_config.codec.idrHoldMs     = c["idrHoldMs"].get<int>();
             if (c.contains("idrBurstMs"))    g_config.codec.idrBurstMs    = c["idrBurstMs"].get<int>();
             if (c.contains("pushPeriodPct")) g_config.codec.pushPeriodPct = c["pushPeriodPct"].get<int>();
-            if (c.contains("dumpH264"))      g_config.codec.dumpH264      = c["dumpH264"].get<int>();
         }
         g_config.SanitizeCodec();
         SaveAll();
-        g_cams.SetIsoMode(g_config.isoMode);
-        g_cams.SetPurgeGhosts(g_config.purgeGhosts);
         g_cams.SetCodec(g_config.codec);
         return {{"saved", true}, {"serverPortPending", portChanged && g_cams.ServerRunning()}};
     }
@@ -412,13 +379,10 @@ extern "C" int CoreInitialize()
     vcam::LogLine("[Core] usbipPort=%d", g_config.usbipPort);
 
     g_drivers.DetectAll();
-    RunPendingInstall();
 
     g_cams.LoadFromConfig(g_config.cameras);
     g_cams.SetUsbipPort(g_config.usbipPort);
     g_cams.SetCodec(g_config.codec);
-    g_cams.SetIsoMode(g_config.isoMode);
-    g_cams.SetPurgeGhosts(g_config.purgeGhosts);
 
     // 驱动安装进度 -> 事件
     g_drivers.SetProgressCallback([](const char* id, int step, int total, const char* desc) {

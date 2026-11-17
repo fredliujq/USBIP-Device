@@ -1,6 +1,6 @@
 //
 //  frame_source.h
-//  VCamLocalGUI - 视频帧源 C 接口（供 urb_handler.c 调用）
+//  视频帧源 C 接口（供 C 侧调用方使用）
 //
 //  C++ 侧实现（LocalFrameSource）用 FFmpeg 解码视频文件，按 fps 产出
 //  YUY2 或 MJPEG 帧。urb_handler.c 在 ISO 流需要"新帧"时调用
@@ -25,12 +25,8 @@ typedef struct frame_source frame_source_t;
 //   path   : 视频文件路径（UTF-8）
 //   w,h    : 期望输出分辨率（视频会缩放到该尺寸）
 //   fps    : 目标帧率
-//   format : "yuy2"（YUY2 原始帧，大小 w*h*2）、"mjpeg"（JPEG 压缩帧，大小可变）
-//            或 "h264"（直通：直接转发源视频的 H.264 访问单元，Annex-B 字节流，
-//            大小可变，上界按 w*h*2 分配）
-//            "h264" 打开成功需同时满足：源本身是 H.264（直通既不能转码也不能
-//            缩放）、分辨率等于 w*h。关键帧间隔 / GOP 规范无限制，不作判定。
-//            任一不满足返回 NULL，调用方回退 "yuy2" + 自行重编码。
+//   format : "yuy2"（YUY2 原始帧，大小 w*h*2）或 "mjpeg"（JPEG 压缩帧，大小可变）。
+//            H.264 / H.265 直通已随格式支持一起删除，传这两个值按 "yuy2" 处理。
 // mjpegQuality：MJPEG 质量 1..100；0 = 交给库内按分辨率自动分档
 //               （本接口不再读 VCAM_MJPEG_QUALITY 环境变量，质量一律由调用方传入）。
 // 返回非 NULL 句柄（成功），NULL（失败，调用方回退彩条）。
@@ -39,7 +35,7 @@ VCAM_API frame_source_t* frame_source_open(const char* path, int w, int h, int f
 
 // 打开"播放列表"帧源：按 paths[0..count-1] 的顺序播放，最后一个播完回到第一个
 // （循环）。count <= 0 / paths 为 NULL / 全部是空串时返回 NULL（= 没有视频源）。
-// 其余语义（format 的含义、H.264 直通条件、mjpegQuality）与 frame_source_open 相同。
+// 其余语义（format 的含义、mjpegQuality）与 frame_source_open 相同。
 //
 // 与"单个文件自己循环"的唯一区别：多文件时读到文件末尾不会在文件内回绕，而是
 // 换到列表的下一个文件，所以播放顺序就是数组顺序，且文件边界上不会重复播放。
@@ -55,16 +51,8 @@ VCAM_API void frame_source_set_playlist(frame_source_t* src,
 
 // 取当前最新帧到 buf（cap 字节）。返回实际帧长度（字节数）；0 表示无帧/未激活。
 // 对 yuy2 固定为 w*h*2；对 mjpeg 为压缩后长度（可变）。src 为 NULL 时返回 0。
-// 注意：语义是"最新覆盖帧"。H.264 直通若用它 + 独立读帧线程，PushFrame 背压
-// 期间源线程继续覆盖最新帧，会整帧吞掉中间源帧 -> P 帧参考链断裂 -> 主机花屏。
-// 直通请用 frame_source_read_next()（同步、严格按序）。
+// 语义是"最新覆盖帧"：取数慢时中间帧会被跳过（YUY2 / MJPEG 每帧独立，无参考链）。
 VCAM_API size_t frame_source_get(frame_source_t* src, uint8_t* buf, int cap);
-
-// 同步读取下一个压缩访问单元（仅 format=="h264" 的直通模式有效）。
-// 由 PushFrame 的节奏驱动源读取：PushFrame 阻塞期间源不前进，推给驱动的帧
-// 严格连续（不吞帧、不跳帧），保证 H.264 P 帧参考链完整。EOF 自动回绕循环。
-// 非直通模式返回 0。返回实际帧长（字节数）；outIsKey 非空时回填该帧是否关键帧。
-VCAM_API size_t frame_source_read_next(frame_source_t* src, uint8_t* buf, int cap, int* outIsKey);
 
 // 注册帧源日志出口（UTF-8，不带尾部换行）；cb 为 NULL 表示取消注册。
 // 未注册时日志仅 Debug 构建送调试输出。由宿主注入，使帧源不依赖任何具体日志实现。
@@ -87,8 +75,7 @@ VCAM_API void frame_source_set_log_sink(void (*cb)(const char* msgUtf8, void* ct
 VCAM_API void frame_source_close(frame_source_t* src);
 
 // 源视频色彩元数据（libavutil AVColor* 枚举值，未知项填 -1；libavutil 缺省
-// UNSPECIFIED=2）。H.264 转码路径用它给 x264 写入一致的 SPS VUI，避免主机
-// 解码器按错误矩阵（601-vs-709）转 RGB 产生黄/黄绿色偏。
+// UNSPECIFIED=2）。宿主可据此选择一致的转换矩阵（601-vs-709），避免转 RGB 时偏色。
 VCAM_API void frame_source_colorinfo(const frame_source_t* src,
                             int* colorRange, int* colorSpace,
                             int* colorPrimaries, int* colorTrc);

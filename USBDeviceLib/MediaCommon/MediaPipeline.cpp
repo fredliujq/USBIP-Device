@@ -35,7 +35,6 @@ MediaPipeline::MediaPipeline(Config cfg) : m_cfg(std::move(cfg))
     m_outW = m_cfg.width;
     m_outH = m_cfg.height;
     m_mjpeg       = (m_cfg.format == "mjpeg");
-    m_passthrough = (m_cfg.format == "h264" || m_cfg.format == "h265");
     m_nv12        = (m_cfg.format == "nv12");
 
     // 【必须在构造时就建好播放列表】：推送式（网络路径）走 start() 而不经过 open()，
@@ -58,16 +57,13 @@ bool MediaPipeline::open()
 
     const std::string path = currentPath();
     if (!path.empty()) {
-        // 打开播放列表的第一个文件：解码器 + 缓冲 / 缩放器 / MJPEG 编码器，
-        // 并做 H.264 直通条件校验（不合格就返回 false，由调用方回退）
+        // 打开播放列表的第一个文件：解码器 + 缓冲 / 缩放器 / MJPEG 编码器
         if (!openFileSource(path))
             return false;
         if (m_mjpeg && !m_enc) {
             logLine("MJPEG 编码器初始化失败 %dx%d q=%d", m_outW, m_outH, effectiveMjpegQuality());
             return false;
         }
-    } else if (m_passthrough) {
-        return false;                  // 直通必须有真实视频源
     }
 
     m_scaleDown = (m_dec && m_decW > 0 && m_decH > 0 &&
@@ -95,12 +91,8 @@ bool MediaPipeline::open()
     }
 
     m_hasFrame.store(false);
-    // 直通走同步读：由 PushFrame 的节奏驱动源读取，不吞帧（吞帧会断 P 帧参考链）
-    m_sync = m_passthrough;
-    if (!m_sync) {
-        m_run.store(true);
-        m_thread = std::thread(&MediaPipeline::run, this);
-    }
+    m_run.store(true);
+    m_thread = std::thread(&MediaPipeline::run, this);
     m_started.store(true);
     return true;
 }
@@ -120,7 +112,6 @@ void MediaPipeline::close()
     m_jpeg.clear();
     m_hasFrame.store(false);
     m_started.store(false);
-    m_sync = false;
 }
 
 // MJPEG 质量兜底：未配置（<=0）时按分辨率分档，分辨率越大越保守。
@@ -148,9 +139,6 @@ int MediaPipeline::effectiveMjpegQuality() const
 
 size_t MediaPipeline::get(uint8_t* out, int cap)
 {
-    // 直通（同步）模式下转发 readNext：调用方每次拿到"下一帧"而非"最新帧"，同样不吞帧
-    if (m_sync)
-        return readNext(out, (size_t)cap, nullptr);
     if (!m_hasFrame.load())
         return 0;
     std::lock_guard<std::mutex> lk(m_mutex);
@@ -174,31 +162,6 @@ bool MediaPipeline::hasAudio() const
     return m_dec != nullptr && m_dec->hasAudio();
 }
 
-size_t MediaPipeline::readNext(uint8_t* out, size_t cap, bool* key)
-{
-    if (!m_sync || !m_dec)
-        return 0;
-    m_dec->audioFeedIfLow();   // 视频线程顺手补音频缓冲（见 VideoDecoder 注释）
-    bool k = false;
-    size_t n = m_dec->readCompressedFrame(out, cap, &k);
-    if (n == 0 && m_dec->takeEof()) {
-        // 播放列表：当前文件播完，切到下一个再取一次。
-        // 直通要求新文件同为 H.264 且分辨率一致 —— openFileSource 会校验，
-        // 不合格的文件被跳过（宁可短暂无帧，也不推解不了的码流）。
-        if (useNextFile() && m_dec) {
-            // 换文件后最好从关键帧接上（新文件首帧通常就是 IDR：它自带 SPS/PPS）。
-            // 最多往后找 60 帧，还没找到就直接用当前帧 —— 宁可短暂花屏，
-            // 也不能长时间不出帧。
-            n = m_dec->readCompressedFrame(out, cap, &k);
-            for (int i = 0; i < 60 && n != 0 && !k; ++i)
-                n = m_dec->readCompressedFrame(out, cap, &k);
-        }
-    }
-    if (key)
-        *key = k;
-    return n;
-}
-
 void MediaPipeline::colorinfo(int* range, int* space, int* primaries, int* trc) const
 {
     if (range)     *range     = m_dec ? m_dec->colorRange()     : -1;
@@ -215,8 +178,6 @@ bool MediaPipeline::start(std::function<void(const uint8_t*, size_t)> onFrame)
         return false;
     m_onFrame     = std::move(onFrame);
     m_mjpeg       = (m_cfg.format == "mjpeg");
-    m_passthrough = false;             // 推送式不支持直通
-    m_sync        = false;
     m_run.store(true);
     m_thread = std::thread(&MediaPipeline::run, this);
     m_started.store(true);
@@ -321,22 +282,6 @@ bool MediaPipeline::openFileSource(const std::string& path)
 
     const int dw = d->width();
     const int dh = d->height();
-
-    if (m_passthrough) {
-        // h264 直通要求源是 H.264；h265 直通要求源是 HEVC。两者都不经编码器，
-        // 编码不匹配就只能跳过该文件（宁可无帧，也不推解不了的码流）。
-        const std::string wantCodec = (m_cfg.format == "h265") ? "hevc" : "h264";
-        if (d->codecName() != wantCodec) {
-            logLine("直通失败: 源编码为 %s (需 %s), 该文件被跳过",
-                    d->codecName().c_str(), wantCodec.c_str());
-            return false;
-        }
-        if (dw != m_outW || dh != m_outH) {
-            logLine("直通失败: 源分辨率 %dx%d != 目标 %dx%d, 该文件被跳过",
-                    dw, dh, m_outW, m_outH);
-            return false;
-        }
-    }
 
     // 【总是】让解码器在文件末尾返回 0，不要它自己 seek 回 0 —— 包括列表里只有
     // 一个文件时。原因：回绕交给 useNextFile() 统一处理（下标 +1 再取模，单个文件

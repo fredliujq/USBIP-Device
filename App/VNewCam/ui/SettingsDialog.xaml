@@ -206,19 +206,6 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 设备节点清理为本地设备专用：USB/IP 设备不产生本机幽灵节点，隐藏 -->
-                        <Border Style="{StaticResource Card}" Visibility="Collapsed">
-                            <StackPanel>
-                                <TextBlock Text="设备节点清理" FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextPrimary}"/>
-                                <CheckBox x:Name="PurgeGhostBox" Margin="0,6,0,4"
-                                          Content="卸载设备后清理幽灵节点（默认勾选）"/>
-                                <TextBlock TextWrapping="Wrap"
-                                           Foreground="{StaticResource TextSecondary}"
-                                           Text="USB/IP 设备由服务端提供，本机不产生需清理的设备节点。"/>
-                            </StackPanel>
-                        </Border>
-
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="首次启动提示" FontWeight="SemiBold"
@@ -324,7 +311,7 @@
                                 <TextBlock Text="画面来源" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
                                 <TextBlock  Foreground="{StaticResource TextPrimary}"
-                                           TextWrapping="Wrap" LineHeight="20">挂载时选择视频文件即播放文件；不选文件则推彩条。文件是 H.264 且分辨率一致时走直通（不重新编码），否则实时转码。</TextBlock>
+                                           TextWrapping="Wrap" LineHeight="20">挂载时选择视频文件即播放文件；不选文件则推彩条。视频源由库内解码后按所选帧格式（YUY2 / MJPEG）输出，分辨率与帧率以配置为准。</TextBlock>
                             </StackPanel>
                         </Border>
 

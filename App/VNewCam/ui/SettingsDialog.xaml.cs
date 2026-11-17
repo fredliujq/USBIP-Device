@@ -70,14 +70,13 @@ namespace VNewCam
             // ---------------- 高级（默认折叠）----------------
             // 【以下三项已从界面隐藏：后端配置里还在，但复合库【没有任何读取者】】
             // 引擎只把 mjpegQuality 真正传进库（composite_set_mjpeg_quality），库对外
-            // 也没有 IDR hold / 推帧周期 / 落盘的 setter；库内的 IDR hold 用的是硬编码
-            // 常量 FG_UVC_IDR_HOLD_MS=300，pushPeriodPct 与 dumpH264 在库内连对应实现
-            // 都搜不到。摆出来只会让人以为能调，故隐藏；后端字段保留（老配置里的键仍
-            // 会被读出并忽略），等库侧真正实现再放出来：
+            // 也没有 IDR hold / 推帧周期的 setter；库内的 IDR hold 用的是硬编码
+            // 常量 FG_JOIN_HOLD_MS=300，pushPeriodPct 在库内连对应实现都搜不到。
+            // 摆出来只会让人以为能调，故隐藏；后端字段保留（老配置里的键仍会被读出
+            // 并忽略），等库侧真正实现再放出来：
             //   idrBurstMs     开流密集 IDR 时长（ms）    默认 3000，0 = 关闭
             //   idrHoldMs      开流重复推帧时长（ms）     默认 300，0 = 关闭
             //   pushPeriodPct  推帧周期（%）              50-400，100 = 精确帧周期
-            //   dumpH264       H.264 码流落盘（诊断用）   从未进过界面
         };
 
         private readonly Dictionary<string, TextBox> _codecBoxes = new();
@@ -173,8 +172,6 @@ namespace VNewCam
 
             PortBox.Text = (cfg["usbipPort"]?.GetValue<int>() ?? 3240).ToString();
             RememberPromptBox.IsChecked = cfg["driverPromptRemembered"]?.GetValue<bool>() ?? false;
-            // 缺字段按默认（勾选）——与后端 Config 的默认值一致
-            PurgeGhostBox.IsChecked = cfg["purgeGhosts"]?.GetValue<bool>() ?? true;
 
             if (cfg["codec"] is JsonObject codec)
             {
@@ -231,8 +228,6 @@ namespace VNewCam
             {
                 ["usbipPort"] = port,
                 ["driverPromptRemembered"] = RememberPromptBox.IsChecked == true,
-                ["isoMode"] = "push",
-                ["purgeGhosts"] = PurgeGhostBox.IsChecked == true,
                 ["codec"] = codec,
             };
 

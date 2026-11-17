@@ -44,7 +44,7 @@
            否则函数声明变 dllimport、与本 TU 的定义冲突（C2491 / LNK2019）。
            VCAM_API / VCAM_LOG_API 同样不定义，避免把静态库的 MediaCommon 当 DLL 链。 -->
       <PreprocessorDefinitions>_DEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;USBIP_COMP_SHARED;USBIP_COMP_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>..\SDK\Include;..\Usbip;..\UsbipMic;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>..\SDK\Include;..\Usbip;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul</Command></PostBuildEvent>
   </ItemDefinitionGroup>
@@ -52,7 +52,7 @@
     <ClCompile>
       <PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>Level3</WarningLevel><FunctionLevelLinking>true</FunctionLevelLinking><IntrinsicFunctions>true</IntrinsicFunctions><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><LanguageStandard>stdcpp17</LanguageStandard><RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <PreprocessorDefinitions>NDEBUG;_LIB;_CRT_SECURE_NO_WARNINGS;NOMINMAX;USBIP_COMP_SHARED;USBIP_COMP_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>..\SDK\Include;..\Usbip;..\UsbipMic;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>..\SDK\Include;..\Usbip;..\third_party\ffmpeg\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul</Command></PostBuildEvent>
   </ItemDefinitionGroup>
@@ -61,10 +61,10 @@
     <ClCompile Include="UsbipCompositeServer.cpp" />
     <ClCompile Include="UsbipCompositeApi.cpp" />
     <!-- 【复用既有的两台单功能设备】不另写描述符：UVC 那份来自 Usbip（摄像头库），
-         UAC 那份来自 UsbipMic（麦克风库）。在本工程里以本工程的运行库设置重新编译
-         一份（那两个库用的是各自的设置，混链会撞 CRT）。 -->
+         UAC 那份已随 UsbipMic 库一起并入本目录（UacDevice.cpp）。在本工程里以本工程的
+         运行库设置重新编译一份（那两个库用的是各自的设置，混链会撞 CRT）。 -->
     <ClCompile Include="..\Usbip\UvcDevice.cpp" />
-    <ClCompile Include="..\UsbipMic\UacDevice.cpp" />
+    <ClCompile Include="UacDevice.cpp" />
     <!-- 媒体源（原 Composite，已并入本工程）：一个文件、一个解码循环，音视频同源。
          直接编进本静态库，不再有独立的 composite-D/R.dll。 -->
     <ClCompile Include="CompositeSource.cpp" />
@@ -74,6 +74,7 @@
   <ItemGroup>
     <ClInclude Include="UsbipCompositeDevice.h" />
     <ClInclude Include="UsbipCompositeServer.h" />
+    <ClInclude Include="UacDevice.h" />
     <ClInclude Include="..\SDK\Include\usbip_composite.h" />
     <ClInclude Include="CompositeSource.h" />
     <ClInclude Include="CompositeColorbar.h" />

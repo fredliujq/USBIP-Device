@@ -2,7 +2,7 @@
 //  UsbipCameraDevice.h
 //  VNewCamBackend - 网络摄像头（USB/IP）后端
 //
-//  与本地 VcamBusDevice 对称：同样实现 ICamTransport，控制器只按接口操作，
+//  实现 ICamTransport：控制器只按接口操作，
 //  不感知"USB/IP 服务器 / 服务器池索引 / 帧源"这些网络细节。
 //
 //  一个对象 = USB/IP 服务器池里的一个摄像头槽位。多个网络摄像头共用同一个

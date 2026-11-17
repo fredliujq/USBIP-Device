@@ -192,7 +192,7 @@ private:
      * USB/IP 的 VHCI 是虚拟总线，没有这一层：服务端回得多快，主机就提交得多快。
      * 不限速的话主机瞬间把整段音频拉完，之后长时间无数据 → 声音一卡一卡，且
      * usbaudio.sys 会因持续供不上而反复重置音频流（"不停显示音频关闭"）。
-     * 与 UsbipMicServer 同一套逻辑：每包 = 1ms，一次 URB 处理完 sleep 到
+     * 每包 = 1ms，一次 URB 处理完 sleep 到
      * packetCount 毫秒之后；落后超过 250ms 就重新起拍，避免越睡越远。 */
     std::mutex m_pacingMutex;
     std::chrono::steady_clock::time_point m_nextIsoDeadline{};

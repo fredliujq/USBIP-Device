@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -50,7 +51,9 @@ bool Config::Load()
                 cfg.width       = c.value("width", 640);
                 cfg.height      = c.value("height", 480);
                 cfg.fps         = c.value("fps", 30);
-                cfg.format      = c.value("format", std::string("yuy2"));
+                // 帧格式：只留 yuy2 / mjpeg（老配置里的 nv12 / h264 / 双格式等收敛为 mjpeg）
+                cfg.format      = SanitizeVideoFormat(
+                    c.value("format", std::string(kVideoFormatYuy2)));
                 // 视频文件播放列表：新键 videoPaths（数组）优先；旧配置是单个
                 // videoPath 字符串，按"只有一个元素的列表"读进来（老配置无需手改）
                 cfg.videoPaths.clear();
@@ -71,7 +74,7 @@ bool Config::Load()
                 cfg.uvcVersion  = c.value("uvcVersion", std::string());
                 cfg.usbVersion  = c.value("usbVersion", std::string());
                 cfg.driver      = c.value("driver", std::string("auto"));
-                // 本地媒体源引擎：只有"composite"（旧配置里的 "vcambus" 被忽略）
+                // 媒体源引擎：只有"composite"（旧配置里的其它值被忽略）
                 cfg.engine      = c.value("engine", std::string("composite"));
                 // 虚拟麦克风（UAC）+ 设备 GUID（缺省 = 未启用 / 未提供）
                 cfg.audioEnabled  = c.value("audioEnabled", false);
@@ -91,11 +94,6 @@ bool Config::Load()
             }
         }
 
-        pendingInstall.clear();
-        if (j.contains("pendingInstall") && j["pendingInstall"].is_array())
-            for (auto& d : j["pendingInstall"])
-                pendingInstall.push_back(d.get<std::string>());
-
         driverPromptRemembered = j.value("driverPromptRemembered", false);
         usbipPort             = j.value("usbipPort", 3240);
 
@@ -103,11 +101,6 @@ bool Config::Load()
         // 65536 截断成 0，服务器监听在端口 0 上却报"已保存"。
         if (usbipPort < kUsbipPortMin || usbipPort > kUsbipPortMax)
             usbipPort = kUsbipPortDefault;
-
-        isoMode = SanitizeIsoMode(j.value("isoMode", std::string(kIsoModePush)));
-
-        // 卸载后是否清幽灵节点：默认 true（与加这个键之前的行为一致）
-        purgeGhosts = j.value("purgeGhosts", true);
 
         // 编解码参数：缺失/为 null 一律回到 -1（未设置）。用 -1 而不是 0 作默认，
         // 是因为 0 在多项上是有意义的显式值（IdrHoldMs=0 关闭 hold、IdrBurstMs=0 关闭）。
@@ -119,7 +112,6 @@ bool Config::Load()
             codec.idrHoldMs     = c.value("idrHoldMs",     -1);
             codec.idrBurstMs    = c.value("idrBurstMs",    -1);
             codec.pushPeriodPct = c.value("pushPeriodPct", -1);
-            codec.dumpH264      = c.value("dumpH264",      -1);
         }
         SanitizeCodec();   // 手工编辑过的 usbipcam-config.json 也可能有越界值
         return true;
@@ -147,15 +139,21 @@ void Config::SanitizeCodec()
     codec.idrHoldMs     = flag(codec.idrHoldMs,     0, 60000);     // 0 = 关闭
     codec.idrBurstMs    = flag(codec.idrBurstMs,    0, 60000);     // 0 = 关闭
     codec.pushPeriodPct = opt (codec.pushPeriodPct, 50, 400);      // 库内也钳到 50..400
-    codec.dumpH264      = flag(codec.dumpH264,      0, 1);         // 0/1 开关
 }
 
-std::string Config::SanitizeIsoMode(const std::string& v)
+std::string Config::SanitizeVideoFormat(const std::string& v)
 {
-    // 只有明确写 "pull" 才走 PULL；其余（空串 / 拼错 / 旧版本没有这个键）
-    // 一律 PUSH —— 默认必须是那个一定可用的模式。
-    return (v == kIsoModePull) ? std::string(kIsoModePull)
-                               : std::string(kIsoModePush);
+    // 只有明确写 "yuy2" 才走未压缩；其余（mjpeg / 历史值 nv12、h264、h265、
+    // "h264+mjpeg"…/ 拼错）一律 MJPEG —— 和复合库"非 yuy2 即 MJPEG"的既有行为
+    // 完全一致，所以收敛本身不改变任何一路的实际出图格式。
+    if (v.empty())
+        return std::string(kVideoFormatYuy2);
+    std::string low;
+    low.reserve(v.size());
+    for (char ch : v)
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    return (low == kVideoFormatYuy2) ? std::string(kVideoFormatYuy2)
+                                     : std::string(kVideoFormatMjpeg);
 }
 
 int Config::ClampOpt(int v, int lo, int hi)
@@ -179,14 +177,11 @@ bool Config::Save() const
         json j;
         j["driverPromptRemembered"] = driverPromptRemembered;
         j["usbipPort"]             = usbipPort;
-        j["isoMode"]               = isoMode;
-        j["purgeGhosts"]           = purgeGhosts;
         j["codec"] = {
             {"mjpegQuality",  codec.mjpegQuality},
             {"idrHoldMs",     codec.idrHoldMs},
             {"idrBurstMs",    codec.idrBurstMs},
             {"pushPeriodPct", codec.pushPeriodPct},
-            {"dumpH264",      codec.dumpH264},
         };
 
         json carr = json::array();
@@ -200,8 +195,7 @@ bool Config::Save() const
                 {"videoPath", c.videoPaths.empty() ? std::string() : c.videoPaths.front()},
                 {"vid", c.vid}, {"pid", c.pid},
                 {"uvcVersion", c.uvcVersion}, {"usbVersion", c.usbVersion},
-                {"driver", c.driver.empty() ? "auto" : c.driver},
-                {"engine", c.engine.empty() ? "vcambus" : c.engine},
+                {"engine", c.engine.empty() ? "composite" : c.engine},
                 // 虚拟麦克风（UAC）+ 设备 GUID（添加配置时生成、之后不变）
                 {"audioEnabled", c.audioEnabled},
                 {"audioRate", c.audioRate},
@@ -219,17 +213,12 @@ bool Config::Save() const
         }
         j["cameras"] = carr;
 
-        json pia = json::array();
-        for (auto& d : pendingInstall)
-            pia.push_back(d);
-        j["pendingInstall"] = pia;
-
         // 先写临时文件再原子替换：直接覆盖写时若进程崩溃 / 被强杀，配置会停在
         // 写了一半的状态（JSON 截断 -> 下次 Load 解析失败 -> 摄像头列表全丢）。
         //
         // 临时文件名必须带 pid：IPC 的每个客户端跑在各自线程上，两个客户端同时
         // setConfig 会写【同一个】.tmp 路径并交叉 MoveFileEx，可能落盘出被截断的
-        // JSON —— 下次 Load 直接失败，摄像头列表 / 编解码参数 / pendingInstall 全丢。
+        // JSON —— 下次 Load 直接失败，摄像头列表 / 编解码参数全丢。
         const std::string finalPath = ConfigFile();
         const std::string tmpPath = finalPath + "." +
                                     std::to_string(GetCurrentProcessId()) + ".tmp";

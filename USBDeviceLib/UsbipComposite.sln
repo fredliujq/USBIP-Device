@@ -6,14 +6,6 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipComposite", "UsbipComp
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipCompositeDll", "UsbipCompositeDll\UsbipCompositeDll.vcxproj", "{7B2E3D4F-5C6A-4B81-9DAE-1F2A3B4C5D6E}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipCompositeTest", "..\App\UsbipCompositeTest\UsbipCompositeTest.vcxproj", "{8C3F4E5A-6D7B-4C92-AEBF-2A3B4C5D6E7F}"
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipMic", "UsbipMic\UsbipMic.vcxproj", "{D6C81942-7E3A-4A5F-912B-38CD71E4A260}"
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipMicDll", "UsbipMicDll\UsbipMicDll.vcxproj", "{E7D92A53-8F4B-4B60-A23C-49DE82F5B371}"
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UsbipMicTest", "..\App\UsbipMicTest\UsbipMicTest.vcxproj", "{F8EA3B64-905C-4C71-B34D-5AEF9306C482}"
-EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MediaCommon", "MediaCommon\MediaCommon.vcxproj", "{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "vcamlog", "vcamlog\vcamlog.vcxproj", "{C4A8E1F3-6B2D-47A9-8E05-1D7F3B9C2A64}"
@@ -32,22 +24,6 @@ Global
 		{7B2E3D4F-5C6A-4B81-9DAE-1F2A3B4C5D6E}.Debug|x64.Build.0 = Debug|x64
 		{7B2E3D4F-5C6A-4B81-9DAE-1F2A3B4C5D6E}.Release|x64.ActiveCfg = Release|x64
 		{7B2E3D4F-5C6A-4B81-9DAE-1F2A3B4C5D6E}.Release|x64.Build.0 = Release|x64
-		{8C3F4E5A-6D7B-4C92-AEBF-2A3B4C5D6E7F}.Debug|x64.ActiveCfg = Debug|x64
-		{8C3F4E5A-6D7B-4C92-AEBF-2A3B4C5D6E7F}.Debug|x64.Build.0 = Debug|x64
-		{8C3F4E5A-6D7B-4C92-AEBF-2A3B4C5D6E7F}.Release|x64.ActiveCfg = Release|x64
-		{8C3F4E5A-6D7B-4C92-AEBF-2A3B4C5D6E7F}.Release|x64.Build.0 = Release|x64
-		{D6C81942-7E3A-4A5F-912B-38CD71E4A260}.Debug|x64.ActiveCfg = Debug|x64
-		{D6C81942-7E3A-4A5F-912B-38CD71E4A260}.Debug|x64.Build.0 = Debug|x64
-		{D6C81942-7E3A-4A5F-912B-38CD71E4A260}.Release|x64.ActiveCfg = Release|x64
-		{D6C81942-7E3A-4A5F-912B-38CD71E4A260}.Release|x64.Build.0 = Release|x64
-		{E7D92A53-8F4B-4B60-A23C-49DE82F5B371}.Debug|x64.ActiveCfg = Debug|x64
-		{E7D92A53-8F4B-4B60-A23C-49DE82F5B371}.Debug|x64.Build.0 = Debug|x64
-		{E7D92A53-8F4B-4B60-A23C-49DE82F5B371}.Release|x64.ActiveCfg = Release|x64
-		{E7D92A53-8F4B-4B60-A23C-49DE82F5B371}.Release|x64.Build.0 = Release|x64
-		{F8EA3B64-905C-4C71-B34D-5AEF9306C482}.Debug|x64.ActiveCfg = Debug|x64
-		{F8EA3B64-905C-4C71-B34D-5AEF9306C482}.Debug|x64.Build.0 = Debug|x64
-		{F8EA3B64-905C-4C71-B34D-5AEF9306C482}.Release|x64.ActiveCfg = Release|x64
-		{F8EA3B64-905C-4C71-B34D-5AEF9306C482}.Release|x64.Build.0 = Release|x64
 		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}.Debug|x64.ActiveCfg = Debug|x64
 		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}.Debug|x64.Build.0 = Debug|x64
 		{3D7C5E19-4B82-4F61-9A07-6E5B8C2D1F44}.Release|x64.ActiveCfg = Release|x64

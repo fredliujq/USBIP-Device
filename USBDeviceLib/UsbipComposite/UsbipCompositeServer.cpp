@@ -298,7 +298,7 @@ void UsbipCompositeServer::handleControl(Connection* connection,
 
     /* 从 USB/IP 的控制请求里认出主机的开/关流（本地路径下这一步是 Camera 库
      * 的状态回调；这里没有本地摄像头，只能从 SETUP 包自己判）。
-     * 判据与 UsbipServer（摄像头）/ UsbipMicServer（麦克风）两处保持一致：
+     * 判据与 UsbipServer（摄像头）保持一致：
      *   视频开：类请求 SET_CUR(VS_COMMIT_CONTROL)，wValue>>8==0x02，接口 1
      *   视频停：标准 SET_INTERFACE(iface1, alt0)
      *   音频开：标准 SET_INTERFACE(iface3, alt1)
@@ -843,7 +843,7 @@ void UsbipCompositeServer::videoPumpLoop()
 
         /* ---- ② 取帧 ----
          * 【不推流时也必须取帧（取到就丢）】只要源在播，解码线程就在往视频环
-         * 里灌帧；环满时它会 PushWait 等空位，而唤醒它的正是"有人取走一帧"。
+         * 里灌帧；环满时它丢最旧的一帧（每帧都是完整画面）。
          * 若因为主机没打开摄像头就不取，解码线程会永远堵在环满上，等到停止
          * 服务时 StopPlay() 的 thread.join() 就再也回不来 —— 程序卡死。
          * 所以这里一律取帧，只有推流中才真正 push 到等时队列。 */

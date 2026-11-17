@@ -58,8 +58,8 @@ enum {
 };
 
 /* 视频输出格式：与 composite_source.h 的 COMP_VIDEO_FORMAT 同一套取值。
- * 描述符侧只声明一路格式：YUY2 = 未压缩格式描述符；MJPEG = MJPEG 格式描述符。
- * （UVC 侧的 H.264 / H.265 描述符本库尚未实现，故不支持。） */
+ * 只有两路：YUY2 = 未压缩格式描述符；MJPEG = MJPEG 格式描述符。
+ * （H.264 / H.265 支持已整体移除，编号不复用。） */
 enum {
     USBIP_COMP_VF_YUY2  = 0,
     USBIP_COMP_VF_MJPEG = 3

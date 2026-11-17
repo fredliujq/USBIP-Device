@@ -291,22 +291,18 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
                         <TextBlock Text="帧格式" Style="{StaticResource FieldLabel}"/>
-                        <!-- 顺序：未压缩的两种放最前（YUY2 / NV12），其后才是压缩格式。
-                             原来 NV12 排在 H.264 之后，未压缩与压缩交错，看着没有规律。 -->
-                        <ComboBox x:Name="FormatBox" SelectedIndex="2" SelectionChanged="OnFormatChanged">
-                            <ComboBoxItem Content="YUY2（兼容性最好，未压缩）"/>
-                            <ComboBoxItem x:Name="FmtNv12" Content="NV12（未压缩 4:2:0）"
-                                          ToolTip="UVC 未压缩格式，guidFormat=NV12，半平面 4:2:0，帧长 W*H*3/2。由源视频解码后输出，不编码。"/>
-                            <ComboBoxItem Content="MJPEG（压缩传输）"/>
-                            <ComboBoxItem x:Name="FmtH264" Content="H.264"
-                                          ToolTip="UVC 帧基格式（VS_FORMAT_FRAME_BASED），guidFormat=H264：UVC 1.0 / 1.1 / 1.5 下均实测可用。源视频必须是 H.264（同编码直通）—— 源是 H.265 / MJPEG / MPEG4 等其它编码时本项不可选：那需要把源重新编码成 H.264，产品不做。能否被某个应用采集取决于该应用自身的解码能力，未做穷举验证。"/>
-                            <ComboBoxItem x:Name="FmtH265" Content="H.265 / HEVC（仅直通）"
-                                          ToolTip="UVC 帧基格式，guidFormat=H265（UVC 1.0 / 1.1 / 1.5 下均实测可用）。源视频必须是 H.265/HEVC（同编码直通，且分辨率一致）—— 源是 H.264 / MJPEG / MPEG4 等其它编码时本项不可选：那需要把源重新编码成 H.265，产品不做。"/>
+                        <!-- 只有两路：USB/IP 复合库（usbip_composite.h）只实现 YUY2 与 MJPEG
+                             两种格式描述符，H.264 / H.265 / NV12 一个都没有。以前下拉里还列着
+                             那些项，选了也会被后端静默出成 MJPEG，这里直接去掉。 -->
+                        <ComboBox x:Name="FormatBox" SelectedIndex="1" SelectionChanged="OnFormatChanged">
+                            <ComboBoxItem Content="YUY2（未压缩，带宽占用大）"
+                                          ToolTip="UVC 未压缩格式描述符，帧长 W*H*2。分辨率高于 720p 时 USB 2.0 带宽不够，建议改 MJPEG。"/>
+                            <ComboBoxItem Content="MJPEG（压缩传输，推荐）"
+                                          ToolTip="UVC MJPEG 格式描述符：压缩帧，带宽占用小，1080p / 4K 也能在 USB 2.0 内出图。"/>
                         </ComboBox>
                     </StackPanel>
-                    <!-- 画质：量纲随帧格式变（MJPEG 1-100，H.264 / 双格式 CRF 1-51）。
-                         打开时预填「设置 → 编解码参数」里的全局值，可直接改。
-                         YUY2 / NV12 / H.265 下整块隐藏（见 UpdateCodecVisibility）。 -->
+                    <!-- 画质：只有 MJPEG 有（1-100）。打开时预填「设置 → 编解码参数」
+                         里的全局值，可直接改；YUY2 下置灰（见 UpdateCodecVisibility）。 -->
                     <StackPanel x:Name="CodecPanel" Grid.Column="2">
                         <TextBlock x:Name="QualityLabel" Text="画质（1-100）"
                                    Style="{StaticResource FieldLabel}"/>
@@ -316,22 +312,9 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- 双格式：不再单独列为一种帧格式，而是在 H.264 / H.265 上追加一路
-                     MJPEG（勾选才出现）。两路都写进描述符供主机协商：应用按自己的
-                     解码能力挑一路（能解压縮格式就选它，解不了就选 MJPEG）。
-                     idx 顺序只决定枚举先后 / "取默认那一路"取到什么 —— 要让
-                     H.264 / H.265 排在最前，就把它放 idx1。
-                     兼容腿用 MJPEG 而不是 NV12：MJPEG 是压缩帧，主机按帧长/标记取数，
-                     没有"未压缩格式行宽必须 256 对齐"的约束（NV12 在 DShow/GraphEdit
-                     上 1920x1080、640x480 会画面逐行错位，1280x720 正常）。 -->
-                <CheckBox x:Name="DualCheck" Margin="0,10,0,0" Visibility="Collapsed"
-                          Foreground="{StaticResource TextPrimary}"
-                          Content="同时提供 MJPEG 格式（兼容不支持 H.264/H.265 的应用）"
-                          ToolTip="描述符同时声明两路，由应用自行协商选择（能解压縮格式就选它，解不了就选 MJPEG）：idx1 = 上面选的压缩格式（枚举时排在最前），idx2 = MJPEG。按主机 COMMIT 选定的格式出帧。"/>
-
                 <!-- USB 版本（原在"帧格式"那一行，现与画质互换位置） + UVC 版本号。
-                     UVC 版本号 = 描述符 bcdUVC 声明的版本；帧基格式（H.264 / H.265）
-                     在 1.0 / 1.1 / 1.5 下均可用（实测），版本不影响帧格式。-->
+                     UVC 版本号 = 描述符 bcdUVC 声明的版本，与帧格式无关（1.0 / 1.1 / 1.5
+                     下 YUY2 与 MJPEG 都可用）。-->
                 <Grid Margin="0,12,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -356,13 +339,6 @@
                         </ComboBox>
                     </StackPanel>
                 </Grid>
-
-                <StackPanel Margin="0,12,0,0" x:Name="DriverGroup" Visibility="Collapsed">
-                    <TextBlock Text="挂载驱动（本地模式，多驱动并存时选择用哪个添加）"
-                               Style="{StaticResource FieldLabel}"/>
-                    <ComboBox x:Name="DriverBox" SelectionChanged="OnDriverChanged"
-                              ToolTip="选择用哪个已装驱动添加本地摄像头；H.264 / H.265 仅 VCamBus 支持"/>
-                </StackPanel>
 
                 <TextBlock Text="视频文件（可选，留空显示彩条；分辨率/帧率按此文件自动填）"
                            Style="{StaticResource FieldLabel}" Margin="0,12,0,4"/>

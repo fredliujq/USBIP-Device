@@ -73,17 +73,6 @@ size_t frame_source_get(frame_source_t* src, uint8_t* buf, int cap)
     return src ? reinterpret_cast<MediaPipeline*>(src)->get(buf, cap) : 0;
 }
 
-size_t frame_source_read_next(frame_source_t* src, uint8_t* buf, int cap, int* outIsKey)
-{
-    if (!src)
-        return 0;
-    bool key = false;
-    const size_t n = reinterpret_cast<MediaPipeline*>(src)->readNext(buf, (size_t)cap, &key);
-    if (outIsKey)
-        *outIsKey = key ? 1 : 0;
-    return n;
-}
-
 void frame_source_close(frame_source_t* src)
 {
     delete reinterpret_cast<MediaPipeline*>(src);

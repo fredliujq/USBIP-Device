@@ -55,25 +55,14 @@ public:
     std::string codecName() const;  // e.g. "mpeg4", "h264", "mjpeg"
 
     // Source colour metadata as libavutil AVColor* enum values, or -1 when the
-    // source carries none (unlabelled). Used by the transcode path so the
-    // H.264 re-encode can write matching SPS VUI tags — otherwise host
-    // decoders guess a wrong matrix (601-vs-709) and the picture turns
-    // yellow/green. Values mirror libavutil/pixfmt.h:
+    // source carries none (unlabelled). 宿主可据此选择转换矩阵；否则按 601
+    // 猜测会在 709 素材上偏色（黄/绿）。Values mirror libavutil/pixfmt.h:
     //   range: 1=MPEG(tv/limited) 2=JPEG(pc/full)
     //   matrix/primaries/trc: 1=BT.709 5=BT.470BG 6=SMPTE170M (=BT.601)
     int colorRange() const;
     int colorSpace() const;
     int colorPrimaries() const;
     int colorTrc() const;
-
-    // Estimate the average keyframe interval (seconds) by sampling up to
-    // `maxPackets` packets from the start of the file, then seeking back.
-    // Needed to decide whether a stream is suitable for UVC passthrough:
-    // passthrough preserves the source's keyframe distribution, so a source
-    // with a very long GOP (e.g. 6.5 s) leaves a hardware decoder unable to
-    // recover until the next IDR whenever a single frame is lost.
-    // Returns 0 if it cannot be determined (then callers should be conservative).
-    double keyframeIntervalSec(int maxPackets = 600);
 
     // Decode the next frame into a YUY2 (4:2:2) buffer of width()*height()*2
     // bytes. Returns bytes written (>0), or 0 on EOF/failure. Rewinds to the
@@ -99,15 +88,6 @@ public:
     // 取走并清除"上次读到文件末尾"的标记（一次性，读完即清）。
     // 只有 setFileLoop(false) 时才会被置起；用于区分"文件播完了"和"解码出错"。
     bool takeEof();
-
-    // Read the next compressed frame (H.264/HEVC access unit) directly from
-    // the container, converted to Annex-B (start-code) format with the VPS/SPS/
-    // PPS parameter sets injected before every keyframe. This is used for UVC
-    // H.264/H.265 passthrough (no decode/re-encode). Returns bytes written (>0),
-    // or 0 on EOF/failure. Rewinds automatically so the video loops.
-    //
-    // Returns true via `outIsKey` if the frame is a keyframe (IDR / CRA).
-    size_t readCompressedFrame(uint8_t* out, size_t cap, bool* outIsKey);
 
 private:
     struct Impl;

@@ -28,7 +28,7 @@
 #pragma once
 
 #include "../Usbip/UvcDevice.h"
-#include "../UsbipMic/UacDevice.h"
+#include "UacDevice.h"
 
 #include <cstddef>
 #include <cstdint>

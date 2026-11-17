@@ -45,8 +45,8 @@
 copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
 if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
 copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\..\RunFiles\$(Configuration)\" &gt;nul
-if exist "D:\Project\VCam\usbip-win2\bin\usbip.exe" if not exist "..\Build\bin\$(Platform)\$(Configuration)\usbip.exe" copy /Y "D:\Project\VCam\usbip-win2\bin\usbip.exe" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
-if exist "D:\Project\VCam\usbip-win2\bin\libusbip.dll" if not exist "..\Build\bin\$(Platform)\$(Configuration)\libusbip.dll" copy /Y "D:\Project\VCam\usbip-win2\bin\libusbip.dll" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
+if defined USBIP_WIN2_BIN if exist "%USBIP_WIN2_BIN%\usbip.exe" if not exist "..\Build\bin\$(Platform)\$(Configuration)\usbip.exe" copy /Y "%USBIP_WIN2_BIN%\usbip.exe" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
+if defined USBIP_WIN2_BIN if exist "%USBIP_WIN2_BIN%\libusbip.dll" if not exist "..\Build\bin\$(Platform)\$(Configuration)\libusbip.dll" copy /Y "%USBIP_WIN2_BIN%\libusbip.dll" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
 exit /b 0</Command></PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -61,8 +61,8 @@ exit /b 0</Command></PostBuildEvent>
 copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
 if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
 copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\..\RunFiles\$(Configuration)\" &gt;nul
-if exist "D:\Project\VCam\usbip-win2\bin\usbip.exe" if not exist "..\Build\bin\$(Platform)\$(Configuration)\usbip.exe" copy /Y "D:\Project\VCam\usbip-win2\bin\usbip.exe" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
-if exist "D:\Project\VCam\usbip-win2\bin\libusbip.dll" if not exist "..\Build\bin\$(Platform)\$(Configuration)\libusbip.dll" copy /Y "D:\Project\VCam\usbip-win2\bin\libusbip.dll" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
+if defined USBIP_WIN2_BIN if exist "%USBIP_WIN2_BIN%\usbip.exe" if not exist "..\Build\bin\$(Platform)\$(Configuration)\usbip.exe" copy /Y "%USBIP_WIN2_BIN%\usbip.exe" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
+if defined USBIP_WIN2_BIN if exist "%USBIP_WIN2_BIN%\libusbip.dll" if not exist "..\Build\bin\$(Platform)\$(Configuration)\libusbip.dll" copy /Y "%USBIP_WIN2_BIN%\libusbip.dll" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
 exit /b 0</Command></PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="dllmain.c" /></ItemGroup>

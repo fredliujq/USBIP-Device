@@ -1,5 +1,5 @@
 /* CompositeColorbar.cpp —— 彩条源实现
- * 帧生成照 vcam_source.cpp 的 TakeColorbar；按格式编码交给 CCompositeEncoder。 */
+ * 帧生成见 colorbar.c；按格式编码交给 CCompositeEncoder。 */
 #include "CompositeColorbar.h"
 
 #include <cstring>

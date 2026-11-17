@@ -7,15 +7,12 @@
     <Filter Include="vendor">
       <UniqueIdentifier>{5F2E7A4C-8B1D-4C6F-9A3E-D2B5C7F1A896}</UniqueIdentifier>
     </Filter>
-    <Filter Include="src\engine">
-      <UniqueIdentifier>{2ab552ac-2a84-4a9e-b515-8e57b91fd0b2}</UniqueIdentifier>
-    </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="src\main.cpp">
+    <ClCompile Include="src\CoreApi.cpp">
       <Filter>src</Filter>
     </ClCompile>
-    <ClCompile Include="src\Handlers.cpp">
+    <ClCompile Include="src\UsbipCompositeDevice.cpp">
       <Filter>src</Filter>
     </ClCompile>
     <ClCompile Include="src\CameraManager.cpp">
@@ -27,11 +24,14 @@
     <ClCompile Include="src\DriverManager.cpp">
       <Filter>src</Filter>
     </ClCompile>
-    <ClCompile Include="src\IpcServer.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\CoreApi.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="src\UsbipCompositeDevice.h">
+      <Filter>src</Filter>
+    </ClInclude>
     <ClInclude Include="src\CameraManager.h">
       <Filter>src</Filter>
     </ClInclude>
@@ -41,16 +41,7 @@
     <ClInclude Include="src\DriverManager.h">
       <Filter>src</Filter>
     </ClInclude>
-    <ClInclude Include="src\Handlers.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="src\IpcServer.h">
-      <Filter>src</Filter>
-    </ClInclude>
     <ClInclude Include="src\Log.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="src\Protocol.h">
       <Filter>src</Filter>
     </ClInclude>
     <ClInclude Include="vendor\nlohmann\json.hpp">

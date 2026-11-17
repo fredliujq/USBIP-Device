@@ -136,8 +136,9 @@ namespace VNewCam
         }
 
         /// <summary>打开"添加 USB/IP 麦克风"对话框：名称 / 音源文件 / 采样率 / 声道 / 音量。
-        /// 提交走 addCamera（type="usbip-mic"）—— 后端用 UsbipMic 库在自己的 TCP 端口
-        /// 挂一台纯 UAC 麦克风，选中的音源文件由库解码播放（留空 = 库内合成音）。</summary>
+        /// 提交走 addCamera（type="usbip-mic"）—— 后端用复合设备库在自己的 TCP 端口
+        /// 挂一台只有 UAC 接口的麦克风（无 UVC），选中的音源文件由库解码播放
+        /// （留空 = 库内合成音）。</summary>
         private async Task ShowAddMicDialogAsync()
         {
             AddMicDialog dlg;
@@ -155,10 +156,10 @@ namespace VNewCam
             if (dlg.ShowDialog() != true)
                 return;
 
-            // 麦克风无视频：分辨率/帧率/帧格式是占位值；driver 留空（USB/IP 无需驱动）。
+            // 麦克风无视频：分辨率/帧率/帧格式是占位值（USB/IP 设备不依赖本机驱动）。
             int id = await _vm.AddCameraAsync("usbip-mic", dlg.MicName, 640, 480, 30,
                                               new List<string>(), "yuy2", dlg.UsbVersion, "",
-                                              "", -1,
+                                              -1,
                                               false, dlg.AudioRate, dlg.AudioChannels,
                                               dlg.AudioVolume,
                                               "", dlg.AudioGuid, dlg.AudioFile);
@@ -189,7 +190,7 @@ namespace VNewCam
 
             var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, "usbip-mic", dlg.MicName, 640, 480, 30,
                                                         new List<string>(), "yuy2", dlg.UsbVersion, "",
-                                                        "", -1,
+                                                        -1,
                                                         false, dlg.AudioRate, dlg.AudioChannels,
                                                         dlg.AudioVolume,
                                                         "", dlg.AudioGuid, dlg.AudioFile);
@@ -224,7 +225,6 @@ namespace VNewCam
             int id = await _vm.AddCameraAsync(dlg.CameraType, dlg.CameraName, dlg.ResWidth,
                                               dlg.ResHeight, dlg.Fps, dlg.VideoPaths,
                                               dlg.Format, dlg.UsbVersion, dlg.UvcVersion,
-                                              dlg.Driver,
                                               dlg.MjpegQuality,
                                               dlg.AudioEnabled, dlg.AudioRate, dlg.AudioChannels,
                                               100,   // audioVolume：新建默认原始音量（列表滑块可调）
@@ -262,7 +262,7 @@ namespace VNewCam
                 return;
             var (ok, err) = await _vm.UpdateCameraAsync(cam.Id, dlg.CameraType, dlg.CameraName, dlg.ResWidth,
                                                         dlg.ResHeight, dlg.Fps, dlg.VideoPaths, dlg.Format,
-                                                        dlg.UsbVersion, dlg.UvcVersion, dlg.Driver,
+                                                        dlg.UsbVersion, dlg.UvcVersion,
                                                         dlg.MjpegQuality,
                                                         dlg.AudioEnabled, dlg.AudioRate, dlg.AudioChannels,
                                                         cam.AudioVolume, dlg.VideoGuid, dlg.AudioGuid);

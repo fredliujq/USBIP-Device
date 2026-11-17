@@ -17,8 +17,10 @@
 #pragma once
 /* 公共类型 / 常量在 CompositeInternal.h（三个模块共用，避免互相包含） */
 #include "CompositeInternal.h"
-/* 子模块：编码（共用库 MjpegEncoder / H264 / H265）与彩条源。
+/* 子模块：编码（共用库 MjpegEncoder）与彩条源。
  * 本类只管"源"：解封装 / 解码 / 双环 / 主时钟 / 取数。
+ * 【输出只有 YUY2 / MJPEG 两路】视频一律解码成 YUY2，再按目标格式直送或编成
+ * MJPEG（不重新编码——产品不做 H.264/H.265）。
  * 【库内不再有 MJPEG 编码模块】原先那份 CompositeMjpeg 已删除，MJPEG 一律走
  * MediaCommon 的 MjpegEncoder（参数清单见 MjpegEncoder.h）。 */
 #include "CompositeColorbar.h"
@@ -47,8 +49,7 @@ public:
 
     /* MJPEG 质量 1..100（<=0 忽略）。两条会编 MJPEG 的路径都用它，否则画质口径
      * 会不一致：彩条源（无视频文件时的回退画面）与出口编码器 —— FillVideo 每帧
-     * 把 m_jpegQuality 带给 m_outEnc，单格式 MJPEG 与双格式选中 MJPEG 那一路都
-     * 走它。 */
+     * 把 m_jpegQuality 带给 m_outEnc。 */
     void SetMjpegQuality(int q)
     {
         if (q <= 0 || q > 100) return;
@@ -70,12 +71,6 @@ public:
     int  FillAudio(BYTE *pBuffer, int &iBufferLen);
     void GetOutVideoHeader(FgVideoHeader &h);
     void SetOutVideoHeader(const FgVideoHeader &h);
-    /* 第二路输出格式（双格式）：FgVF_*；< 0 = 单格式（描述符只声明一路）。
-     * 与 SetOutVideoHeader 的 eFormat 一起构成 UVC 描述符的 idx1 / idx2。
-     * 只有"设备层描述符支持的那三种组合"才算数（见 DualFormatSupported）。 */
-    void SetOutVideoFormat2(int eFormat2) { m_eFormat2 = eFormat2; }
-    int  OutVideoFormat2() const { return m_eFormat2; }
-    bool IsDualFormat() const { return DualFormatSupported(); }
     void GetAudioPara(int &r, int &c, int &b);
     void SetAudioPara(int r, int c, int b);
     void SetPaused(bool p);
@@ -108,37 +103,13 @@ private:
      * OpenFile 里在 m_vidMx 内从 m_outVideo 快照；解码线程只读这两个值，
      * 不再裸读与推流线程共享的 m_outVideo。0 = 上层没给设备尺寸 → 跟随源。 */
     int  m_decOutW, m_decOutH;
-    FgAnnexB annexb;
-    bool passthrough;                                   /* 【单格式】true = 压缩帧透传（不解码视频） */
-    /* 源的编码（库内域 FgVF_*；-1 = 不是可直通的压缩格式）。双格式下用来判断
-     * "主机选中的这一路是不是就是源的编码" → 是就直通，不是才解码。 */
-    int  m_srcFmt = -1;
-    /* 主机当前选中的那一路（推流线程写、解码线程读）。双格式下解码线程据此决定
-     * 这一包"直通"还是"解码"；单格式下不用（走静态的 passthrough）。 */
-    std::atomic<int> m_reqFmt{ -1 };
-    /* ---- 双格式（UVC 描述符声明两路，主机 COMMIT 选一路）----
-     * m_eFormat2 < 0 = 单格式（描述符只一路，行为与加这个字段之前完全一致）。
-     * 双格式时 m_outVideo.eFormat 是 idx1、m_eFormat2 是 idx2，库按【主机选中的
-     * 那一路】出帧：选中的路就是库的输出格式，YUY2 直出、其余现场编码。
-     * 【直通是动态的，不是"双格式一律不直通"】见 UsePassthroughNow()：
-     * 选中的那一路 == 源编码（H.264 / H.265）就直通（零解码、画质无损），选中
-     * 另一路才解码。代价是直通期间解码器没有喂数据，主机【中途】换到另一路时
-     * 解码器是冷的，要等下一个 IDR 才能出图 → 换路后黑屏一段（最长约一个 GOP）。
-     * 中途换路很少见，接受；真要修请走"换路时 seek 回上一个 IDR + 全速追帧"，
-     * 【不要】改成双格式恒不直通 —— 那会让 H.264 那一路变成"解码 + 重编码"。 */
-    int  m_eFormat2 = -1;
-    /* 双格式出口的重编状态（仅推流线程触碰）：
-     * 换路（主机 COMMIT 换了那一路）必须立刻出一个关键帧，否则主机要等到下一个
-     * GOP 才出图；平时每秒一个 IDR/IRAP，中间用 P 帧。 */
-    int  m_outEncFmt = -1;        /* 上一次编码用的格式（-1 = 还没编过） */
-    int  m_outEncKeyLeft = 0;     /* >0 = 还差这么多帧才到下一个关键帧 */
     /* MJPEG 质量：由 API 线程写（composite_set_mjpeg_quality），推流/解码线程读，
      * 所以用原子量（原来是个裸 int —— 值本身无害，但那是数据竞争）。
      * 默认值见 MjpegEncoder.h（全工程一份）。 */
     std::atomic<int> m_jpegQuality{ MJPEG_DEFAULT_QUALITY };
     /* ---- 子模块 ---- */
     CCompositeColorbar m_bar;     /* 彩条源 */
-    CCompositeEncoder m_outEnc;   /* 双格式出口：把解码帧编成主机选中的那一路 */
+    CCompositeEncoder m_outEnc;   /* 出口：把解码帧编成目标格式（只可能 MJPEG） */
 
     /* ---- 视频文件播放列表（顺序即播放顺序，循环）----
      * 空 = 彩条模式（与 Camera 库同语义：没配文件就出彩条，不是黑屏）。
@@ -153,27 +124,12 @@ private:
     std::chrono::steady_clock::time_point m_barNext{ std::chrono::steady_clock::now() };
 
     bool HasVideo() const { return m_pathCount.load(std::memory_order_relaxed) > 0; }
-    /* 双格式是否真的成立：只有设备层描述符支持的三种组合才算（与 vcam_camera.c
-     * 的 desc->Format 编码 3/6/7 一一对应）。其余组合（如 YUY2+MJPEG）落回单格式。 */
-    bool DualFormatSupported() const;
-    /* 当前这一包该不该直通（不解码）：
-     *   单格式 → 静态的 passthrough（打开文件时定，行为与以前完全一致）；
-     *   双格式 → 主机选中的那一路 == 源的编码才直通（选另一路时必须解码出 YUY2
-     *            才能现场编成目标格式）。
-     * 由解码线程调用，读 m_reqFmt（推流线程写）。 */
-    bool UsePassthroughNow() const;
-    /* 当前目标输出格式：单格式 = m_outVideo.eFormat；双格式 = 主机选中的那一路
-     * （拿不到就按 idx1）。推流线程调用；同时负责把结果写进 m_reqFmt 供解码线程用。 */
-    int  ResolveTargetFmt();
     /* EOF：切列表里的下一个文件（PTS 跨文件继续累加，见实现注释） */
     bool NextFile();
     /* 彩条模式（无视频文件）：产一帧推进视频环。返回 false = 本帧没出来 */
     bool TakeColorbarFrame();
 
     int  codecV, codecA;
-    /* 直通丢过帧后必须一路丢到下一个关键帧才能恢复送帧：P/B 帧依赖前面的参考帧，
-     * 吞掉中间一帧参考链就断（旧架构 frame_source.h 对同一问题的说明）。 */
-    bool m_needKey;
 
     FgRing<FgVideoFrame*> m_qVideo;
     FgRing<FgAudioBlock*> m_qAudio;
@@ -202,14 +158,14 @@ private:
     std::vector<uint8_t> m_audioPend;                   /* FillAudio 的块内剩余（跨窗口续取） */
     size_t               m_audioPendPos;
     /* 开流对齐缺口（微秒）：TrimAudioTo 发现"画面当前位置还在音频环头块之前"时，
-     * 不再把主时钟前跳到块头（旧行为会让画面起点之后的视频帧整体被判落后帧 ——
-     * 直通（264/265）一路丢到下一个 IDR，黑屏一个 GOP），而是把缺口记在这里，
-     * 由 FillAudio 的补静音机制按真实时间走完后再送真实数据。
+     * 不再把主时钟前跳到块头（旧行为会让画面起点之后的视频帧整体被判落后帧丢掉，
+     * 画面跳变），而是把缺口记在这里，由 FillAudio 的补静音机制按真实时间走完
+     * 后再送真实数据。
      * 只在 FillAudio 线程（持 m_audMx）内读写，TrimAudioTo 进出各清/写一次。 */
     long long            m_audioTrimGapUs = 0;
     /* 接入窗口【一次性】放行标志：开麦对齐（resume）一旦完成时钟锚定，本会话的
-     * 接入窗口即告结束。不能让"距上次视频交付 < 300ms"把门重新关上 —— 直通腿的
-     * IDR hold 会暂停 FillVideo 约 300ms，门一旦可重闭，锚定后的补静音与取数会被
+     * 接入窗口即告结束。不能让"距上次视频交付 < 300ms"把门重新关上 —— 开流首帧的
+     * hold 会暂停 FillVideo 约 300ms，门一旦可重闭，锚定后的补静音与取数会被
      * 重新压住：主时钟停在锚点而画面继续前进（音画失步），且二次 resume 会把
      * m_audioPend 里已裁好的旧内容整段丢弃/错位送出。StartPlay 复位。
      * 仅在 FillAudio 线程读写。 */
@@ -217,7 +173,7 @@ private:
     /* 【单调画面游标】最近送出帧的内容位置。stale（画面落后音频）判定必须用它，
      * 不能用"这一帧自己的 dts"——mkv 等容器没有 dts，代码以呈现序 pts 充当，
      * B 帧使其逐帧乱序回退（实测 100ms+ > FG_VIDEO_STALE_US），按帧判定会因
-     * 回退误武装"等关键帧"（黑屏一个 GOP + 跳变越头 = 永久不同步）。
+     * 回退误判成落后帧（画面卡顿、越丢越落后）。
      * StartPlay 归零（首帧送达时初始化）、NextFile/SeekMs 随新时间线重建。
      * 仅推流线程（FillVideo）读写。 */
     long long            m_vCursorUs = 0;
@@ -228,7 +184,7 @@ private:
     /* 【聚合诊断】丢帧/等待/饿帧计数（FillVideo 逐帧累积，5 秒汇总一条，
      * 只在实际发生时打印 —— 原逐帧 [vdrop]/[vstarve]/[vhold] 会刷爆日志）。
      * 仅推流线程（FillVideo）读写。 */
-    int                  m_vDropCnt = 0;      /* 落后帧丢弃（直通=丢到关键帧） */
+    int                  m_vDropCnt = 0;      /* 落后帧丢弃（丢旧保新） */
     int                  m_vHoldCnt = 0;      /* 关键帧领先时钟被 hold 的次数 */
     int                  m_vRepeatCnt = 0;    /* 环空但插帧补齐（产帧不足，正常降级） */
     int                  m_vStarveCnt = 0;    /* 视频环空且插帧也拿不出帧（真断帧）次数 */
@@ -237,8 +193,8 @@ private:
      * 对"连续多帧没有数据"的处理未定义，可能当成流中断而重置解码器/重新协商，
      * 表现为黑屏一闪或画面重置。插帧在视觉上就是重复显示一帧（等价渲染器维持
      * 上一画面），但流保持连续。
-     * 只缓存【每帧独立】的格式（YUY2/MJPEG）：H.264/H.265 压缩包重复送会让主机
-     * 把同一 AU 解两遍、破坏时间戳单调与参考链，故绝不缓存（见 FillVideo 缓存点）。
+     * 只缓存每帧独立的格式（YUY2 / MJPEG）—— 两者重复送都等价于多显示一次，
+     * 不会破坏时间戳或参考链（见 FillVideo 缓存点）。
      * 用 m_lastMx 保护（FillVideo 单线程读写，但 CloseFile/切文件时从其内部清）：
      * StartPlay 整场开播清一次，CloseFile/NextFile 故意不清 —— 切文件空窗期仍靠
      * 它补帧，避免黑屏。缓存格式必须与当前目标一致，换路后旧字节不可用。 */
@@ -258,7 +214,7 @@ private:
      * FillVideo（UVC 推流线程）与 FillAudio（虚拟麦驱动线程，每 1ms 一次）会和
      * 解码线程在【文件末尾】调用的 CloseFile/OpenFile、以及 StartPlay/SeekMs 并发，
      * 而下面这些非原子状态是跨线程共享的：
-     *   m_vidMx → m_outEncFmt / m_outEncKeyLeft / m_needKey / m_outVideo（都是【状态】）
+     *   m_vidMx → m_outVideo（【状态】）
      *   m_audMx → m_audioPend / m_audioPendPos
      * 原 FilterGraph 源引擎靠"播放中从不 CloseFile（EOF 只 seek 回本文件）"规避了这个
      * 竞争；本库支持多文件列表后，文件末尾会在【解码线程】里 CloseFile/OpenFile，
@@ -312,7 +268,7 @@ private:
     std::atomic<long long> m_lastPopPtsUs;              /* 最近被消费的视频内容位置（CurPosMs 用） */
     /* 最近被消费的视频【解码序】位置 —— 音视频同步基准。
      * 必须用解码序：显示序（PTS）有 B 帧时是乱序的，拿它当基准会把"解码在后、
-     * 显示在前"的 B 帧误判成落后帧丢掉（直通丢一帧就断参考链）。 */
+     * 显示在前"的 B 帧误判成落后帧丢掉。 */
     std::atomic<long long> m_lastPopDtsUs;
     bool                   m_wasActive;                 /* 解码线程：上次循环的模式（开/关麦） */
 

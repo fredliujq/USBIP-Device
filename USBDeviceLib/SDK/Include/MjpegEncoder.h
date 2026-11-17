@@ -53,5 +53,5 @@ public:
 private:
     struct Impl;
     Impl* m_pimpl = nullptr;
-    bool  m_ready = false;   // open() 成功才算打开（H264Encoder 同语义）
+    bool  m_ready = false;   // open() 成功才算打开
 };

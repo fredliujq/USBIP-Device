@@ -1,7 +1,7 @@
 /* vcam_export.h —— 共用媒体类型 / 复合设备 C 接口的符号可见性宏
  *
- * VCAM_API：供 MediaCommon 的 C++ 类型（H264Encoder / H265Encoder /
- * MjpegEncoder / VideoDecoder / frame_source / colorbar 等）使用。
+ * VCAM_API：供 MediaCommon 的 C++ 类型（MjpegEncoder / VideoDecoder /
+ * frame_source / colorbar 等）使用。
  *   - 静态库工程自身：同时定义 VCAM_MEDIA_SHARED 与 VCAM_MEDIA_BUILD
  *     （VCAM_API = dllexport，静态链接时退化为普通符号，宿主 DLL 整档拉入后
  *     这些 /EXPORT 会进入它的导出表）；

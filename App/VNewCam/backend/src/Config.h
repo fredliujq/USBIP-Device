@@ -35,10 +35,9 @@ struct CameraCfg {
     std::string pid;
     std::string uvcVersion;
     std::string usbVersion;
-    std::string driver;      // 本地挂载用驱动："auto" / "vcambus" / "usbip-win2"（空 = auto）
-    // 本地挂载的媒体源引擎：现在只有复合库（composite-D.dll，源 + 推流自
-    // FilterGraph 移植）：音视频同源同播放头，支持播放列表与彩条。
-    // 字段保留只为兼容旧配置（旧值 "vcambus" 会被忽略）。
+    std::string driver;      // 旧字段（USB/IP 设备不需要本地驱动，恒为 auto）
+    // 媒体源引擎：只有复合库（源 + 推流，音视频同源同播放头，支持播放列表与彩条）。
+    // 字段保留只为兼容旧配置（其它值一律被忽略）。
     std::string engine = "composite";
     CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
 
@@ -84,7 +83,6 @@ struct CodecCfg {
     int idrBurstMs    = -1;   // 开流后"按墙钟每秒强制一个 IDR"的窗口长度 ms；
                               // 0 = 关闭；未设置 = 库内默认 3000
     int pushPeriodPct = -1;   // 推帧周期百分比 50..400；未设置 = 100
-    int dumpH264      = -1;   // 1 = 把推给驱动的 H.264 码流落盘做诊断
 };
 
 class Config {
@@ -112,11 +110,15 @@ public:
     // 摄像头级与全局级参数共用同一套范围，避免两处各写一遍。
     static int ClampOpt(int v, int lo, int hi);
 
-    // 等时数据传输模式只接受这两个值；其它（空 / 手工改错 / 旧版本遗留）
-    // 一律回落 "push"，保证不会因为一个错字就把所有摄像头变成不可用。
-    static constexpr const char* kIsoModePush = "push";
-    static constexpr const char* kIsoModePull = "pull";
-    static std::string SanitizeIsoMode(const std::string& v);
+    // 帧格式只保留复合库真正实现的两路："yuy2"（未压缩）/ "mjpeg"（压缩）。
+    // 历史配置里还留着 "nv12" / "h264" / "h265" / "h264+mjpeg" 这类值，
+    // 复合库侧本来就按"非 yuy2 即 MJPEG"出图（见
+    // UsbipCompositeDevice），这里把它们显式收敛成 "mjpeg"，让配置、界面显示与
+    // 实际出图三者一致 —— 否则列表里会长期显示一个后端根本做不到的格式。
+    // 空串按 "yuy2" 处理（与读取配置时的缺省值一致）。
+    static constexpr const char* kVideoFormatYuy2  = "yuy2";
+    static constexpr const char* kVideoFormatMjpeg = "mjpeg";
+    static std::string SanitizeVideoFormat(const std::string& v);
     // 钳制摄像头自带的编码参数（mjpegQuality）
     static void SanitizeCameraCodec(CamCodecCfg& cc);
 
@@ -127,25 +129,8 @@ public:
 
     // 持久化字段
     std::vector<CameraCfg> cameras;
-    std::vector<std::string> pendingInstall;  // 重启后续跑的驱动安装（vcambus）
     bool driverPromptRemembered = false;      // 首启"记住选择，不再提示"
     int  usbipPort = 3240;                    // 网络摄像头服务器端口
-    // 等时数据传输模式（全局，对所有本地摄像头生效）：
-    //   "push"（默认）= 上层按自己的节拍推帧（现行行为）
-    //   "pull"        = 驱动按 URB 到达向上层取数据，节奏由主机 URB 驱动
-    // 放在全局而不是每个摄像头一项：它是链路层行为，逐摄像头调没有意义，
-    // 只会让配置难维护（同 CodecCfg 里那些全局项的取舍）。
-    std::string isoMode = "push";
-    // 卸载设备（删除摄像头 / 后台退出）后是否清理"幽灵节点"。
-    //
-    // 幽灵节点 = PnP 里已移除但实例键还留着的历史设备（设备管理器"显示隐藏设备"
-    // 里的灰色节点）。它们会一直堆在设备管理器和声音设置里，所以默认清；但清理是
-    // 对系统做设备删除（需要管理员权限），不需要的话可以关掉，由用户自己处理。
-    //
-    // 只管【设备卸载后】这三处：删除单个摄像头、后台退出、驱动卸载流程仍照旧清理
-    // （那是卸载的一部分，不清会挡住重装）。注意：固定设备 GUID 生效时重挂会复用
-    // 同一实例，本来就不产生幽灵，这里清的是历史遗留。
-    bool purgeGhosts = true;
     CodecCfg codec;                           // 编解码参数
 
 private:

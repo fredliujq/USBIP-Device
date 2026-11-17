@@ -215,7 +215,7 @@ void UacDevice::buildUtf16Descriptor(std::vector<uint8_t>& output,
 void UacDevice::buildStringDescriptors()
 {
     m_langDescriptor = {0x04, 0x03, 0x09, 0x04};
-    buildUtf16Descriptor(m_manufacturerDescriptor, "QVDevice");
+    buildUtf16Descriptor(m_manufacturerDescriptor, "VNewCam");
     buildUtf16Descriptor(m_productDescriptor, m_config.name);
     buildUtf16Descriptor(m_serialDescriptor,
         "USBIPMIC-" + std::to_string(m_config.sampleRate) + "-" +

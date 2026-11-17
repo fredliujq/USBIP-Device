@@ -116,12 +116,11 @@
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + usbip-D.dll + usbip_composite-D.dll + vcam_log-D.dll to backend output</Message>
+      <Message>Copying usbip-D.dll + usbip_composite-D.dll + vcam_log-D.dll + backend exe to RunFiles\Debug</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip_composite-D.dll ..\..\..\RunFiles\Debug\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-D.dll ..\..\..\RunFiles\Debug\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Debug\
-xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -155,15 +154,36 @@ xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Debug\
       <Command>if not exist "..\..\..\RunFiles\$(Configuration)" mkdir "..\..\..\RunFiles\$(Configuration)"</Command>
     </PreBuildEvent>
     <PostBuildEvent>
-      <Message>Copying FFmpeg runtime DLLs + usbip-R.dll + usbip_composite-R.dll + vcam_log-R.dll to backend output</Message>
+      <Message>Copying usbip-R.dll + usbip_composite-R.dll + vcam_log-R.dll + backend exe to RunFiles\Release</Message>
       <Command>copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\usbip_composite-R.dll ..\..\..\RunFiles\Release\
 copy  ..\..\..\USBDeviceLib\SDK\Lib\vcam_log-R.dll ..\..\..\RunFiles\Release\
 xcopy /Y /D $(TargetPath) ..\..\..\RunFiles\Release\
-xcopy /Y "$(FFmpegRoot)\bin\*.dll" ..\..\..\RunFiles\Release\
 </Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
+  <!-- 运行期只需要这 5 个 FFmpeg DLL —— 用 dumpbin /dependents 实测的依赖闭包：
+       avformat-61 → avcodec-61, avutil-59
+       avcodec-61  → avutil-59, swresample-5
+       swscale-8   → avutil-59
+       swresample-5 → avutil-59
+       avutil-59   → （无 FFmpeg 依赖）
+       avdevice / avfilter / postproc 没有任何产物依赖（avdevice 反而会把
+       avfilter + postproc 一起拖进来），不拷。升级 ffmpeg 时按同样方法复核。 -->
+  <ItemGroup>
+    <FFmpegRuntimeDll Include="$(FFmpegRoot)\bin\avcodec-61.dll" />
+    <FFmpegRuntimeDll Include="$(FFmpegRoot)\bin\avformat-61.dll" />
+    <FFmpegRuntimeDll Include="$(FFmpegRoot)\bin\avutil-59.dll" />
+    <FFmpegRuntimeDll Include="$(FFmpegRoot)\bin\swresample-5.dll" />
+    <FFmpegRuntimeDll Include="$(FFmpegRoot)\bin\swscale-8.dll" />
+  </ItemGroup>
+
+  <Target Name="CopyFfmpegRuntime" AfterTargets="Build">
+    <Copy SourceFiles="@(FFmpegRuntimeDll)"
+          DestinationFolder="..\..\..\RunFiles\$(Configuration)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
   <ItemGroup>
     <ClCompile Include="src\CoreApi.cpp" />
     <ClCompile Include="src\UsbipCompositeDevice.cpp" />
