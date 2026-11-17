@@ -17,6 +17,17 @@ public:
         uint16_t bcdDevice = 0x0100;
         uint32_t speed = 3;
         int initialVolumePercent = 100;
+        /* 音频功能的首接口号。独立麦克风恒为 0（与既有实现逐字节一致）；
+         * 复合设备里视频占了 0/1，音频从 2 起，故生成描述符时整体平移。
+         * 【只影响描述符，不影响 handleSetup】SETUP 里的接口号一律是"相对
+         * 本功能"的 0/1 —— 复合层在转发前已把绝对接口号减掉该基址。 */
+        uint8_t firstInterface = 0;
+        /* 是否在配置描述符里插入 Audio IAD（Interface Association Descriptor）。
+         * 默认 false：独立麦克风是单功能设备，插入与否对 Windows 的绑定没有
+         * 帮助，保持既有字节序列不动可以不影响已验证的行为。
+         * 复合设备必须置 true —— 没有 IAD，usbccgp.sys 不会把音频抽成独立
+         * 子设备，usbaudio.sys 也就不会来认领它。 */
+        bool emitIad = false;
     };
 
     explicit UacDevice(Config config = {});

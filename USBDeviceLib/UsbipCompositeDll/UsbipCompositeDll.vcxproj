@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion>
+    <ProjectGuid>{7B2E3D4F-5C6A-4B81-9DAE-1F2A3B4C5D6E}</ProjectGuid>
+    <RootNamespace>UsbipCompositeDll</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <ProjectName>UsbipCompositeDll</ProjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>true</UseDebugLibraries><PlatformToolset>v142</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>v142</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" />
+  <ImportGroup Label="Shared" />
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'"><OutDir>$(ProjectDir)..\Build\bin\$(Platform)\$(Configuration)\</OutDir><IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir><TargetName>usbip_composite-D</TargetName></PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'"><OutDir>$(ProjectDir)..\Build\bin\$(Platform)\$(Configuration)\</OutDir><IntDir>$(ProjectDir)..\Build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir><TargetName>usbip_composite-R</TargetName></PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile><PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>Level3</WarningLevel><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;..\SDK\Lib;$(OutDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- composite-D.lib：复合媒体源（一个文件、一个解码循环，音视频同源）。
+           它是 DLL 的导入库，运行时需要 composite-D.dll（它内部已整档包含
+           media_common，并依赖 camera-D.dll / vcam_log-D.dll）。
+           avformat/avcodec/avutil：本库的 UsbipCompProbeFile 要用 FFmpeg 探测文件。 -->
+      <AdditionalDependencies>ws2_32.lib;avformat.lib;avcodec.lib;avutil.lib;composite-D.lib;usbip_composite_static-D.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalOptions>/WHOLEARCHIVE:usbip_composite_static-D.lib %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+    <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
+if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\..\RunFiles\$(Configuration)\" &gt;nul
+if not exist "..\Build\bin\$(Platform)\$(Configuration)\usbip.exe" copy /Y "D:\Project\VCam\usbip-win2\bin\usbip.exe" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
+if not exist "..\Build\bin\$(Platform)\$(Configuration)\libusbip.dll" copy /Y "D:\Project\VCam\usbip-win2\bin\libusbip.dll" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul</Command></PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile><PrecompiledHeader>NotUsing</PrecompiledHeader><WarningLevel>Level3</WarningLevel><FunctionLevelLinking>true</FunctionLevelLinking><IntrinsicFunctions>true</IntrinsicFunctions><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><RuntimeLibrary>MultiThreaded</RuntimeLibrary><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem><EnableCOMDATFolding>true</EnableCOMDATFolding><OptimizeReferences>true</OptimizeReferences><GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>..\third_party\ffmpeg\lib;..\SDK\Lib;$(OutDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>ws2_32.lib;avformat.lib;avcodec.lib;avutil.lib;composite-R.lib;usbip_composite_static-R.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalOptions>/WHOLEARCHIVE:usbip_composite_static-R.lib %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+    <PostBuildEvent><Command>copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\SDK\Lib\" &gt;nul
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName).lib" "..\SDK\Lib\" &gt;nul
+if not exist "..\..\RunFiles\$(Configuration)" mkdir "..\..\RunFiles\$(Configuration)"
+copy /Y "..\Build\bin\$(Platform)\$(Configuration)\$(TargetName)$(TargetExt)" "..\..\RunFiles\$(Configuration)\" &gt;nul
+if not exist "..\Build\bin\$(Platform)\$(Configuration)\usbip.exe" copy /Y "D:\Project\VCam\usbip-win2\bin\usbip.exe" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul
+if not exist "..\Build\bin\$(Platform)\$(Configuration)\libusbip.dll" copy /Y "D:\Project\VCam\usbip-win2\bin\libusbip.dll" "..\Build\bin\$(Platform)\$(Configuration)\" &gt;nul</Command></PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup><ClCompile Include="dllmain.c" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\UsbipComposite\UsbipComposite.vcxproj"><Project>{6A1F2C3D-4B5E-4A7F-8C9D-0E1F2A3B4C5D}</Project></ProjectReference>
+    <!-- 只要构建顺序：composite-D.lib / composite-R.lib 由它产出并复制到 SDK\Lib。
+         不重复传递链接（本工程已在 AdditionalDependencies 里显式列出）。 -->
+    <ProjectReference Include="..\CompositeDll\CompositeDll.vcxproj"><Project>{9F74983C-E017-49BC-AF2F-9B3BA09A8A5C}</Project><LinkLibraryDependencies>false</LinkLibraryDependencies></ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>

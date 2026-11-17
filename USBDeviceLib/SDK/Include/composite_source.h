@@ -108,6 +108,19 @@ VCAM_COMPOSITE_API void composite_set_playlist(composite_source_t* s,
  * 返回 1 = 已具备开播条件。 */
 VCAM_COMPOSITE_API int  composite_start(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_stop(composite_source_t* s);
+
+/* ---- 开播 / 停播（供【非本地摄像头】的推流侧驱动）----
+ * 本地摄像头路径下这一步由复合库自己做：composite_attach_camera 挂上的
+ * UVC 设备带状态回调，推流线程按"主机开/关流"的边沿调 StartPlay/StopPlay
+ * （复合库的语义是"打开摄像头才开始播放"）。
+ * USB/IP 复合设备没有本地摄像头可挂，开流边沿来自 USB/IP 的 UVC CONTROL
+ * 请求（VS_COMMIT）与 SET_INTERFACE(alt0)，必须由它来驱动，所以把这两个
+ * 动作开成 C 接口。语义与库内那对调用完全一致：
+ *   composite_start_play  = 打开文件 + 起解码线程（可重复调用，已开播则跳过）
+ *   composite_stop_play   = 关文件 + 停解码线程 + 清空两个环
+ */
+VCAM_COMPOSITE_API int  composite_start_play(composite_source_t* s);
+VCAM_COMPOSITE_API void composite_stop_play(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_pause(composite_source_t* s, int bPause);
 VCAM_COMPOSITE_API int  composite_seek_ms(composite_source_t* s, int ms);
 VCAM_COMPOSITE_API int  composite_duration_ms(const composite_source_t* s);

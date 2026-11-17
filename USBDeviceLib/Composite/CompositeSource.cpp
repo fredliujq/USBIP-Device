@@ -1754,6 +1754,23 @@ int composite_start(composite_source_t* p)
     return s->PreparePlay();
 }
 
+/* ---- 开播 / 停播（USB/IP 复合设备的推流侧用，见 SDK 头的说明）----
+ * 与本地路径唯一的区别是"谁来决定开播时机"：本地是复合库自己的 UVC 状态
+ * 回调，这里是 USB/IP 服务端收到的 UVC CONTROL / SET_INTERFACE。
+ * StartPlay 内部先 StopPlay 再重开，本身幂等；是否重复调用由调用方按开流
+ * 边沿把关（本地推流线程也是按边沿调的）。 */
+int composite_start_play(composite_source_t* p)
+{
+    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
+    return (s != nullptr) ? s->StartPlay(nullptr) : 0;
+}
+
+void composite_stop_play(composite_source_t* p)
+{
+    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
+    if (s != nullptr) s->StopPlay();
+}
+
 void composite_stop(composite_source_t* p)
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);

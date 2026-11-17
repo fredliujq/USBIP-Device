@@ -85,14 +85,24 @@ void UacDevice::buildConfigDescriptor()
     auto& output = m_configDescriptor;
     output.clear();
 
+    const uint8_t acIf = m_config.firstInterface;
+    const uint8_t asIf = static_cast<uint8_t>(m_config.firstInterface + 1);
+
     const size_t configPosition = output.size();
     output.insert(output.end(), {
         0x09, 0x02, 0x00, 0x00,
         0x02, 0x01, 0x00, 0x80, 0x32
     });
 
+    /* 音频 IAD（仅复合设备需要，见 Config::emitIad 的说明） */
+    if (m_config.emitIad) {
+        output.insert(output.end(), {
+            0x08, 0x0B, acIf, 0x02, 0x01, 0x01, 0x00, 0x00
+        });
+    }
+
     output.insert(output.end(), {
-        0x09, 0x04, 0x00, 0x00, 0x00,
+        0x09, 0x04, acIf, 0x00, 0x00,
         0x01, 0x01, 0x00, 0x00
     });
 
@@ -101,7 +111,7 @@ void UacDevice::buildConfigDescriptor()
         0x09, 0x24, 0x01,
         0x00, 0x01,
         0x00, 0x00,
-        0x01, 0x01
+        0x01, asIf
     });
 
     const uint16_t channelConfig = m_config.channels == 2 ? 0x0003 : 0x0000;
@@ -143,11 +153,11 @@ void UacDevice::buildConfigDescriptor()
     putLe16(output.data() + acHeaderPosition + 5, acTotalLength);
 
     output.insert(output.end(), {
-        0x09, 0x04, 0x01, 0x00, 0x00,
+        0x09, 0x04, asIf, 0x00, 0x00,
         0x01, 0x02, 0x00, 0x00
     });
     output.insert(output.end(), {
-        0x09, 0x04, 0x01, 0x01, 0x01,
+        0x09, 0x04, asIf, 0x01, 0x01,
         0x01, 0x02, 0x00, 0x00
     });
 
