@@ -2,8 +2,8 @@
 <!--
   USBDeviceLib\Directory.Build.props
   ===================================================================
-  本目录树下所有工程（MediaCommon / Usbip / UsbipDll / UsbipMic /
-  UsbipMicDll / UsbipComposite / UsbipCompositeDll / vcamlog）自动导入本文件。
+  本目录树下所有工程（MediaCommon / Usbip / UsbipDll /
+  UsbipComposite / UsbipCompositeDll / vcamlog）自动导入本文件。
 
   作用：每个工程在开始生成前，先确保下面两个"生成后事件要拷进去"的目录存在：
     1) USBDeviceLib\SDK\Lib            —— 所有库的 .lib/.dll 汇聚处（各工程

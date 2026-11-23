@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
@@ -53,32 +52,7 @@ namespace VNewCam
 
         protected override void OnStartup(StartupEventArgs e)
         {
-            // 需求：管理员启动（app.manifest 已声明 requireAdministrator，
-            // 这里兜底：非管理员则提权重启自己）
-            if (!IsAdministrator())
-            {
-                // net48 没有 Environment.ProcessPath，用入口程序集位置取自身 exe 路径
-                var exe = System.Reflection.Assembly.GetEntryAssembly()?.Location;
-                if (exe is not null)
-                {
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo(exe) { Verb = "runas", UseShellExecute = true });
-                    }
-                    catch (Exception)
-                    {
-                        // 用户取消提权
-                    }
-                }
-                Shutdown();
-                return;
-            }
-
             // 单实例：已经有一个 UI 在跑时，把它的窗口提到前台，本进程直接退出。
-            //
-            // 位置必须在"管理员检查"之后：非管理员的进程会先拉起一个提权进程再退出，
-            // 若在那之前就抢到互斥量，被拉起的那个进程会误判"已有实例"而立刻退出，
-            // 结果两个进程都没了（表现为双击后什么也没发生）。
             if (!TryTakeSingleInstance())
             {
                 ActivateExistingInstance();
@@ -112,13 +86,6 @@ namespace VNewCam
             };
 
             base.OnStartup(e);
-        }
-
-        internal static bool IsAdministrator()
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            var principal = new WindowsPrincipal(identity);
-            return principal.IsInRole(WindowsBuiltInRole.Administrator);
         }
 
         // ================= 单实例 =================

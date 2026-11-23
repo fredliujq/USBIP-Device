@@ -43,10 +43,9 @@ size_t copyReply(const uint8_t* source, size_t sourceLength, uint16_t requested,
 UacDevice::UacDevice(Config config) : m_config(std::move(config))
 {
     if (m_config.name.empty())
-        m_config.name = "QV USB/IP Virtual Microphone";
+        m_config.name = "VNewCam USB/IP Microphone";
     m_config.sampleRate = std::clamp<uint32_t>(m_config.sampleRate, 8000, 96000);
     m_config.channels = static_cast<uint8_t>(std::clamp<int>(m_config.channels, 1, 2));
-    m_config.bitsPerSample = 16;
     m_config.initialVolumePercent = std::clamp(m_config.initialVolumePercent, 0, 100);
     if (m_config.initialVolumePercent == 0) {
         m_volumeDb256 = static_cast<int16_t>(-96 * 256);
@@ -218,7 +217,7 @@ void UacDevice::buildStringDescriptors()
     buildUtf16Descriptor(m_manufacturerDescriptor, "VNewCam");
     buildUtf16Descriptor(m_productDescriptor, m_config.name);
     buildUtf16Descriptor(m_serialDescriptor,
-        "USBIPMIC-" + std::to_string(m_config.sampleRate) + "-" +
+        "VNCAM-MIC-" + std::to_string(m_config.sampleRate) + "-" +
         std::to_string(m_config.channels));
 }
 
@@ -254,26 +253,9 @@ uint32_t UacDevice::maxPacketBytes() const
     return ((m_config.sampleRate + 999u) / 1000u) * blockAlign();
 }
 
-uint32_t UacDevice::nextPacketBytes()
-{
-    m_packetPhase += m_config.sampleRate;
-    const uint32_t frames = m_packetPhase / 1000u;
-    m_packetPhase %= 1000u;
-    return frames * blockAlign();
-}
-
 void UacDevice::resetPacketClock()
 {
     m_packetPhase = 0;
-}
-
-int UacDevice::volumePercent() const
-{
-    if (m_muted)
-        return 0;
-    const double ratio = std::pow(10.0, static_cast<double>(m_volumeDb256) /
-                                          (20.0 * 256.0));
-    return std::clamp(static_cast<int>(std::lround(ratio * 100.0)), 0, 100);
 }
 
 double UacDevice::gain() const

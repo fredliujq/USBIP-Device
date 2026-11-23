@@ -9,12 +9,10 @@ namespace VNewCam
 
     /// <summary>"添加 / 编辑麦克风"对话框。
     ///
-    /// 麦克风 = 后端 type="mic" 的设备：只挂一台 UAC 虚拟麦克风（不出视频），由**新麦克风
-    /// 设备库**（MicDevice / micdev-D.dll，API 前缀 VCamMicDev*）实现。
+    /// 麦克风 = 后端 type="usbip-mic" 的设备：只挂一台 UAC 虚拟麦克风（不出视频），
+    /// 由复合设备库在 UVC 之外单独跑一路 UAC 接口实现。
     ///
-    /// 音源三选一（库内优先级：外部 PCM > 音频文件 > 库内合成音），本对话框管中间那档：
-    ///   · 选了音源文件 → 挂载时后端调 VCamMicDevSetFile，由库解码并循环播放；
-    ///   · 留空         → 库内合成音（440Hz 测试音）。
+    /// 音源：选了音频文件就由库解码并循环播放；留空则播库内合成音（440Hz 测试音）。
     /// 选完文件按文件真实参数自动回填采样率 / 声道：设备与文件一致就不必在库内重采样。
     /// </summary>
     public partial class AddMicDialog : Window
@@ -87,9 +85,8 @@ namespace VNewCam
             _audioGuid = string.IsNullOrEmpty(cam.AudioGuid) ? Guid.NewGuid().ToString() : cam.AudioGuid;
         }
 
-        /// <summary>选择音源文件：选完探测它，按文件真实参数自动回填采样率 / 声道。
-        /// 探测走新麦克风库的只读接口（只读容器 / 流信息，不解码），与库内播放同一套解析，
-        /// 所以回填值一定和库拿到的一致；设备与文件一致就不需要重采样。</summary>
+        /// <summary>选择音源文件：选完探测它，按文件真实参数自动回填采样率 / 声道，
+        /// 使设备与文件一致、避免运行期重采样。</summary>
         private async void OnBrowseAudio(object sender, RoutedEventArgs e)
         {
             var dlg = new OpenFileDialog

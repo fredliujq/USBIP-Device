@@ -31,7 +31,8 @@ public:
     // 探测媒体文件（含视频/音频），返回是否识别以及流参数（0 = 未知）。
     static bool probeFile(const std::string& pathUtf8,
                           int* hasVideo, int* hasAudio,
-                          int* width, int* height, int* fps, int* rate, int* channels);
+                          int* width, int* height, int* fps, int* rate, int* channels,
+                          std::string* videoCodec = nullptr);
 
 private:
     struct Impl;

@@ -21,9 +21,6 @@
     <ClCompile Include="src\Config.cpp">
       <Filter>src</Filter>
     </ClCompile>
-    <ClCompile Include="src\DriverManager.cpp">
-      <Filter>src</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\CoreApi.h">
@@ -36,9 +33,6 @@
       <Filter>src</Filter>
     </ClInclude>
     <ClInclude Include="src\Config.h">
-      <Filter>src</Filter>
-    </ClInclude>
-    <ClInclude Include="src\DriverManager.h">
       <Filter>src</Filter>
     </ClInclude>
     <ClInclude Include="src\Log.h">

@@ -26,8 +26,6 @@ public:
     /* 释放编码器。 */
     void Reset();
 
-    int  Format() const { return m_fmt; }
-
     /* 把一帧 YUY2（n 字节）编成目标格式，【直接写进调用方缓冲】。
      *   wantKey 保留给调用方表达"本帧希望是关键帧"，YUY2 与 MJPEG 每帧独立、
      *   恒为关键帧，这里不参与判断。

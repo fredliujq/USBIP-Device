@@ -8,13 +8,8 @@
 
 namespace vcam {
 
-// 每摄像头【独立】的编码参数：现在只剩 MJPEG 画质一项。
-// 原先还有 H.264 质量(CRF) / H.264 码率 —— 已随"H.264 编码参数"一起移除：
-// 目标是 H.264/H.265 时与源视频编码相同即直通、不经过编码器，产品自身不做
-// H.264/H.265 编码，所以这两项没有任何消费者。
-// 其余（IDR / 推帧周期）一律用全局的 CodecCfg —— 那些是"链路层"参数。
-//
-// -1 = 跟随全局（设置 → 编解码参数）；>=0 = 本摄像头单独设置的值。
+// 每摄像头独立的编码参数：MJPEG 画质。
+// -1 = 未设置（用库内默认 95）；>=0 = 本摄像头单独设置的值。
 struct CamCodecCfg {
     int mjpegQuality = -1;   // MJPEG 画质 1..100
 };
@@ -35,11 +30,7 @@ struct CameraCfg {
     std::string pid;
     std::string uvcVersion;
     std::string usbVersion;
-    std::string driver;      // 旧字段（USB/IP 设备不需要本地驱动，恒为 auto）
-    // 媒体源引擎：只有复合库（源 + 推流，音视频同源同播放头，支持播放列表与彩条）。
-    // 字段保留只为兼容旧配置（其它值一律被忽略）。
-    std::string engine = "composite";
-    CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 跟随全局）
+    CamCodecCfg codec;       // 本摄像头独立的编码参数（-1 = 用库内默认）
 
     // ---- 虚拟麦克风（UAC，可选）----
     // 视频文件【含音轨】且用户勾选"是否添加声音"时才为 true；挂载时额外挂一台
@@ -49,9 +40,9 @@ struct CameraCfg {
     int         audioChannels = 1;   // 声道数（1 单声道 / 2 立体声）
     int         audioVolume = 100;   // 音量 0..100（100 = 原始；列表里可拖动调节）
 
-    // ---- 纯麦克风（type == "mic"）的音源文件 ----
-    // 音频文件（wav/mp3/aac/flac…）路径；空 = 用新麦克风库内的合成音（440Hz 测试音）。
-    // 挂载时由 MicDevice 交给 micdev 库（VCamMicDevSetFile）解码播放，读完自动从头循环。
+    // ---- 纯麦克风（type == "usbip-mic"）的音源文件 ----
+    // 音频文件（wav/mp3/aac/flac…）路径；空 = 用库内合成音（440Hz 测试音）。
+    // 挂载时由复合设备库解码播放，读完自动从头循环。
     std::string audioFile;
 
     // ---- 设备 GUID（每台设备一个；驱动拿它当实例 ID）----
@@ -62,29 +53,6 @@ struct CameraCfg {
     std::string audioGuid;   // 音频设备 GUID（未启用音频时为空）
 };
 
-// 编解码参数（"设置 -> 编解码参数"页读写）。
-//
-// 这些参数原先只能靠进程环境变量设置（VCAM_H264_CRF 等），普通用户在界面上
-// 看不到、也改不了。现在落到配置文件里持久化。
-//
-// 传递链路：CodecCfg ->（CameraManager）-> CamConfig ->（引擎），全程显式传参，
-// 不经环境变量。
-//
-// 【H.264 编码参数已移除】原 h264KeyInt / h264Crf / h264BrKbps / h264VbvKbps 四项
-// 已删除：引擎侧（复合库）根本不读它们，而产品自身不做 H.264/H.265 编码
-// （目标格式与源编码相同就直通，不同就转 MJPEG / YUY2），留着只会让人以为能调画质。
-//
-// 取值约定：一律用 -1 表示"未设置"，即沿用库内默认值。
-// 注意 0 在多项上是合法值（IdrHoldMs=0 表示关闭开流重复推帧、IdrBurstMs=0 表示
-// 关闭开流密集 IDR），所以"未设置"不能用 0 表示。
-struct CodecCfg {
-    int mjpegQuality  = -1;   // MJPEG 质量 1..100；未设置 = 库内默认 95
-    int idrHoldMs     = -1;   // 开流后重复推首帧的时长 ms；0 = 关闭
-    int idrBurstMs    = -1;   // 开流后"按墙钟每秒强制一个 IDR"的窗口长度 ms；
-                              // 0 = 关闭；未设置 = 库内默认 3000
-    int pushPeriodPct = -1;   // 推帧周期百分比 50..400；未设置 = 100
-};
-
 class Config {
 public:
     static std::string ConfigDir();
@@ -93,29 +61,16 @@ public:
     // Load / Save 内部加锁：IPC 的每个客户端跑在各自的线程上，两个客户端同时
     // setConfig 会并发读写这些字段（数据竞争）。
     //
-    // 注意：这只覆盖 Load/Save 自身。直接读写 cfg 字段的地方（Handlers 的
-    // getConfig / setConfig）由调用方加锁 —— 见 Handlers.cpp 的 ConfigMutex()。
+    // 注意：这只覆盖 Load/Save 自身。直接读写 cfg 字段的地方（CoreApi 的
+    // getConfig / setConfig）由调用方加锁 —— 见 CoreApi.cpp 的 g_configMx。
     bool Load();
     bool Save() const;
 
-    // 把 codec 各项收进合法取值区间（越界值要么归为"未设置"，要么钳到端点）。
-    //
-    // 后端以前完全不校验：UI 有校验时还能挡住，但 config.json 可以被手工编辑，
-    // 老版本配置 / 手写错的值会一路传到库里被静默截断（典型：usbipPort 填 65536
-    // 被 (uint16_t) 截断成 0，服务器监听端口 0 却报"已保存"）。
-    // 在 Load() 末尾与 setConfig 改值之后各调用一次，保证内存里与落盘的都是合法值。
-    void SanitizeCodec();
-
-    // 把单个数值收进 [lo, hi]；v < 0 一律保持 -1（"未设置 / 跟随全局"）。
-    // 摄像头级与全局级参数共用同一套范围，避免两处各写一遍。
+    // 把单个数值收进 [lo, hi]；v < 0 一律保持 -1（未设置）。
     static int ClampOpt(int v, int lo, int hi);
 
-    // 帧格式只保留复合库真正实现的两路："yuy2"（未压缩）/ "mjpeg"（压缩）。
-    // 历史配置里还留着 "nv12" / "h264" / "h265" / "h264+mjpeg" 这类值，
-    // 复合库侧本来就按"非 yuy2 即 MJPEG"出图（见
-    // UsbipCompositeDevice），这里把它们显式收敛成 "mjpeg"，让配置、界面显示与
-    // 实际出图三者一致 —— 否则列表里会长期显示一个后端根本做不到的格式。
-    // 空串按 "yuy2" 处理（与读取配置时的缺省值一致）。
+    // 帧格式："yuy2"（未压缩）/ "mjpeg"（压缩）。其他值一律收敛为 "mjpeg"
+    //（复合库按"非 yuy2 即 MJPEG"出图）；空串按 "yuy2" 处理。
     static constexpr const char* kVideoFormatYuy2  = "yuy2";
     static constexpr const char* kVideoFormatMjpeg = "mjpeg";
     static std::string SanitizeVideoFormat(const std::string& v);
@@ -129,9 +84,7 @@ public:
 
     // 持久化字段
     std::vector<CameraCfg> cameras;
-    bool driverPromptRemembered = false;      // 首启"记住选择，不再提示"
     int  usbipPort = 3240;                    // 网络摄像头服务器端口
-    CodecCfg codec;                           // 编解码参数
 
 private:
     mutable std::mutex m_mx;                  // 保护上面全部字段（Load/Save 内使用）

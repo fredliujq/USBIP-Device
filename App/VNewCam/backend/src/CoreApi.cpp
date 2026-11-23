@@ -10,8 +10,6 @@
 
 #include "CameraManager.h"
 #include "Config.h"
-#include "DriverManager.h"
-#include "frame_source.h"         // frame_source_probe_video C 接口
 #include "Log.h"
 #include "UsbipCompositeDevice.h" // probeFile
 #include "vcam_log.h"
@@ -24,7 +22,6 @@ const char* kVersion = "0.1.8";
 
 // ---- 进程内单例（生命周期 = UI 进程）----
 vcam::Config         g_config;
-vcam::DriverManager  g_drivers;
 vcam::CameraManager  g_cams;
 std::mutex           g_configMx;
 
@@ -54,15 +51,6 @@ void Emit(const char* event, const json& payload)
 void EmitCameras()
 {
     Emit("cameras", {{"list", g_cams.ListJson()}});
-}
-
-void EmitDriverState()
-{
-    json arr = json::array();
-    for (auto& s : g_drivers.DetectAll())
-        arr.push_back({{"id", s.id}, {"name", s.name},
-                       {"installed", s.installed}, {"running", s.running}});
-    Emit("driverState", {{"drivers", arr}});
 }
 
 void SaveAll()
@@ -100,8 +88,6 @@ vcam::CameraCfg ParseCameraCfg(const json& p)
     c.pid        = p.value("pid", std::string());
     c.uvcVersion = p.value("uvcVersion", std::string());
     c.usbVersion = p.value("usbVersion", std::string());
-    c.driver     = p.value("driver", std::string("auto"));
-    c.engine     = "composite";
     c.audioEnabled  = p.value("audioEnabled", false);
     c.audioRate     = p.value("audioRate", 48000);
     c.audioChannels = p.value("audioChannels", 1);
@@ -124,13 +110,6 @@ json Dispatch(const std::string& method, const json& p, std::string& err)
 {
     if (method == "ping") {
         return {{"pong", true}, {"version", kVersion}};
-    }
-    if (method == "queryDrivers") {
-        json arr = json::array();
-        for (auto& s : g_drivers.DetectAll())
-            arr.push_back({{"id", s.id}, {"name", s.name},
-                           {"installed", s.installed}, {"running", s.running}});
-        return {{"drivers", arr}};
     }
     if (method == "listCameras") {
         return {{"cameras", g_cams.ListJson()}};
@@ -223,78 +202,12 @@ json Dispatch(const std::string& method, const json& p, std::string& err)
         EmitCameras();
         return {};
     }
-    if (method == "startServer") {
-        std::string why;
-        if (!g_cams.StartServer(&why)) {
-            err = why.empty() ? "启动服务失败（原因未知，详见日志）" : why;
-            return {};
-        }
-        Emit("serverState", {{"running", true}});
-        return {};
-    }
-    if (method == "stopServer") {
-        std::string why;
-        if (!g_cams.StopServer(&why)) {
-            err = why.empty() ? "停止服务失败（原因未知，详见日志）" : why;
-            return {};
-        }
-        Emit("serverState", {{"running", false}});
-        return {};
-    }
-    if (method == "installDriver") {
-        std::string drvId = p.value("driver", std::string());
-        if (drvId.empty()) { err = "缺少 driver 参数"; return {}; }
-        bool ok = g_drivers.InstallDriver(drvId, &err);
-        if (ok) vcam::LogLine("[Drv] 驱动安装成功：%s", drvId.c_str());
-        else    vcam::LogLine("[Drv] 驱动安装失败：%s（%s）", drvId.c_str(), err.empty() ? "原因未知" : err.c_str());
-        EmitDriverState();
-        return {{"ok", ok}};
-    }
-    if (method == "uninstallDriver") {
-        const std::string drvId = p.value("driver", std::string());
-        {
-            std::vector<std::string> loaded = g_cams.AttachedNames();
-            if (!loaded.empty()) {
-                std::string names;
-                for (size_t i = 0; i < loaded.size() && i < 5; ++i) {
-                    if (i) names += "、";
-                    names += loaded[i];
-                }
-                if (loaded.size() > 5) names += " 等";
-                err = "还有已加载的设备（" + names + "），请先卸载设备再卸载驱动";
-                return {};
-            }
-        }
-        bool ok = g_drivers.UninstallDriver(drvId, &err);
-        if (ok) vcam::LogLine("[Drv] 驱动卸载成功：%s", drvId.c_str());
-        else    vcam::LogLine("[Drv] 驱动卸载失败：%s（%s）", drvId.c_str(), err.empty() ? "原因未知" : err.c_str());
-        EmitDriverState();
-        return {{"ok", ok}};
-    }
-    if (method == "checkTestSigning") {
-        return {{"enabled", g_drivers.IsTestSigningEnabled()}};
-    }
-    if (method == "enableTestSigningAndReboot") {
-        if (!g_drivers.SetTestSigning(true)) { err = "设置测试签名失败"; return {}; }
-        if (!g_drivers.RebootNow()) { err = "发起重启失败，请手动重启"; return {}; }
-        return {{"rebooting", true}};
-    }
     if (method == "getConfig") {
         std::lock_guard<std::mutex> lk(g_configMx);
-        return {{"driverPromptRemembered", g_config.driverPromptRemembered},
-                {"usbipPort", g_config.usbipPort},
-                {"codec", {
-                    {"mjpegQuality",  g_config.codec.mjpegQuality},
-                    {"idrHoldMs",     g_config.codec.idrHoldMs},
-                    {"idrBurstMs",    g_config.codec.idrBurstMs},
-                    {"pushPeriodPct", g_config.codec.pushPeriodPct},
-                }}};
+        return {{"usbipPort", g_config.usbipPort}};
     }
     if (method == "setConfig") {
         std::lock_guard<std::mutex> lk(g_configMx);
-        if (p.contains("driverPromptRemembered"))
-            g_config.driverPromptRemembered = p["driverPromptRemembered"].get<bool>();
-        bool portChanged = false;
         if (p.contains("usbipPort")) {
             const int port = p["usbipPort"].get<int>();
             if (port < vcam::Config::kUsbipPortMin || port > vcam::Config::kUsbipPortMax) {
@@ -302,20 +215,10 @@ json Dispatch(const std::string& method, const json& p, std::string& err)
                     + std::to_string(vcam::Config::kUsbipPortMax) + " 之间的整数";
                 return {};
             }
-            portChanged = (port != g_config.usbipPort);
             g_config.usbipPort = port;
         }
-        if (p.contains("codec") && p["codec"].is_object()) {
-            const auto& c = p["codec"];
-            if (c.contains("mjpegQuality"))  g_config.codec.mjpegQuality  = c["mjpegQuality"].get<int>();
-            if (c.contains("idrHoldMs"))     g_config.codec.idrHoldMs     = c["idrHoldMs"].get<int>();
-            if (c.contains("idrBurstMs"))    g_config.codec.idrBurstMs    = c["idrBurstMs"].get<int>();
-            if (c.contains("pushPeriodPct")) g_config.codec.pushPeriodPct = c["pushPeriodPct"].get<int>();
-        }
-        g_config.SanitizeCodec();
         SaveAll();
-        g_cams.SetCodec(g_config.codec);
-        return {{"saved", true}, {"serverPortPending", portChanged && g_cams.ServerRunning()}};
+        return {{"saved", true}};
     }
     if (method == "probeVideo")
         return ProbeVideoJson(p.value("path", std::string()), err);
@@ -329,18 +232,24 @@ json Dispatch(const std::string& method, const json& p, std::string& err)
 json ProbeVideoJson(const std::string& path, std::string& err)
 {
     if (path.empty()) { err = "缺少 path 参数"; return {}; }
-    VCAM_VIDEO_INFO info;
-    if (!frame_source_probe_video(path.c_str(), &info)) { err = "无法打开视频文件"; return {}; }
-    json out = {{"width", info.width}, {"height", info.height}, {"fps", info.fps}};
-    const std::string codec = info.codec;
+    int hasVideo = 0, hasAudio = 0, width = 0, height = 0, fps = 0, rate = 0, channels = 0;
+    std::string codec;
+    if (!vcam::UsbipCompositeDevice::probeFile(path, &hasVideo, &hasAudio,
+                                               &width, &height, &fps, &rate, &channels,
+                                               &codec)
+        || !hasVideo) {
+        err = "无法打开视频文件";
+        return {};
+    }
+    json out = {{"width", width}, {"height", height}, {"fps", fps}};
     if (codec == "mjpeg")             out["format"] = "mjpeg";
     else if (codec == "h264")         out["format"] = "h264";
     else if (codec == "hevc")         out["format"] = "h265";
     else if (codec == "rawvideo" || codec == "yuyv422") out["format"] = "yuy2";
     else                              out["format"] = codec;
-    out["hasAudio"]      = (info.hasAudio != 0);
-    out["audioRate"]     = info.audioRate;
-    out["audioChannels"] = info.audioChannels;
+    out["hasAudio"]      = (hasAudio != 0);
+    out["audioRate"]     = rate;
+    out["audioChannels"] = channels;
     return out;
 }
 
@@ -378,16 +287,9 @@ extern "C" int CoreInitialize()
     VCamLogSetSink(&BackendLogSink, nullptr);
     vcam::LogLine("[Core] usbipPort=%d", g_config.usbipPort);
 
-    g_drivers.DetectAll();
-
     g_cams.LoadFromConfig(g_config.cameras);
     g_cams.SetUsbipPort(g_config.usbipPort);
-    g_cams.SetCodec(g_config.codec);
 
-    // 驱动安装进度 -> 事件
-    g_drivers.SetProgressCallback([](const char* id, int step, int total, const char* desc) {
-        Emit("driverProgress", {{"id", id}, {"step", step}, {"total", total}, {"desc", desc}});
-    });
     // 麦克风音量变更 -> 事件
     g_cams.SetMicVolumeCb([](int id, int percent) {
         Emit("micVolume", {{"id", id}, {"volume", percent}});
@@ -406,11 +308,6 @@ extern "C" void CoreShutdown()
     g_cams.Shutdown();
     vcam::LogLine("=== VNewCam exit ===");
     vcam::LogClose();
-}
-
-extern "C" const char* CoreVersion()
-{
-    return kVersion;
 }
 
 extern "C" void CoreSetEventCallback(CoreEventCallback cb)
@@ -446,30 +343,3 @@ extern "C" char* CoreInvoke(const char* method, const char* params)
     return ToJsonString(resp);
 }
 
-extern "C" char* CoreProbeVideo(const char* pathUtf8)
-{
-    json resp;
-    try {
-        std::string err;
-        json result = ProbeVideoJson(pathUtf8 ? pathUtf8 : "", err);
-        if (err.empty()) resp = {{"ok", true}, {"result", result}};
-        else             resp = {{"ok", false}, {"error", err}};
-    } catch (const std::exception& e) {
-        resp = {{"ok", false}, {"error", e.what()}};
-    }
-    return ToJsonString(resp);
-}
-
-extern "C" char* CoreProbeAudio(const char* pathUtf8)
-{
-    json resp;
-    try {
-        std::string err;
-        json result = ProbeAudioJson(pathUtf8 ? pathUtf8 : "", err);
-        if (err.empty()) resp = {{"ok", true}, {"result", result}};
-        else             resp = {{"ok", false}, {"error", err}};
-    } catch (const std::exception& e) {
-        resp = {{"ok", false}, {"error", e.what()}};
-    }
-    return ToJsonString(resp);
-}

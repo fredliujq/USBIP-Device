@@ -72,13 +72,9 @@ namespace VNewCam.ViewModels
             {
                 if (Set(ref _type, value))
                 {
-                    OnPropertyChanged(nameof(TypeText));
-                    OnPropertyChanged(nameof(TypeIconGeom));
                     OnPropertyChanged(nameof(IsMic));
-                    OnPropertyChanged(nameof(IsCameraLike));
+                    OnPropertyChanged(nameof(HasVolumeControl));
                     OnPropertyChanged(nameof(SpecFormatText));
-                    // 操作列按钮的图标 / 提示也随类型变（喇叭 vs 位置）
-                    OnPropertyChanged(nameof(AdjustIconGeom));
                     OnPropertyChanged(nameof(AdjustToolTip));
                     // 麦克风与摄像头的"文件 / 状态"不同源（麦克风看音源文件），一起刷新
                     OnPropertyChanged(nameof(VideoText));
@@ -89,36 +85,21 @@ namespace VNewCam.ViewModels
                 }
             }
         }
-        /// <summary>类型列文字：网络 / 本地（麦克风也是"本地"）。</summary>
-        public string TypeText => Type == "usbip-mic" ? "USB/IP麦克风" : "USB/IP摄像头";
-
         /// <summary>纯麦克风设备（type=mic，只出一台 UAC，后端走新麦克风库 MicDevice）。</summary>
         public bool IsMic => Type == "mic" || Type == "usbip-mic";
-        /// <summary>摄像头（本地 / 网络）。操作列弹层按它二选一：摄像头 = 播放位置，麦克风 = 音量。</summary>
-        public bool IsCameraLike => !IsMic;
 
-        // 类型列图标（矢量几何，不用字体图标）：摄像头 = mdi:video，麦克风 = mdi:microphone。
-        // 用 Path 而不是 Segoe MDL2 Assets 字形 —— Win7 上没有该字体，整列图标会空白。
-        private static readonly Geometry CameraIconGeom =
-            Geometry.Parse("M17,10.5V7A1,1 0 0,0 16,6H4A1,1 0 0,0 3,7V17A1,1 0 0,0 4,18H16A1,1 0 0,0 17,17V13.5L21,17.5V6.5L17,10.5Z");
-        private static readonly Geometry MicIconGeom =
-            Geometry.Parse("M12,2A3,3 0 0,1 15,5V11A3,3 0 0,1 12,14A3,3 0 0,1 9,11V5A3,3 0 0,1 12,2M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z");
+        /// <summary>是否显示操作列的音量按钮：纯麦克风，或带虚拟麦克风的复合设备。</summary>
+        public bool HasVolumeControl => IsMic || AudioEnabled;
 
-        /// <summary>类型列图标：麦克风 / 摄像头。</summary>
-        public Geometry TypeIconGeom => IsMic ? MicIconGeom : CameraIconGeom;
-
-        // 操作列"音量 / 播放位置"按钮的图标：麦克风 = 喇叭；摄像头 = 位置（横向轨道 + 滑块）。
-        // 摄像头那个不是音量，别跟着用喇叭图标。
+        // 操作列音量按钮的图标（矢量几何，不用字体图标）：喇叭。
         private static readonly Geometry VolumeIconGeom =
             Geometry.Parse("M14,3.23V5.29C16.89,6.15 19,8.83 19,12C19,15.17 16.89,17.85 14,18.71V20.77C18,19.86 21,16.28 21,12C21,7.72 18,4.14 14,3.23M16.5,12C16.5,10.23 15.5,8.71 14,7.97V16C15.5,15.29 16.5,13.77 16.5,12M3,9V15H7L12,20V4L7,9H3Z");
-        private static readonly Geometry PositionIconGeom =
-            Geometry.Parse("M2,11 L22,11 L22,13 L2,13 Z M10,7 L14,7 L14,17 L10,17 Z");
 
-        /// <summary>操作列按钮图标：麦克风 = 喇叭（音量），摄像头 = 位置（轨道 + 滑块）。</summary>
-        public Geometry AdjustIconGeom => IsMic ? VolumeIconGeom : PositionIconGeom;
+        /// <summary>操作列音量按钮图标：喇叭。</summary>
+        public Geometry AdjustIconGeom => VolumeIconGeom;
 
-        /// <summary>操作列按钮的悬浮提示。</summary>
-        public string AdjustToolTip => IsMic ? "调节音量" : "调节播放位置（暂未实现）";
+        /// <summary>操作列音量按钮的悬浮提示。</summary>
+        public string AdjustToolTip => "调节音量";
 
         private string _name = "";
         public string Name { get => _name; set => Set(ref _name, value); }
@@ -165,13 +146,6 @@ namespace VNewCam.ViewModels
             set => Set(ref _uvcVersion, value);
         }
 
-        private string _driver = "auto";
-        public string Driver
-        {
-            get => _driver;
-            set { if (Set(ref _driver, value)) OnPropertyChanged(nameof(DriverText)); }
-        }
-
         // ---- 视频文件播放列表 ----
         // 顺序即播放顺序（播完最后一个回到第一个）。空列表 = 彩条。
         // VideoPath 保留为"首项"镜像：列表列显示、文件存在性判断都基于整张列表，
@@ -197,7 +171,7 @@ namespace VNewCam.ViewModels
         public string VideoPath => _videoPath;
 
         // ---- 本摄像头独立的编码参数 ----
-        // -1 = 跟随全局（设置 → 编解码参数）。只有 MJPEG 画质按摄像头区分：
+        // -1 = 用库内默认 95。只有 MJPEG 画质按摄像头区分：
         // YUY2 是未压缩格式，不经过编码器，没有可调项。
         private int _mjpegQuality = -1;
         public int MjpegQuality
@@ -215,7 +189,12 @@ namespace VNewCam.ViewModels
             get => _audioEnabled;
             // 行详情（麦克风子行）的显隐直接绑定 AudioEnabled，值变化自身即会刷新，
             // 这里无需再额外通知 AudioSpecText（它只依赖采样率 / 声道）。
-            set => Set(ref _audioEnabled, value);
+            // 操作列的音量按钮也看它：有虚拟麦克风才有音量可调。
+            set
+            {
+                if (Set(ref _audioEnabled, value))
+                    OnPropertyChanged(nameof(HasVolumeControl));
+            }
         }
 
         private int _audioRate = 48000;
@@ -306,18 +285,13 @@ namespace VNewCam.ViewModels
         /// 麦克风 = 音频规格（"48000Hz 单声道"）—— 麦克风没有视频规格 / 帧格式。</summary>
         public string SpecFormatText => IsMic ? AudioSpecText : $"{Spec}  {FormatText}";
 
-        /// <summary>帧格式显示名。后端只有两路（YUY2 / MJPEG），配置里的历史值
-        /// （nv12 / h264 / h265 / "h264+mjpeg" 等）由后端
-        /// Config::SanitizeVideoFormat 收敛成 mjpeg，这里跟同一规则，不再显示一个
-        /// 设备根本做不到的格式。</summary>
+        /// <summary>帧格式显示名：YUY2 / MJPEG，与后端收敛规则一致。</summary>
         public string FormatText => Format.Trim().ToLowerInvariant() switch
         {
             "yuy2"  => "YUY2",
             _       => "MJPEG",
         };
         public string UsbText => string.IsNullOrEmpty(UsbVersion) ? "-" : $"USB {UsbVersion}";
-        /// <summary>挂载驱动显示名（USB/IP 摄像头不需要本地驱动）。</summary>
-        public string DriverText => "USB/IP";
         /// <summary>视频文件显示名：空 = 彩条；多个文件显示"首文件 等 N 个"。
         /// 纯麦克风没有视频文件，这里显示它的音源文件（空 = 库内合成音）。</summary>
         public string VideoText => IsMic
@@ -406,10 +380,6 @@ namespace VNewCam.ViewModels
             "streaming" => "推流中",
             "attached" => Type == "net" && !ClientConnected ? "就绪" : "已挂载",
             "error" => "错误",
-            // 后台已停止/被杀：真实挂载状态无从得知（强杀走的是 TerminateProcess，
-            // 摄像头可能没来得及从驱动卸载，PDO 仍在）。不能继续显示"已挂载"，
-            // 否则操作列四个按钮会一起变灰、什么都做不了。
-            "unknown" => "未知",
             _ => "空闲",
         };
 
@@ -423,13 +393,6 @@ namespace VNewCam.ViewModels
             OnPropertyChanged(nameof(StatusToolTip));
         }
 
-        /// <summary>是否允许挂载/使用（USB/IP 摄像头不依赖本机驱动，恒可用）。</summary>
-        private bool _canUse = true;
-        public bool CanUse
-        {
-            get => _canUse;
-            set => Set(ref _canUse, value);
-        }
     }
 
     /// <summary>日志列表条目（整行含时间戳）。</summary>
@@ -438,26 +401,4 @@ namespace VNewCam.ViewModels
         public string Line { get; init; } = "";
     }
 
-    /// <summary>驱动状态项。</summary>
-    public sealed class DriverVm : ObservableObject
-    {
-        public string Id { get; init; } = "";
-        public string Name { get; init; } = "";
-
-        private bool _installed;
-        public bool Installed
-        {
-            get => _installed;
-            set => Set(ref _installed, value);
-        }
-
-        private bool _running;
-        public bool Running
-        {
-            get => _running;
-            set => Set(ref _running, value);
-        }
-
-        public string State => Installed ? (Running ? "已运行" : "已安装") : "未安装";
-    }
 }

@@ -46,14 +46,10 @@ public:
     /* 接口布局默认值（两个功能都开时的布局）。
      * 关掉其中一个功能后，实际布局由运行时计算的 videoFirst()/audioFirst()
      * 决定 —— 因为音频会顶上来占用 0/1，不能再用这里的常量做分发。 */
-    static constexpr uint8_t kVideoControlInterface   = 0;
-    static constexpr uint8_t kVideoStreamingInterface = 1;
     static constexpr uint8_t kAudioControlInterface   = 2;
-    static constexpr uint8_t kAudioStreamingInterface = 3;
-    static constexpr uint8_t kInterfaceCount          = 4;
 
     struct Config {
-        std::string name = "QV USB/IP Composite Camera";
+        std::string name = "VNewCam USB/IP Composite Camera";
         uint16_t idVendor  = 0xBB20;
         uint16_t idProduct = 0xCD10;
         uint16_t bcdDevice = 0x0100;
@@ -77,8 +73,6 @@ public:
     const uint8_t* stringDescriptor(uint8_t index) const;
     size_t stringDescriptorLength(uint8_t index) const;
 
-    UvcDevice& uvc() { return m_uvc; }
-    const UvcDevice& uvc() const { return m_uvc; }
     UacDevice& uac() { return m_uac; }
     const UacDevice& uac() const { return m_uac; }
 

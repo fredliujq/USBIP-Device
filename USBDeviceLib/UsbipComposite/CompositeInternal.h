@@ -19,12 +19,6 @@
 #include <thread>
 #include <vector>
 
-/* ---- 与移植来源同义的本地类型（仅本库内部使用）----
- * 取值显式写出、不许重排：1 / 2 是已删除的 H.264 / H.265，编号留空不复用。 */
-enum EFgCodec {
-    FgCodec_None = 0,
-    FgCodec_MJPEG = 3, FgCodec_AAC = 4, FgCodec_MP2 = 5, FgCodec_MP3 = 6
-};
 /* 输出帧格式（本库只有两路，与 composite_source.h 的 COMP_VF_* 对应）：
  * 0 = YUY2（未压缩，原样送帧）、3 = MJPEG（每帧独立 JPEG）。 */
 #define FgVF_YUY2   0
@@ -64,9 +58,7 @@ static const long long FG_AUDIO_MAX_SILENCE_US = 600000;
 /* 【接入窗口：音频静音】——
  * 主机开流后画面要等第一帧、并重复推它 300ms 覆盖播放器接入窗口；这段时间
  * 画面还没开始走，音频若照常推进就会【永久领先这一段】→ 开播即不同步。
- * 旧架构在这里给音频送静音，等接入窗口过去才放行（"宁可多黑一会儿"是画面侧，
- * 声音侧必须同步压住，否则一开播就错开一个接入窗口）。 */
-static const ULONGLONG FG_JOIN_HOLD_MS        = 300;    /* 与渲染器 IDR hold 同长 */
+ * 所以这里压住音频，等接入窗口过去才放行。 */
 static const ULONGLONG FG_JOIN_HOLD_MAX_MS    = 3000;   /* 兜底：超时不再压音频 */
 /* 接入窗口的放行条件：视频侧已连续送出这么多帧（画面真正跑起来）。用帧数而
  * 不是"距上次视频交付的时间"——后者会被 IDR hold 的 300ms 停顿提前放行（时钟

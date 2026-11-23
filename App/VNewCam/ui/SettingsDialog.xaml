@@ -47,23 +47,6 @@
             <Setter Property="Padding" Value="12,4"/>
         </Style>
 
-        <!-- 下拉框：与输入框（下面的 SettingBox）取同一规格（最小高度 32）。
-             系统默认的下拉框比输入框矮一截，一行里并排明显不齐（"设置里输入框高度
-             不一致"）。这里统一到 32，与"添加摄像头 / 添加麦克风"里的下拉框同高。
-             用 MinHeight 而不是 Height：定死高度时字号/度量一变就会裁掉文字。 -->
-        <Style TargetType="ComboBox">
-            <Setter Property="MinHeight" Value="32"/>
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="Background" Value="White"/>
-            <Setter Property="BorderBrush" Value="#D1D5DB"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
-        </Style>
-        <Style TargetType="ComboBoxItem">
-            <Setter Property="Padding" Value="8,5"/>
-        </Style>
-
         <!-- 输入框：比默认高一点（30，与"添加摄像头"里的输入框一致），
              内容为空时在框内显示浅灰提示 —— 提示文字写在 Tag 上（这些框的 Tag 没有别的用途）。
              模板里必须保留 PART_ContentHost，否则无法录入。 -->
@@ -152,10 +135,6 @@
                            Foreground="{StaticResource TextPrimary}" Margin="12,0,0,14"/>
                 <RadioButton x:Name="NavCommon" Content="常用"
                              Style="{StaticResource NavBtn}" IsChecked="True" Checked="Nav_Checked"/>
-                <RadioButton x:Name="NavCodec" Content="编解码参数"
-                             Style="{StaticResource NavBtn}" Checked="Nav_Checked"/>
-                <RadioButton x:Name="NavDriver" Content="驱动管理"
-                             Style="{StaticResource NavBtn}" Checked="Nav_Checked"/>
                 <RadioButton x:Name="NavAbout" Content="关于本项目"
                              Style="{StaticResource NavBtn}" Checked="Nav_Checked"/>
             </StackPanel>
@@ -169,7 +148,7 @@
                     <!-- DockPanel 里先 Dock=Right 的在最右：所以 关闭 写在前面 → 它在保存右边。
                          两个按钮同尺寸（比原来的 SmallBtn 大）、同颜色 —— 全页按钮统一用主色，
                          灰底容易被当成"禁用"。 -->
-                    <Button x:Name="CloseBtn" DockPanel.Dock="Right" Content="关闭"
+                    <Button DockPanel.Dock="Right" Content="关闭"
                             Style="{StaticResource Btn}"
                             MinWidth="132" Padding="32,10" 
                             Margin="10,0,0,0" Click="CloseBtn_Click"/>
@@ -208,27 +187,15 @@
 
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="首次启动提示" FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextPrimary}"/>
-                                <CheckBox x:Name="RememberPromptBox" Margin="0,6,0,4"
-                                          Content="未安装驱动时不再提示（记住选择）"/>
-                                <TextBlock Text="勾选后，启动时若尚未安装任何驱动，不再弹首次使用提示。"
-                                            Foreground="{StaticResource TextSecondary}"
-                                           TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource Card}">
-                            <StackPanel>
                                 <TextBlock Text="数据目录" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimary}"/>
                                 <TextBlock x:Name="DataDirText"  Margin="0,6,0,6"
                                            Foreground="{StaticResource TextSecondary}"
                                            TextWrapping="Wrap"/>
                                 <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="OpenDataDirBtn" Content="打开数据目录"
+                                    <Button Content="打开数据目录"
                                             Style="{StaticResource SmallBtn}" Click="OpenDataDirBtn_Click"/>
-                                    <Button x:Name="OpenLogBtn" Content="打开日志目录"
+                                    <Button Content="打开日志目录"
                                             Style="{StaticResource SmallBtn}"
                                             Margin="8,0,0,0" Click="OpenLogBtn_Click"/>
                                 </StackPanel>
@@ -236,58 +203,6 @@
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
-
-                <!-- 页：编解码参数 -->
-                <ScrollViewer x:Name="PageCodec" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                    <StackPanel>
-                        <TextBlock Text="编解码参数" FontSize="15" FontWeight="Bold"
-                                   Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
-                        <TextBlock Text="参数均已带默认值（不会留空）。这些参数在“挂载 / 开始播放”时读取，所以改动对下一次挂载生效，不必重启后台。"
-                                    Foreground="{StaticResource TextSecondary}"
-                                   TextWrapping="Wrap" Margin="0,0,0,8"/>
-                        <Button x:Name="ResetCodecBtn" Content="恢复默认值"
-                                Style="{StaticResource SmallBtn}" HorizontalAlignment="Left"
-                                Margin="0,0,0,12" Click="ResetCodecDefaults_Click"/>
-                        <!-- 分组与各行由代码生成（BuildCodecRows），避免 XAML 里堆重复结构 -->
-                        <StackPanel x:Name="CodecPanel"/>
-                    </StackPanel>
-                </ScrollViewer>
-
-                <!-- 页：驱动管理（原独立对话框整体迁入） -->
-                <DockPanel x:Name="PageDriver" Visibility="Collapsed">
-                    <TextBlock DockPanel.Dock="Top" Text="驱动管理" FontSize="15" FontWeight="Bold"
-                               Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
-                    <TextBlock DockPanel.Dock="Top"
-                               Text="USB/IP 驱动（usbip-win2 / UDE）让本机把远端的虚拟摄像头/麦克风识别成真实 USB 设备。微软 WHLK 签名，无需测试签名；安装期间所有 USB 3.0 Hub 会短暂重启。"
-                                Foreground="{StaticResource TextSecondary}"
-                               TextWrapping="Wrap" Margin="0,0,0,12"/>
-
-                    <Border x:Name="ResultPanel" DockPanel.Dock="Bottom" Background="#1E1E1E"
-                            CornerRadius="6" Padding="10,8" Margin="0,8,0,0">
-                        <TextBlock x:Name="ResultText" Text="就绪" FontFamily="Consolas" 
-                                   Foreground="#D4D4D4" TextWrapping="Wrap" MaxHeight="54"/>
-                    </Border>
-
-                    <!-- 安装/卸载进度：仅操作期间显示。安装流程含 3s + 10s 固定等待，
-                         没有这个区域时 UI 会长时间停在“正在安装”，看起来像卡死 -->
-                    <Border x:Name="ProgressPanel" DockPanel.Dock="Bottom" Visibility="Collapsed"
-                            Background="White" BorderBrush="{StaticResource BorderLight}" BorderThickness="1"
-                            CornerRadius="6" Padding="10,8">
-                        <StackPanel>
-                            <TextBlock x:Name="ProgressStepText"  Margin="0,0,0,6"
-                                       Foreground="{StaticResource TextPrimary}"/>
-                            <ProgressBar x:Name="ProgressBar" Height="6" Minimum="0" Maximum="6" Value="0"
-                                         BorderThickness="0" Background="#E5E7EB"
-                                         Foreground="{StaticResource Accent}"/>
-                        </StackPanel>
-                    </Border>
-
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel>
-                            <StackPanel x:Name="CardsPanel"/>
-                        </StackPanel>
-                    </ScrollViewer>
-                </DockPanel>
 
                 <!-- 页：关于本项目 -->
                 <ScrollViewer x:Name="PageAbout" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">

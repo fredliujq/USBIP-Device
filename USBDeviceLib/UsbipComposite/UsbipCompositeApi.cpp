@@ -94,9 +94,6 @@ int UsbipCompProbeFile(const wchar_t* filePath, USBIP_COMP_FILE_INFO* info)
                       descriptor != nullptr ? descriptor->name : nullptr);
     }
 
-    if (format->duration > 0)
-        info->durationMs = static_cast<uint64_t>(format->duration / (AV_TIME_BASE / 1000));
-
     avformat_close_input(&format);
     return (info->hasVideo || info->hasAudio) ? USBIP_COMP_OK
                                               : USBIP_COMP_E_FILE;
@@ -132,11 +129,6 @@ int UsbipCompGetStats(USBIP_COMP_HANDLE handle, USBIP_COMP_STATS* stats)
         return USBIP_COMP_E_INVALID_ARGUMENT;
     static_cast<UsbipCompositeServer*>(handle)->getStats(*stats);
     return USBIP_COMP_OK;
-}
-
-const char* UsbipCompVersion(void)
-{
-    return "usbip-composite 1.0 (UVC + UAC, single composite device)";
 }
 
 } // extern "C"

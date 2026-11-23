@@ -36,7 +36,7 @@ UvcDevice::UvcDevice(Config cfg) : m_cfg(std::move(cfg))
     if (m_cfg.width <= 0)  m_cfg.width = 640;
     if (m_cfg.height <= 0) m_cfg.height = 480;
     if (m_cfg.fps <= 0)    m_cfg.fps = 30;
-    if (m_cfg.name.empty()) m_cfg.name = "VCam Virtual Camera";
+    if (m_cfg.name.empty()) m_cfg.name = "USB/IP Camera";
     // YUY2 (4:2:2) requires an even width: each pair of pixels shares one
     // U/V sample. An odd width corrupts the chroma sampling -> color/geometry
     // artifacts in the client. Force width down to the nearest even value.
@@ -329,12 +329,6 @@ void UvcDevice::buildProbeControl(uint8_t* dst, int mode) const
         put_le32(dst + 18, frameSize);              /* dwMaxVideoFrameSize */
     }
     put_le32(dst + 22, 3072);                       /* dwMaxPayloadTransferSize */
-}
-
-int UvcDevice::parseProbeControl(const uint8_t* src, size_t len)
-{
-    (void)src; (void)len;
-    return 0; /* accept anything */
 }
 
 // ------------------------------------------------------------------

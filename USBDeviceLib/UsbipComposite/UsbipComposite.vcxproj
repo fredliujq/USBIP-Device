@@ -61,7 +61,7 @@
     <ClCompile Include="UsbipCompositeServer.cpp" />
     <ClCompile Include="UsbipCompositeApi.cpp" />
     <!-- 【复用既有的两台单功能设备】不另写描述符：UVC 那份来自 Usbip（摄像头库），
-         UAC 那份已随 UsbipMic 库一起并入本目录（UacDevice.cpp）。在本工程里以本工程的
+         UAC 那份在本目录（UacDevice.cpp）。在本工程里以本工程的
          运行库设置重新编译一份（那两个库用的是各自的设置，混链会撞 CRT）。 -->
     <ClCompile Include="..\Usbip\UvcDevice.cpp" />
     <ClCompile Include="UacDevice.cpp" />

@@ -17,27 +17,21 @@ using VNewCam.Services;
 namespace VNewCam.ViewModels
 {
 
-    /// <summary>主窗口 VM：驱动状态、摄像头列表（核心能力均在本进程内完成）。</summary>
+    /// <summary>主窗口 VM：摄像头列表（核心能力均在本进程内完成）。</summary>
     public sealed class MainViewModel : ObservableObject
     {
         private readonly NativeCore _ipc = new();
         private readonly Dispatcher _ui;
         private readonly DispatcherTimer _statusTimer;
         private bool _statusRefreshing;
-        // 是否成功获取过驱动状态。查询失败时保持 false：驱动列表为空不代表"未安装"。
-        private bool _driverStateKnown;
         // 核心引擎版本号（供"关于"页显示）
         private string? _backendVersion;
 
-        public ObservableCollection<DriverVm> Drivers { get; } = new();
         public ObservableCollection<CameraItemVm> Cameras { get; } = new();
         public ObservableCollection<LogEntryVm> Logs { get; } = new();
 
-        /// <summary>日志面板保留条数。必须 >= 后端 Log.h 的 kMaxLogs（200），
-        /// 否则后端补发的历史日志会被前端截断（两处分属两个进程，无法共享常量）。</summary>
+        /// <summary>日志面板保留条数。</summary>
         private const int kMaxUiLogs = 500;
-
-        public NativeCore Ipc => _ipc;
 
         private string _statusText = "正在初始化...";
         public string StatusText
@@ -46,71 +40,19 @@ namespace VNewCam.ViewModels
             set => Set(ref _statusText, value);
         }
 
-        private bool _backendConnected;
-        public bool BackendConnected
-        {
-            get => _backendConnected;
-            set
-            {
-                if (Set(ref _backendConnected, value))
-                    CommandManager.InvalidateRequerySuggested();
-            }
-        }
-
-        // ---- 引擎运行状态（进程内核心，恒就绪）----
-        private bool _backendRunning;
-        /// <summary>核心引擎是否已就绪（所有能力都在本进程内运行）。</summary>
-        public bool BackendRunning
-        {
-            get => _backendRunning;
-            set
-            {
-                if (Set(ref _backendRunning, value))
-                    OnPropertyChanged(nameof(BackendStatusText));
-            }
-        }
-
-        /// <summary>引擎状态文字。</summary>
-        public string BackendStatusText => BackendRunning ? "引擎就绪" : "引擎未就绪";
-
-        /// <summary>USB/IP 驱动（usbip-win2 / UDE）是否已安装并运行。</summary>
-        private DriverVm? UsbipDriver => Drivers.FirstOrDefault(d =>
-            d.Id.IndexOf("usbip", StringComparison.OrdinalIgnoreCase) >= 0 ||
-            d.Name.IndexOf("usbip", StringComparison.OrdinalIgnoreCase) >= 0);
-        public bool UsbipDriverOk => UsbipDriver is { Installed: true };
-        public string UsbipDriverText
-        {
-            get
-            {
-                var d = UsbipDriver;
-                if (d is null)
-                    return "USB/IP 驱动未知";
-                if (d.Running)
-                    return "USB/IP 驱动 已运行";
-                return d.Installed ? "USB/IP 驱动 已安装" : "USB/IP 驱动 未安装";
-            }
-        }
-
-        public RelayCommand RefreshDriversCommand { get; }
         public RelayCommand RefreshCamerasCommand { get; }
         public RelayCommand RemoveCameraCommand { get; }
         public RelayCommand AttachCameraCommand { get; }
         public RelayCommand DetachCameraCommand { get; }
         public RelayCommand EditCameraCommand { get; }
         public RelayCommand AddCameraCommand { get; }
-        public RelayCommand AddMicCommand { get; }
         public RelayCommand OpenSettingsCommand { get; }
-        public RelayCommand OpenDriverManagerCommand { get; }
         public RelayCommand AboutCommand { get; }
         public RelayCommand ClearLogsCommand { get; }
-        public RelayCommand ToggleBackendCommand { get; }
 
         /// <summary>窗口订阅，弹出对应对话框。</summary>
         public event Action? AddCameraRequested;
-        /// <summary>添加 USB/IP 麦克风：窗口订阅后弹出添加麦克风对话框。</summary>
-        public event Action? AddMicRequested;
         public event Action? OpenSettingsRequested;
-        public event Action? OpenDriverManagerRequested;
         /// <summary>打开设置窗口的"关于本项目"页。</summary>
         public event Action? AboutRequested;
 
@@ -119,10 +61,6 @@ namespace VNewCam.ViewModels
         public string BackendVersionText => "VNewCam v" + (_backendVersion ?? "未知");
         /// <summary>编辑摄像头：窗口订阅后弹出"编辑摄像头"对话框。</summary>
         public event Action<CameraItemVm>? EditCameraRequested;
-        /// <summary>驱动安装/卸载进度：(id, step, total, desc)。驱动管理对话框订阅用于推进进度条。
-        /// 安装流程含 3s + 10s 固定等待，不上报的话 UI 会长时间停在"正在安装"像卡死。</summary>
-        public event Action<string, int, int, string>? DriverProgress;
-
         /// <summary>麦克风音量被外部（Windows 音量滑块）改动：(id)。
         /// 窗口订阅它清掉"上次下发的值"记录 —— 否则用户把界面滑块拖回系统设过的那个值时，
         /// 会被去重逻辑跳过，界面显示与实际增益对不上。
@@ -133,25 +71,21 @@ namespace VNewCam.ViewModels
         {
             _ui = uiDispatcher;
 
-            // 事件驱动：核心引擎主动推送摄像头/驱动/日志变化。
+            // 事件驱动：核心引擎主动推送摄像头/日志变化。
             _ipc.EventReceived += OnEvent;
 
-            RefreshDriversCommand = new RelayCommand(_ => _ = RefreshDriversCommandAsync());
             RefreshCamerasCommand = new RelayCommand(_ => _ = RefreshCamerasCommandAsync());
             ClearLogsCommand = new RelayCommand(_ => Logs.Clear());
             RemoveCameraCommand = new RelayCommand(p => _ = RemoveCameraAsync(p), p => p is int);
             AttachCameraCommand = new RelayCommand(p => _ = AttachCameraAsync(p, true), p => p is int);
             DetachCameraCommand = new RelayCommand(p => _ = AttachCameraAsync(p, false), p => p is int);
             AddCameraCommand = new RelayCommand(_ => AddCameraRequested?.Invoke());
-            AddMicCommand = new RelayCommand(_ => AddMicRequested?.Invoke());
             EditCameraCommand = new RelayCommand(p =>
             {
                 if (p is CameraItemVm c)
                     EditCameraRequested?.Invoke(c);
             }, p => p is CameraItemVm);
             OpenSettingsCommand = new RelayCommand(_ => OpenSettingsRequested?.Invoke());
-            OpenDriverManagerCommand = new RelayCommand(_ => OpenDriverManagerRequested?.Invoke());
-            ToggleBackendCommand = new RelayCommand(_ => _ = ToggleBackendAsync());
             // "关于"改为打开设置窗口的"关于本项目"页：原先弹一个 MessageBox，
             // 里面的版本还是写死的 0.1.0，跟实际版本对不上。
             AboutCommand = new RelayCommand(_ => AboutRequested?.Invoke());
@@ -162,8 +96,6 @@ namespace VNewCam.ViewModels
             _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _statusTimer.Tick += async (_, _) =>
             {
-                // 后台运行指示每拍刷新：被外部杀掉/本 UI 停掉时指示灯同步变红
-                UpdateBackendRunning();
                 if (_statusRefreshing || !_ipc.IsConnected)
                     return;
                 _statusRefreshing = true;
@@ -215,54 +147,17 @@ namespace VNewCam.ViewModels
             return await VerifyBackendAsync();
         }
 
-        /// <summary>引擎在进程内运行，无需重启。保留接口以兼容调用方。</summary>
-        public async Task<bool> RestartBackendAsync()
-        {
-            return await EnsureBackendAsync();
-        }
-
         private void OnConnected()
         {
-            BackendConnected = true;
             StatusText = "就绪";
-            UpdateBackendRunning(force: true);
-        }
-
-        // ------------------------------------------------------------------
-        // 引擎状态（进程内核心，随本程序启动/退出）
-        // ------------------------------------------------------------------
-
-        /// <summary>刷新引擎运行指示（进程内核心已连接即为就绪）。</summary>
-        public void UpdateBackendRunning(bool force = false)
-        {
-            BackendRunning = _ipc.IsConnected;
-        }
-
-        /// <summary>保留接口以兼容调用方；引擎在进程内，初始化即就绪。</summary>
-        private async Task ToggleBackendAsync()
-        {
-            if (!await EnsureBackendAsync())
-                return;
-            await RefreshDriversAsync();
-            await RefreshCamerasAsync();
         }
 
         /// <summary>关闭核心引擎（程序退出时调用）：卸载所有设备并保存配置。</summary>
         public void StopBackend()
         {
             _ipc.Dispose();
-            BackendConnected = false;
             MarkCamerasStatus("idle");
             StatusText = "已停止";
-            UpdateBackendRunning(force: true);
-        }
-
-        /// <summary>手动刷新驱动状态。</summary>
-        private async Task RefreshDriversCommandAsync()
-        {
-            if (!_ipc.IsConnected && !EnsureBackend())
-                return;
-            await RefreshDriversAsync();
         }
 
         private async Task RefreshCamerasCommandAsync()
@@ -270,24 +165,6 @@ namespace VNewCam.ViewModels
             if (!_ipc.IsConnected && !EnsureBackend())
                 return;
             await RefreshCamerasAsync();
-        }
-
-        /// <summary>是否已成功取得过驱动状态（false = 查询失败，不能断言"未安装"）。</summary>
-        public bool DriverStateKnown => _driverStateKnown;
-
-        public async Task<bool> RefreshDriversAsync()
-        {
-            var resp = await _ipc.SendAsync("queryDrivers");
-            if (resp is null)
-                return false;
-            if (resp["result"]?["drivers"] is JsonArray arr)
-            {
-                ApplyDrivers(arr);
-                _driverStateKnown = true;
-                return true;
-            }
-            // 有响应但结构不符（可能连上了行为不同的旧版后端）：视为状态未知
-            return false;
         }
 
         public async Task<bool> RefreshCamerasAsync()
@@ -301,45 +178,7 @@ namespace VNewCam.ViewModels
             return true;
         }
 
-        /// <summary>应用驱动列表（手动刷新/事件共用）。</summary>
-        private void ApplyDrivers(JsonArray arr)
-        {
-            Drivers.Clear();
-            foreach (var d in arr)
-            {
-                if (d is not JsonObject o)
-                    continue;
-                var id = (string)o["id"]!;
-                Drivers.Add(new DriverVm
-                {
-                    Id = id,
-                    Name = (string?)o["name"] ?? "",
-                    Installed = (bool)(o["installed"] ?? false),
-                    Running = (bool)(o["running"] ?? false),
-                });
-            }
-            OnPropertyChanged(nameof(UsbipDriverOk));
-            OnPropertyChanged(nameof(UsbipDriverText));
-            UpdateCameraUsability();
-        }
-
-        /// <summary>根据驱动安装状态刷新摄像头可用性：
-        /// USB/IP 摄像头（含纯麦克风）不依赖本机驱动，恒可用。
-        ///
-        /// 【重要】驱动状态未知（还没查到过 / 列表为空 / 查询失败）时保持原状，不做
-        /// 全量禁用：用户反馈过"改完一个摄像头参数后所有加载按钮一起变灰不能按"。</summary>
-        private void UpdateCameraUsability()
-        {
-            bool any = AnyDriverInstalled;
-            // 状态未知：直接返回，保留各摄像头当前可用性
-            if (!any && (Drivers.Count == 0 || !_driverStateKnown))
-                return;
-
-            foreach (var c in Cameras)
-                c.CanUse = true;
-        }
-
-        /// <summary>组装"本摄像头编码参数"片段（-1 = 跟随全局设置）。
+        /// <summary>组装"本摄像头编码参数"片段（-1 = 用库内默认 95）。
         /// 只剩 MJPEG 画质一项：YUY2 未压缩、不经过编码器，没有可调项。</summary>
         private static JsonObject CamCodecJson(int mjpegQuality)
             => new()
@@ -347,7 +186,7 @@ namespace VNewCam.ViewModels
                 ["mjpegQuality"] = mjpegQuality,
             };
 
-        /// <summary>读取摄像头自带的编码参数（-1 = 跟随全局设置）。</summary>
+        /// <summary>读取摄像头自带的编码参数（-1 = 用库内默认）。</summary>
         private static void ApplyCamCodec(CameraItemVm vm, JsonObject o)
         {
             if (o["codec"] is not JsonObject cc)
@@ -379,7 +218,6 @@ namespace VNewCam.ViewModels
                     existing.Format     = (string?)o["format"] ?? existing.Format;
                     existing.UsbVersion = (string?)o["usbVersion"] ?? existing.UsbVersion;
                     existing.UvcVersion = (string?)o["uvcVersion"] ?? existing.UvcVersion;
-                    existing.Driver     = (string?)o["driver"] ?? existing.Driver;
                     existing.VideoPaths = ParseVideoPaths(o);
                     ApplyCamCodec(existing, o);
                     // 虚拟麦克风（UAC）：是否启用 + 采样率 / 声道
@@ -414,7 +252,6 @@ namespace VNewCam.ViewModels
                     Format = (string?)o["format"] ?? "yuy2",
                     UsbVersion = (string?)o["usbVersion"] ?? "",
                     UvcVersion = (string?)o["uvcVersion"] ?? "",
-                    Driver = (string?)o["driver"] ?? "auto",
                     VideoPaths = ParseVideoPaths(o),
                     AudioEnabled = (bool)(o["audioEnabled"] ?? false),
                     AudioRate = (int)(o["audioRate"] ?? 48000),
@@ -434,8 +271,6 @@ namespace VNewCam.ViewModels
                 if (!seen.Contains(Cameras[i].Id))
                     Cameras.RemoveAt(i);
             }
-            // 新添加的摄像头也要按驱动状态刷新可用性
-            UpdateCameraUsability();
         }
 
         /// <summary>从摄像头 JSON 取视频文件播放列表。
@@ -474,8 +309,7 @@ namespace VNewCam.ViewModels
 
         /// <summary>新增摄像头。
         /// format 只有 "yuy2" / "mjpeg" 两种（后端会按同一规则收敛）。
-        /// mjpegQuality 是本摄像头【独立】的 MJPEG 画质，传 -1 表示跟随全局
-        /// （设置 → 编解码参数）。</summary>
+        /// mjpegQuality 是本摄像头【独立】的 MJPEG 画质，传 -1 表示用库内默认 95。</summary>
         public async Task<int> AddCameraAsync(string type, string name, int w, int h, int fps,
                                               IReadOnlyList<string> videoPaths, string format,
                                               string usbVersion, string uvcVersion,
@@ -691,8 +525,8 @@ namespace VNewCam.ViewModels
             try
             {
                 // 与 Add / Update / Remove 同规则：断线先重连，再检查应答。
-                // 少了这两步，挂载失败（驱动未安装、16 个端口占满、驱动拒绝）时
-                // 界面完全没有反馈，用户只能看到状态列变成"错误"却不知道为什么。
+                // 少了这两步，挂载失败（端口占用、被拒绝等）时界面完全没有反馈，
+                // 用户只能看到状态列变成"错误"却不知道为什么。
                 if (!_ipc.IsConnected && !await EnsureBackendAsync())
                 {
                     StatusText = $"{verb}失败：引擎未就绪";
@@ -730,16 +564,6 @@ namespace VNewCam.ViewModels
                         if (evt["list"] is JsonArray cams)
                             ApplyCameras(cams);
                         break;
-                    case "driverState":
-                        if (evt["drivers"] is JsonArray drv)
-                            ApplyDrivers(drv);
-                        break;
-                    case "driverProgress":
-                        DriverProgress?.Invoke((string?)evt["id"] ?? "",
-                                               evt["step"]?.GetValue<int>() ?? 0,
-                                               evt["total"]?.GetValue<int>() ?? 0,
-                                               (string?)evt["desc"] ?? "");
-                        break;
                     // 麦克风音量被"系统音量滑块"改动：直接同步到列表滑块（界面跟着动）。
                     // 高频改动已由设备库内合并（每个值不再逐条推上来），这里不必节流。
                     // 程序性赋值不会回发 setMicVolume（见 MainWindow），不会形成回环。
@@ -770,7 +594,6 @@ namespace VNewCam.ViewModels
                                 Logs.RemoveAt(0);
                         }
                         break;
-                    // serverState：M4 网络服务器开关事件，暂不处理
                 }
             });
         }
@@ -784,89 +607,8 @@ namespace VNewCam.ViewModels
         }
 
         // ------------------------------------------------------------------
-        // M2：驱动安装 / 卸载 / 测试签名 / 配置
+        // 配置
         // ------------------------------------------------------------------
-
-        /// <summary>安装指定驱动（usbip-win2）。</summary>
-        public async Task<(bool ok, string error)> InstallDriverAsync(string id)
-        {
-            var resp = await _ipc.SendAsync("installDriver",
-                                            new JsonObject { ["driver"] = id }, 30000);
-            if (resp is null)
-                return (false, "引擎未就绪");
-            // 后端失败时回 {ok:false, error:"..."}（顶层 error，无 result 字段）；
-            // 成功时回 {ok:true, result:{ok:true}}。两种形态都兼容。
-            var errNode = resp["error"] ?? resp["result"]?["error"];
-            if (errNode is not null)
-                return (false, (string?)errNode ?? "安装失败");
-            var r = resp["result"] as JsonObject;
-            if (r is not null && (bool)(r["ok"] ?? false))
-            {
-                await RefreshDriversAsync();
-                return (true, "");
-            }
-            return (false, "安装失败");
-        }
-
-        /// <summary>卸载指定驱动。</summary>
-        public async Task<(bool ok, string error)> UninstallDriverAsync(string id)
-        {
-            var resp = await _ipc.SendAsync("uninstallDriver",
-                                            new JsonObject { ["driver"] = id }, 30000);
-            if (resp is null)
-                return (false, "引擎未就绪");
-            var errNode = resp["error"] ?? resp["result"]?["error"];
-            if (errNode is not null)
-                return (false, (string?)errNode ?? "卸载失败");
-            var r = resp["result"] as JsonObject;
-            if (r is not null && (bool)(r["ok"] ?? false))
-            {
-                await RefreshDriversAsync();
-                return (true, "");
-            }
-            return (false, "卸载失败");
-        }
-
-        /// <summary>查询测试签名状态。查询失败与"确实没开"都返回 false。</summary>
-        public async Task<bool> CheckTestSigningAsync()
-        {
-            var resp = await _ipc.SendAsync("checkTestSigning");
-            return resp?["result"]?["enabled"]?.GetValue<bool>() ?? false;
-        }
-
-        /// <summary>开启测试签名并重启（重启后续跑安装 driver）。</summary>
-        public async Task<(bool ok, string error)> EnableTestSigningAndRebootAsync(string driver)
-        {
-            var resp = await _ipc.SendAsync("enableTestSigningAndReboot",
-                                            new JsonObject { ["driver"] = driver }, 10000);
-            if (resp is null)
-                return (false, "引擎未就绪");
-            var r = resp["result"] as JsonObject;
-            if (r is not null && (bool)(r["rebooting"] ?? false))
-                return (true, "");
-            // 失败时走顶层 {"ok":false,"error":...}，result 为空 —— 旧代码只读
-            // r?["error"]，恒为 null，于是永远显示"开启测试签名失败"。而实际状态可能
-            // 是"测试签名已写入 BCD，只是重启没发起成功"，此时用户该做的是手动重启，
-            // 而不是再来一次（再来一次反而可能重复改 BCD）。
-            var errNode = (string?)resp["error"] ?? (string?)r?["error"];
-            return (false, errNode ?? "开启测试签名失败");
-        }
-
-        /// <summary>读取首启提示"记住选择"状态。</summary>
-        public async Task<bool> GetDriverPromptRememberedAsync()
-        {
-            var resp = await _ipc.SendAsync("getConfig");
-            return resp?["result"]?["driverPromptRemembered"]?.GetValue<bool>() ?? false;
-        }
-
-        public async Task SetDriverPromptRememberedAsync(bool v)
-        {
-            await _ipc.SendAsync("setConfig",
-                                 new JsonObject { ["driverPromptRemembered"] = v });
-        }
-
-        /// <summary>是否已装任一驱动（本地/网络摄像头可用）。</summary>
-        public bool AnyDriverInstalled => Drivers.Any(d => d.Installed);
 
         /// <summary>读取完整配置（getConfig 的 result 原样返回）。失败返回 null。</summary>
         public async Task<JsonObject?> GetConfigAsync()
@@ -886,12 +628,7 @@ namespace VNewCam.ViewModels
                 return (false, (string?)errNode ?? "保存失败");
             var r = resp["result"] as JsonObject;
             bool ok = (bool)(r?["saved"] ?? false);
-            // 端口只在服务器【创建】时读取：已经在跑的服务器不会改用新端口。
-            // 以前界面一律显示"已保存"，用户以为改完就生效。
-            string? hint = (bool)(r?["serverPortPending"] ?? false)
-                ? "端口已保存，但正在运行的 USB/IP 服务器仍在使用旧端口 —— 需要停止后再启动服务器才会生效。"
-                : null;
-            return (ok, hint);
+            return (ok, null);
         }
     }
 }

@@ -51,8 +51,7 @@
   </Target>
 
   <!-- 核心库 VNewCamCore.dll + 其依赖 DLL 复制：Build/Publish 后复制到输出目录。
-       核心输出固定为 ..\build\backend\$(Configuration)\（见 vcxproj OutDir）。
-       驱动包资源【不做自动拷贝】：由部署时手工放到 <exe>\drivers\<id>\。 -->
+       核心输出固定为 ..\build\backend\$(Configuration)\（见 vcxproj OutDir）。 -->
   <ItemGroup>
     <_BackendBin Include="..\build\backend\$(Configuration)\VNewCamCore.dll" Condition="Exists('..\build\backend\$(Configuration)\VNewCamCore.dll')" />
     <_BackendBin Include="..\build\backend\Release\VNewCamCore.dll" Condition="!Exists('..\build\backend\$(Configuration)\VNewCamCore.dll')&#xD;&#xA;                            and Exists('..\build\backend\Release\VNewCamCore.dll')" />

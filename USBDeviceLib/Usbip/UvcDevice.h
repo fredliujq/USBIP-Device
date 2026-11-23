@@ -27,7 +27,7 @@
 class UvcDevice {
 public:
     struct Config {
-        std::string name    = "VCam Virtual Camera";
+        std::string name    = "USB/IP Camera";
         int         width   = 640;
         int         height  = 480;
         int         fps     = 30;
@@ -36,10 +36,7 @@ public:
         uint16_t    bcdDevice = 0x0000;
         uint32_t    speed   = 3;            // USB_SPEED_HIGH
         std::string serial  = "";           // optional iSerial
-        int         serialIdx = 0;          // per-device serial desc index (0=none)
-        bool        pidExplicit = false;    // true if the caller set idProduct explicitly
         std::string format = "yuy2";        // "yuy2" / "mjpeg"
-        std::string videoPath = "";         // optional local video file to play
     };
 
     explicit UvcDevice(Config cfg = {});
@@ -53,11 +50,6 @@ public:
     size_t cfgDescriptorLen() const        { return m_cfgDesc.size(); }
     const uint8_t* stringDescriptor(uint8_t idx) const;
     size_t stringDescriptorLen(uint8_t idx) const;
-
-    // Video stream geometry.
-    int width()  const { return m_cfg.width; }
-    int height() const { return m_cfg.height; }
-    int fps()    const { return m_cfg.fps; }
 
     // ---- URB-phase ep0 handling ----
     // setup: 8-byte SETUP packet. For IN transfers fills outData;
@@ -90,5 +82,4 @@ private:
     // mode: 0=MIN 1=MAX 2=DEF 3=CUR 4=RES.
     enum { PROBE_MIN = 0, PROBE_MAX = 1, PROBE_DEF = 2, PROBE_CUR = 3, PROBE_RES = 4 };
     void buildProbeControl(uint8_t* dst, int mode) const;
-    static int  parseProbeControl(const uint8_t* src, size_t len);
 };

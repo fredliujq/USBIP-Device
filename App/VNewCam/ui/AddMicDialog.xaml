@@ -134,7 +134,7 @@
                 <TextBlock Text="音源文件（可选，留空 = 库内 440Hz 测试音）"
                            Style="{StaticResource FieldLabel}" Margin="0,12,0,4"/>
                 <DockPanel>
-                    <Button x:Name="BrowseBtn" DockPanel.Dock="Right" Content="浏览..." Padding="14,5"
+                    <Button DockPanel.Dock="Right" Content="浏览..." Padding="14,5"
                             MinHeight="32" Margin="8,0,0,0" Click="OnBrowseAudio"
                             Style="{StaticResource SecondaryButton}"/>
                     <TextBox x:Name="AudioBox" Style="{StaticResource HintBox}"

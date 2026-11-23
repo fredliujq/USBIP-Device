@@ -8,15 +8,13 @@
 class UacDevice {
 public:
     struct Config {
-        std::string name = "QV USB/IP Virtual Microphone";
+        std::string name = "VNewCam USB/IP Microphone";
         uint32_t sampleRate = 48000;
         uint8_t channels = 1;
-        uint8_t bitsPerSample = 16;
         uint16_t idVendor = 0xBB20;
         uint16_t idProduct = 0xCC20;
         uint16_t bcdDevice = 0x0100;
-        uint32_t speed = 3;
-        int initialVolumePercent = 100;
+            int initialVolumePercent = 100;
         /* 音频功能的首接口号。独立麦克风恒为 0（与既有实现逐字节一致）；
          * 复合设备里视频占了 0/1，音频从 2 起，故生成描述符时整体平移。
          * 【只影响描述符，不影响 handleSetup】SETUP 里的接口号一律是"相对
@@ -45,12 +43,8 @@ public:
                     size_t outputCapacity, size_t* outputLength);
 
     uint32_t maxPacketBytes() const;
-    uint32_t nextPacketBytes();
     uint32_t blockAlign() const;
-    int alternateSetting() const { return m_alternateSetting; }
-    int volumePercent() const;
     double gain() const;
-    bool muted() const { return m_muted; }
     void resetPacketClock();
 
 private:

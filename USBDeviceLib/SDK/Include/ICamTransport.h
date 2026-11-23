@@ -37,20 +37,12 @@ struct CamConfig {
 
     // MJPEG 质量 1..100。0 = 交给库内自动决定（按分辨率分档：分辨率越大越保守，
     // 以保证单帧塞得进一个 ISO URB）。>0 则直接用该值，分档不再生效。
-    // 由 backend 从配置（CodecCfg::mjpegQuality）填入，不要再写死在引擎里。
+    // 由 backend 从每摄像头配置填入，不要再写死在引擎里。
     int mjpegQuality = 0;
 
-    // ---- 编解码参数：全部由 backend 从配置（CodecCfg）显式填入 ----
+    // ---- 编解码参数：由 backend 显式填入 ----
     // 引擎不读 VCAM_* 环境变量，参数一律显式传入。
-    // 只有 MJPEG 有编码参数（mjpegQuality，见上）。H.264 / H.265 编码与直通已整体
-    // 删除，原来那些 GOP / CRF / 码率 / 落盘字段一并移除。
-    int idrHoldMs     = -1;   // 开流后重复推首帧的时长：<0 = 库内默认 300ms；0 = 关闭
-    int idrBurstMs    = -1;   // 开流后密集 IDR 窗口：<0 = 库内默认 3000ms；0 = 关闭
-    int pushPeriodPct = 0;    // 推帧周期百分比：0 = 100（精确帧周期）
-
-    // 预留：库内当前恒按 0 处理（预读要求文件句柄随挂载常驻，与"文件随播放
-    // 启停"的既有行为冲突）。保留字段以便后续需要零开流延迟时补齐。
-    int prebufferFrames = 0;
+    // 编码参数只有 mjpegQuality（见上）。
 
     // ---- 虚拟麦克风（UAC，可选）----
     // 仅本地（复合设备）使用：audioEnabled=1 时额外挂一台 CC20 音频设备，

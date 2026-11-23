@@ -1,16 +1,14 @@
-﻿/* VideoFileSource.cpp —— 视频文件源插件实现（声明见 VideoFileSource.h）
+﻿/* CompositeSource - 复合设备的视频/音频源
  * 节奏规则：麦克风不开 → 视频按墙钟自走（音频解了即丢）；
  * 麦克风交付 → 以音频已播位置为主时钟，音频从当前位置接上。
  */
 #include "CompositeSource.h"
-#include <tchar.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
 
-/* 诊断日志：走库内统一日志出口（VCamLogLine）—— 不再是移植来源那个写死路径的
- * 临时文件实现。注册了 sink 就进宿主日志，否则进调试输出。 */
+/* 诊断日志：走库内统一日志出口（VCamLogLine）。 */
 #define SrcLog VCamLogLine
 
 extern "C" {
@@ -19,26 +17,6 @@ extern "C" {
 #include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
-}
-
-static std::string WideToUtf8(const std::wstring &w)
-{
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-    std::string s(n, 0);
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-static int MapCodecId(AVCodecID id)
-{
-    switch (id) {
-    case AV_CODEC_ID_MJPEG: return FgCodec_MJPEG;
-    case AV_CODEC_ID_AAC:   return FgCodec_AAC;
-    case AV_CODEC_ID_MP2:   return FgCodec_MP2;
-    case AV_CODEC_ID_MP3:   return FgCodec_MP3;
-    default:                return FgCodec_None;
-    }
 }
 
 /* ==================== FgRing ==================== */
@@ -96,16 +74,15 @@ CCompositeSource::CCompositeSource()
     sws = nullptr; swr = nullptr;
     swrDirty = true; swsW = 0; swsH = 0; swsFmt = -1;
     swsOW = 0; swsOH = 0; swsDW = 0; swsDH = 0; m_decOutW = 0; m_decOutH = 0;
-    codecV = codecA = 0;
     m_audioPendPos = 0;
-    quit = false; paused = false;
+    quit = false;
     baseUs = 0; fileDurationUs = 0; loopOffsetUs = 0;
     m_paceLastUs = -1;
     m_audioPlayedUs = 0; m_micActive = false;
     m_lastAudioDeliveredMs = 0; m_lastDecodedAudioUs = 0;
     m_lastVideoDeliveredMs = 0; m_audioAnchorPending = false;
     m_audioSilenceUs = 0; m_playStartMs = 0;
-    m_lastPopPtsUs = 0; m_lastPopDtsUs = 0; m_wasActive = false;
+    m_lastPopDtsUs = 0; m_wasActive = false;
 }
 
 CCompositeSource::~CCompositeSource()
@@ -116,25 +93,12 @@ CCompositeSource::~CCompositeSource()
 
 void CCompositeSource::GetOutVideoHeader(FgVideoHeader &h) { h = m_outVideo; }
 void CCompositeSource::SetOutVideoHeader(const FgVideoHeader &h) { m_outVideo = h; }
-void CCompositeSource::GetAudioPara(int &r, int &c, int &b)
-{ r = m_audioPara.iSamples; c = m_audioPara.iChannels; b = m_audioPara.iBits; }
 void CCompositeSource::SetAudioPara(int r, int c, int b)
 { m_audioPara.iSamples = r; m_audioPara.iChannels = c; m_audioPara.iBits = b; swrDirty = true; }
-void CCompositeSource::SetPaused(bool p) { paused = p; }
-bool CCompositeSource::IsPaused() const { return paused; }
-int  CCompositeSource::DurationMs() const { return (int)(fileDurationUs / 1000); }
 
 int CCompositeSource::OpenFile(const char *utf8)
 {
     if (utf8 == nullptr || utf8[0] == '\0') return 0;
-    /* 记住路径：composite_start() 不带 URL，靠它重新打开（见 StartPlay 的说明） */
-    {
-        const int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
-        std::wstring w((size_t)(n > 0 ? n : 1), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, utf8, -1, &w[0], n);
-        if (!w.empty() && w.back() == L'\0') w.pop_back();
-        m_strURL = w;
-    }
     if (avformat_open_input(&fmt, utf8, nullptr, nullptr) != 0) return 0;
     if (avformat_find_stream_info(fmt, nullptr) < 0) return 0;
 
@@ -145,7 +109,6 @@ int CCompositeSource::OpenFile(const char *utf8)
     long long vStart = 0, aStart = 0;
     if (vIdx >= 0) {
         AVStream *vs = fmt->streams[vIdx];
-        codecV = MapCodecId(vs->codecpar->codec_id);
         vStart = av_rescale_q(vs->start_time != AV_NOPTS_VALUE ? vs->start_time : 0,
                               vs->time_base, { 1, FG_US_PER_SEC });
         {
@@ -163,11 +126,8 @@ int CCompositeSource::OpenFile(const char *utf8)
     }
     if (aIdx >= 0) {
         AVStream *as = fmt->streams[aIdx];
-        codecA = MapCodecId(as->codecpar->codec_id);
         aStart = av_rescale_q(as->start_time != AV_NOPTS_VALUE ? as->start_time : 0,
                               as->time_base, { 1, FG_US_PER_SEC });
-    } else {
-        codecA = FgCodec_None;
     }
     baseUs = (vStart < ((aIdx >= 0) ? aStart : vStart)) ? vStart : ((aIdx >= 0) ? aStart : vStart);
     if (fmt->duration > 0) fileDurationUs = fmt->duration;
@@ -434,8 +394,6 @@ void CCompositeSource::DecodeLoop()
      * 按 PTS 节流会把乱序回退误判成 seek 反复重锚 → 节流失效快进。 */
     using clock = std::chrono::steady_clock;
     while (!quit) {
-        if (paused) { Sleep(50); m_paceLastUs = -1; continue; }
-
         /* 列表从空变成有文件（运行期补上文件 / 热替换）：打开首个，切到文件模式。
          * 少了这一步会一直出彩条 —— 源线程原来的判断只在开播那一刻做过一次。 */
         if (HasVideo() && fmt == nullptr) {
@@ -620,8 +578,7 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
      * 充当，B 帧使它在帧间乱序回退（实测 100ms+ > 80ms 阈值）——按帧判定会因
      * 回退误武装"等关键帧"，黑屏一个 GOP 且跳变后画面恒定领先音频（永久不同步）。 */
     const long long vCur = m_vCursorUs;
-    /* 【聚合诊断】逐帧 [vdrop]/[vhold]/[vstarve] 已移除（会刷爆日志），改为
-     * 5 秒汇总一条，只在实际发生时打印。
+    /* 【聚合诊断】丢帧/等待/饿帧 5 秒汇总一条，只在实际发生时打印。
      * 【如实区分两种"环空"】插帧补齐 = 产帧不足，用上一帧重复顶上（流不断，画面
      * 内容帧率略低）；真无帧可送 = 连插帧缓存都没有（真断帧）。额外打印
      * "音钟-画面"与"视频环"长度，便于定位"丢帧=0 但持续饿帧"这类游标记死。 */
@@ -629,11 +586,11 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         const ULONGLONG nowT = GetTickCount64();
         if (m_vLogWinMs == 0) m_vLogWinMs = nowT;
         if (nowT - m_vLogWinMs >= 5000) {
-            if (m_vDropCnt || m_vHoldCnt || m_vStarveCnt || m_vRepeatCnt)
-                SrcLog("[v-dbg] 5s: 丢帧=%d hold=%d 无帧可送=%d 插帧补齐=%d ｜ 音钟-画面=%lldms 视频环=%d\n",
-                       m_vDropCnt, m_vHoldCnt, m_vStarveCnt, m_vRepeatCnt,
+            if (m_vDropCnt || m_vStarveCnt || m_vRepeatCnt)
+                SrcLog("[v-dbg] 5s: 丢帧=%d 无帧可送=%d 插帧补齐=%d ｜ 音钟-画面=%lldms 视频环=%d\n",
+                       m_vDropCnt, m_vStarveCnt, m_vRepeatCnt,
                        (audioUs - vCur) / 1000, (int)m_qVideo.Size());
-            m_vDropCnt = 0; m_vHoldCnt = 0; m_vStarveCnt = 0; m_vRepeatCnt = 0;
+            m_vDropCnt = 0; m_vStarveCnt = 0; m_vRepeatCnt = 0;
             m_vLogWinMs = nowT;
         }
     }
@@ -698,7 +655,6 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         h.iFlags    = f->bKey ? FG_FRAME_FLAG_KEY : 0;
         h.iWidth    = f->w ? f->w : base.iWidth;
         h.iHeight   = f->h ? f->h : base.iHeight;
-        m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
         if (m_vCursorInit) { if (f->dtsUs > m_vCursorUs) m_vCursorUs = f->dtsUs; }
         else { m_vCursorUs = f->dtsUs; m_vCursorInit = true; }   /* 会话首帧：游标初始化到文件时间线 */
@@ -748,7 +704,6 @@ int CCompositeSource::FillVideo(BYTE *pBuffer, int &iBufferLen, FgVideoHeader &h
         h.iFlags    = encKey ? FG_FRAME_FLAG_KEY : 0;
         h.iWidth    = f->w ? f->w : base.iWidth;
         h.iHeight   = f->h ? f->h : base.iHeight;
-        m_lastPopPtsUs.store(f->ptsUs, std::memory_order_relaxed);
         m_lastPopDtsUs.store(f->dtsUs, std::memory_order_relaxed);
         if (m_vCursorInit) { if (f->dtsUs > m_vCursorUs) m_vCursorUs = f->dtsUs; }
         else { m_vCursorUs = f->dtsUs; m_vCursorInit = true; }   /* 会话首帧：游标初始化到文件时间线 */
@@ -994,50 +949,16 @@ int CCompositeSource::FillAudio(BYTE *pBuffer, int &iBufferLen)
     return (take > 0) ? 1 : 0;
 }
 
-int CCompositeSource::CurPosMs()
-{
-    return (int)(m_lastPopPtsUs.load(std::memory_order_relaxed) / 1000);
-}
-
-void CCompositeSource::SeekMs(int iMs)
-{
-    if (fmt == nullptr || vIdx < 0) return;
-    AVStream *vs = fmt->streams[vIdx];
-    int64_t ts = av_rescale_q((int64_t)iMs * 1000 + baseUs, { 1, FG_US_PER_SEC }, vs->time_base);
-    av_seek_frame(fmt, vIdx, ts, AVSEEK_FLAG_BACKWARD);
-    m_qVideo.Clear(); m_qAudio.Clear();
-    {
-        std::lock_guard<std::mutex> lk(m_audMx);
-        m_audioPend.clear(); m_audioPendPos = 0;
-    }
-    m_audioPlayedUs.store((long long)iMs * 1000, std::memory_order_relaxed); /* 主时钟随 seek */
-    m_vCursorUs = (long long)iMs * 1000;                 /* 画面游标随 seek 重建 */
-    m_vCursorInit = true;
-    m_paceLastUs = -1;                                   /* 节流锚点随 seek 重建 */
-    loopOffsetUs = 0;
-}
-
-int CCompositeSource::StartPlay(const wchar_t *strURL)
+int CCompositeSource::StartPlay()
 {
     StopPlay();
-    if (strURL != nullptr && strURL[0] != L'\0') {
-        m_strURL = strURL;
-        /* 显式给了 URL = 单文件列表（覆盖之前的列表） */
-        const std::string u8 = WideToUtf8(m_strURL);
-        const char *one[1] = { u8.c_str() };
-        SetPlaylist(one, 1);
-    }
-    /* 【没有 ini 持久化】移植来源这里会从 PluginConfig\VideoFileSource.ini 恢复
-     * 上次选择，那是 FilterGraph 插件的属性机制；本库的文件路径由 composite_open()
-     * / composite_set_playlist() 传入并记在 m_paths，不再读写任何 ini。
-     * 注意：列表为空【不是】失败 —— 那就是彩条模式（未配视频文件的回退画面）。 */
+    /* 列表为空【不是】失败 —— 那就是彩条模式（未配视频文件的回退画面）。 */
 
     /* 【每次开播彻底复位播放态】主时钟 / 同步基准 / 节拍锚点若留着上一轮的值，
      * 重新开播时文件时间戳回到 0，而时钟还停在上一轮的几十秒 —— 视频帧会被整段
      * 判成"落后帧"丢掉（黑屏数秒），音频主时钟也对不上，表现为不同步。真实产品是"连上摄像头才开播、断开就关流关文件"，每次开播都必须
      * 是干净起点。 */
     m_audioPlayedUs.store(0, std::memory_order_relaxed);
-    m_lastPopPtsUs.store(0, std::memory_order_relaxed);
     m_lastPopDtsUs.store(0, std::memory_order_relaxed);
     m_lastVideoDeliveredMs.store(0, std::memory_order_relaxed);
     m_playStartMs.store(GetTickCount64(), std::memory_order_relaxed);
@@ -1084,18 +1005,6 @@ int CCompositeSource::StartPlay(const wchar_t *strURL)
     /* 【会话重建护栏解除】新会话已就绪（解码线程在跑），此后麦克风的开播边沿
      * 才允许走开麦对齐 —— 那时 lp/dec/环 都是本会话的干净状态。 */
     m_sessionSwitching.store(false, std::memory_order_relaxed);
-    return 1;
-}
-
-/* 【只准备、不开播】记住要播的文件（OpenFile 已写进 m_strURL），但不打开文件、
- * 不起解码线程 —— 真正开播由"主机打开摄像头"驱动（见 CCompositeSink::Loop 里
- * 对 hostOpen 边沿的处理）。语义 = "打开摄像头才开始播放"。
- * 返回 1 表示已具备开播条件。 */
-
-int CCompositeSource::PreparePlay()
-{
-    /* 有文件播文件、没文件出彩条 —— 两者都算"就绪"（与 Camera 库一致：
-     * 未配视频文件不是错误，而是彩条源）。 */
     return 1;
 }
 
@@ -1254,8 +1163,7 @@ static FgVideoHeader CompHeaderToInternal(const COMP_VIDEO_HEADER* in)
 composite_source_t* composite_open(const char* path)
 {
     CCompositeSource* s = new CCompositeSource();
-    /* path 为空 = 彩条模式（未配视频文件的回退画面）—— 不是失败，
-     * 之后还可以用 composite_set_playlist 补上文件列表。 */
+    /* path 为空 = 彩条模式（未配视频文件的回退画面）—— 不是失败。 */
     if (path != nullptr && path[0] != '\0') {
         if (!s->OpenFile(path)) {
             delete s;
@@ -1281,12 +1189,6 @@ void composite_set_video_out(composite_source_t* p, int w, int h, int fps, int f
     s->SetOutVideoHeader(hd);
 }
 
-void composite_set_playlist(composite_source_t* p, const char* const* pathsUtf8, int count)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    if (s != nullptr) s->SetPlaylist(pathsUtf8, count);
-}
-
 
 void composite_set_mjpeg_quality(composite_source_t* p, int quality)
 {
@@ -1300,24 +1202,14 @@ void composite_set_audio_out(composite_source_t* p, int rate, int channels)
     if (s != nullptr) s->SetAudioPara(rate, channels > 0 ? channels : 2, 16);
 }
 
-void composite_get_video_out(composite_source_t* p, COMP_VIDEO_HEADER* h)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    if (s == nullptr) return;
-    FgVideoHeader hd{};
-    s->GetOutVideoHeader(hd);
-    CompHeaderFromInternal(hd, h);
-}
-
+/* 【打开摄像头才开始播放】composite_start 只做准备工作，真正开播由"主机打开
+ * 摄像头"驱动：摄像头状态回调置 m_sink 的 hostOpen，推流线程按它的边沿调
+ * StartPlay / StopPlay。 */
 int composite_start(composite_source_t* p)
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
     if (s == nullptr) return 0;
-    /* 【打开摄像头才开始播放】这里只准备（记住要播的文件、参数），不打开文件、
-     * 不起解码线程 —— 真正开播由"主机打开摄像头"驱动：摄像头状态回调置
-     * m_sink 的 hostOpen，推流线程按它的边沿调 StartPlay / StopPlay。
-     * 这样播放器的生命周期与摄像头一致：打开就播、关掉就停。 */
-    return s->PreparePlay();
+    return 1;
 }
 
 /* ---- 开播 / 停播（USB/IP 复合设备的推流侧用，见 SDK 头的说明）----
@@ -1327,7 +1219,7 @@ int composite_start(composite_source_t* p)
 int composite_start_play(composite_source_t* p)
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    return (s != nullptr) ? s->StartPlay(nullptr) : 0;
+    return (s != nullptr) ? s->StartPlay() : 0;
 }
 
 void composite_stop_play(composite_source_t* p)
@@ -1340,32 +1232,6 @@ void composite_stop(composite_source_t* p)
 {
     CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
     if (s != nullptr) s->StopPlay();
-}
-
-void composite_pause(composite_source_t* p, int bPause)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    if (s != nullptr) s->SetPaused(bPause != 0);
-}
-
-int composite_seek_ms(composite_source_t* p, int ms)
-{
-    CCompositeSource* s = reinterpret_cast<CCompositeSource*>(p);
-    if (s == nullptr) return 0;
-    s->SeekMs(ms);
-    return 1;
-}
-
-int composite_duration_ms(const composite_source_t* p)
-{
-    const CCompositeSource* s = reinterpret_cast<const CCompositeSource*>(p);
-    return (s != nullptr) ? s->DurationMs() : 0;
-}
-
-int composite_pos_ms(const composite_source_t* p)
-{
-    CCompositeSource* s = const_cast<CCompositeSource*>(reinterpret_cast<const CCompositeSource*>(p));
-    return (s != nullptr) ? s->CurPosMs() : 0;
 }
 
 int composite_get_video(composite_source_t* p, uint8_t* buf, int cap, COMP_VIDEO_HEADER* hdr)

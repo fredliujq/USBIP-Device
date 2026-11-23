@@ -182,7 +182,7 @@ void UsbipCompositeDevice::buildStringDescriptors()
      * 音频格式，换一个采样率/分辨率不同的文件却用同一个序列号时，主机仍按
      * 上次缓存的格式来问，表现为"新参数不生效 / WASAPI 打不开"。 */
     buildUtf16Descriptor(m_serialDescriptor,
-        "USBIPCOMP-" + std::to_string(m_config.uvc.width) + "x" +
+        "VNCAM-" + std::to_string(m_config.uvc.width) + "x" +
         std::to_string(m_config.uvc.height) + "-" +
         std::to_string(m_config.uac.sampleRate) + "-" +
         std::to_string(m_config.uac.channels));

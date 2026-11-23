@@ -58,9 +58,6 @@ packages/
 # 需要时自己留在本地用，仓库不跟踪、也不提交。
 /H264UVCTranscoder/
 
-# ---- Win7 compat test tree (VS2019/v142 build + run outputs), local only, not tracked ----
-/QVDEviceAll/VS2019/
-
 # ---- 临时诊断目录（日志/媒体样本/临时工具，不入仓）----
 .tmp_v/
 
@@ -72,3 +69,7 @@ packages/
 
 # ---- 第三方依赖（ffmpeg 头文件/导入库等），本地磁盘自带，不入库 ----
 /USBDeviceLib/third_party/
+/VNewCamBackend.sln
+/USBDeviceLib/UsbipComposite.sln
+/USBDeviceLib/USBDevice.sln
+/VNewCamBackend.sln

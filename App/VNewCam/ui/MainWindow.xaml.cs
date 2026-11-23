@@ -23,7 +23,7 @@ namespace VNewCam
     {
         private readonly MainViewModel _vm;
 
-        // ---- 麦克风音量滑块（RowDetails）----
+        // ---- 麦克风音量滑块（操作列的弹层）----
         // 只把【用户交互】引起的值变化下发给后端：拖 Thumb（DragStarted→DragCompleted）
         // 或点轨道跳转（MouseDown→ValueChanged）。程序性设值（列表项创建时的初始绑定、
         // 模板实例化）一律忽略 —— 否则"轮询回填→ValueChanged→回发同值"会造成日志
@@ -98,7 +98,6 @@ namespace VNewCam
             DataContext = _vm;
 
             _vm.AddCameraRequested += () => _ = ShowAddCameraDialogAsync();
-            _vm.AddMicRequested += () => _ = ShowAddMicDialogAsync();
             // 系统（Windows 音量滑块）改了音量：清掉"上次下发值"记录，
             // 否则用户把界面滑块拖回该值时会被去重跳过，界面与实际增益对不上。
             // （拖动产生的高频改动已由设备库内合并，界面只做这一件事。）
@@ -126,48 +125,11 @@ namespace VNewCam
             {
                 if (!await _vm.EnsureBackendAsync())
                     return;
-                await _vm.RefreshDriversAsync();
                 await _vm.RefreshCamerasAsync();
-                await MaybeShowDriverPromptAsync();
             };
 
             // 退出时同步关闭核心引擎（卸载所有设备并保存配置）。
             Closed += (_, _) => _vm.StopBackend();
-        }
-
-        /// <summary>打开"添加 USB/IP 麦克风"对话框：名称 / 音源文件 / 采样率 / 声道 / 音量。
-        /// 提交走 addCamera（type="usbip-mic"）—— 后端用复合设备库在自己的 TCP 端口
-        /// 挂一台只有 UAC 接口的麦克风（无 UVC），选中的音源文件由库解码播放
-        /// （留空 = 库内合成音）。</summary>
-        private async Task ShowAddMicDialogAsync()
-        {
-            AddMicDialog dlg;
-            try
-            {
-                dlg = new AddMicDialog(_vm) { Owner = this };
-            }
-            catch (Exception ex)
-            {
-                App.LogException(ex);
-                MessageBox.Show(this, $"打开添加麦克风对话框失败：{ex.Message}", "VNewCam",
-                                MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
-            if (dlg.ShowDialog() != true)
-                return;
-
-            // 麦克风无视频：分辨率/帧率/帧格式是占位值（USB/IP 设备不依赖本机驱动）。
-            int id = await _vm.AddCameraAsync("usbip-mic", dlg.MicName, 640, 480, 30,
-                                              new List<string>(), "yuy2", dlg.UsbVersion, "",
-                                              -1,
-                                              false, dlg.AudioRate, dlg.AudioChannels,
-                                              dlg.AudioVolume,
-                                              "", dlg.AudioGuid, dlg.AudioFile);
-            if (id < 0)
-                MessageBox.Show(this, "添加 USB/IP 麦克风失败（请检查后台是否运行、USB/IP 端口是否被摄像头占用、音源文件是否存在）",
-                                "VNewCam", MessageBoxButton.OK, MessageBoxImage.Error);
-            else
-                await _vm.RefreshCamerasAsync();
         }
 
         /// <summary>编辑 USB/IP 麦克风参数：复用麦克风对话框（编辑模式预填原值，GUID 沿用不变）。</summary>
@@ -336,34 +298,5 @@ namespace VNewCam
             dlg.ShowDialog();
         }
 
-        /// <summary>打开设置窗口的"驱动管理"页（安装 / 卸载 / 测试签名）。</summary>
-        private void ShowDriverManagerDialog() => ShowSettingsDialog(SettingsPage.Driver);
-
-        /// <summary>首次启动：未装任一驱动且未勾选"记住选择"时，询问是否立即配置驱动。
-        /// 提示期间隐藏主界面，用户"进入主界面"或驱动管理对话框关闭后才显示。</summary>
-        private async Task MaybeShowDriverPromptAsync()
-        {
-            // 驱动状态未知（查询失败/后台异常）：不能断言"未安装"，不弹提示，
-            // 避免连上半死后端时误报（用户反馈：不退出后台程序运行 UI 显示"驱动没安装"）
-            if (!_vm.DriverStateKnown)
-                return;
-            // 已装任一驱动：不再提示
-            if (_vm.AnyDriverInstalled)
-                return;
-            // 用户已勾选"记住选择，不再提示"
-            if (await _vm.GetDriverPromptRememberedAsync())
-                return;
-
-            // 显示首次使用提示前隐藏主界面，避免背后露出空窗口
-            Hide();
-
-            var prompt = new DriverPromptDialog(_vm) { Owner = this };
-            if (prompt.ShowDialog() == true)
-            {
-                // 立即配置：打开驱动管理对话框，安装成功并关闭后才显示主界面
-                ShowDriverManagerDialog();
-            }
-            Show();
-        }
     }
 }

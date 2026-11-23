@@ -1,6 +1,6 @@
 //
 //  colorbar.c
-//  VCamLocalDriver - 彩条 YUY2 帧生成器实现
+//  彩条 YUY2 帧生成器实现
 //
 //  八条经典彩条（75% 白/黄/青/绿/品红/红/蓝/黑），YUY2 格式，每行首字节 0x80。
 //
@@ -29,77 +29,6 @@ static const uint8_t g_bar_yuv[8][4] = {
     { 35, 212, 35, 114 },   // 蓝
     { 16, 128, 16, 128 },   // 黑
 };
-
-void
-colorbar_fill(const colorbar_t *cb, uint8_t *out)
-{
-    uint32_t w = cb->width;
-    uint32_t h = cb->height;
-    uint32_t x, y;
-    uint8_t *line = out;
-
-    for (y = 0; y < h; y++) {
-        // 每行首个像素保留 U=0x80（部分 usbvideo 流程期望首字节为 0x80 起头）
-        // 这里按 YUY2 顺序写入：每 2 像素 (Y0 U Y1 V)
-        for (x = 0; x < w; x += 2) {
-            uint32_t bar = (x * 8) / w;              // 0..7
-            const uint8_t *c = g_bar_yuv[bar];
-            line[0] = c[0]; // Y0
-            line[1] = c[1]; // U
-            line[2] = c[2]; // Y1
-            line[3] = c[3]; // V
-            line += 4;
-        }
-    }
-}
-
-// YUY2 -> NV12（半平面 4:2:0）。
-//   Y 平面：每个像素的 Y 直接搬（YUY2 里每 4 字节 = Y0 U Y1 V）。
-//   色度  ：NV12 一个色度样本覆盖 2x2 像素，而 YUY2 里同一行的 2 个像素
-//           【共用】一组 U/V，所以 2x2 块内 4 个像素其实只有两个色度样本
-//           （上一行一个、下一行一个），取平均即可，不需要跨组平均。
-// 高度按偶数处理（UVC 的 4:2:0 帧高恒为偶数，调用方在 Add 时已 & ~1）。
-uint32_t
-colorbar_yuy2_to_nv12(const colorbar_t *cb, const uint8_t *yuy2, uint8_t *nv12)
-{
-    uint32_t w, h, x, y;
-    uint8_t *yp;
-    uint8_t *uv;
-
-    if (cb == NULL || yuy2 == NULL || nv12 == NULL)
-        return 0;
-    w = cb->width;
-    h = cb->height;
-    if (w < 2 || h < 2)
-        return 0;
-
-    yp = nv12;
-    uv = nv12 + (size_t)w * h;
-
-    for (y = 0; y < h; y++) {
-        const uint8_t *src = yuy2 + (size_t)y * w * 2u;
-        uint8_t *dst = yp + (size_t)y * w;
-        for (x = 0; x < w; x += 2) {
-            dst[x]     = src[0];
-            dst[x + 1] = src[2];
-            src += 4;
-        }
-    }
-
-    for (y = 0; y + 1 < h; y += 2) {
-        const uint8_t *s0 = yuy2 + (size_t)y * w * 2u;
-        const uint8_t *s1 = yuy2 + (size_t)(y + 1) * w * 2u;
-        uint8_t *d = uv + (size_t)(y / 2) * w;
-        for (x = 0; x < w; x += 2) {
-            d[x]     = (uint8_t)(((uint32_t)s0[1] + s1[1] + 1u) >> 1);
-            d[x + 1] = (uint8_t)(((uint32_t)s0[3] + s1[3] + 1u) >> 1);
-            s0 += 4;
-            s1 += 4;
-        }
-    }
-
-    return (uint32_t)((size_t)w * h * 3u / 2u);
-}
 
 // 动态彩条里的两个颜色常量：游标用亮白，色度置中性（否则白线会被条带染上颜色）
 #define CB_CURSOR_Y  235

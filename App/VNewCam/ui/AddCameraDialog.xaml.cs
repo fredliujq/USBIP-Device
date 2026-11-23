@@ -96,9 +96,7 @@ namespace VNewCam
 
         /// <summary>视频文件（单值；仅添加模式可编辑）。</summary>
         public string VideoPath => VideoBox.Text.Trim();
-        /// <summary>帧格式（与 FormatBox 项顺序一致）：0=yuy2 1=mjpeg。
-        /// 只有这两路 —— USB/IP 复合库（usbip_composite.h）只实现 YUY2 与 MJPEG 两种
-        /// 格式描述符，H.264 / H.265 / NV12 都做不到，以前选了也会被后端静默出成 MJPEG。</summary>
+        /// <summary>帧格式（与 FormatBox 项顺序一致）：0=yuy2 1=mjpeg。</summary>
         public string Format => FormatBox.SelectedIndex == 1 ? "mjpeg" : "yuy2";
 
         /// <summary>USB 版本："2.0" / "3.0"。</summary>
@@ -114,11 +112,10 @@ namespace VNewCam
             _ => "1.5",
         };
         // ---- 本摄像头独立的画质 ----
-        // 界面只有一个"画质"输入框，且只有 MJPEG 用它（1-100）；YUY2 未压缩、不经过
-        // 编码器，没有可调项。
-        // -1 = 跟随全局（设置 → 编解码参数）。
+        // 只有 MJPEG 用它（1-100）；YUY2 未压缩、不经过编码器，没有可调项。
+        // -1 = 未设置（用库内默认 95）。
 
-        /// <summary>画质输入框的原始值：空 / 非法 = -1（跟随全局），越界夹到 1-100。</summary>
+        /// <summary>画质输入框的原始值：空 / 非法 = -1（用默认），越界夹到 1-100。</summary>
         private int QualityOpt => ParseOptInt(QualityBox.Text, 1, 100);
 
         // 按【下拉索引】取值：只有 MJPEG（索引 1）有本摄像头独立的画质。
@@ -208,22 +205,11 @@ namespace VNewCam
 
         private readonly MainViewModel _vm;
 
-        // ---- 全局画质（设置 → 编解码参数），用于预填上面的"画质"输入框 ----
-        // 取值口径与设置页一致：未配置 / 越界都按界面默认值（MJPEG 95）显示，
-        // 免得出现"设置页写着 95、添加摄像头却是空白"这种对不上的情况。
-        private int _globalMjpegQuality = 95;
-
-        /// <summary>最近一次由程序自动填进"画质"框的文本。用户改动后就不一致了，
-        /// 据此区分"自动预填的值"与"用户自己填的值"。</summary>
-        private string _autoQuality = "";
-
         /// <summary>编辑模式：预填该摄像头现有参数，标题/按钮改为"编辑/保存"。</summary>
         public AddCameraDialog(MainViewModel vm, CameraItemVm cam) : this(vm)
         {
             Title = "编辑摄像头";
             OkButton.Content = "保存";
-            // 本程序只管理 USB/IP 网络摄像头，模式固定为网络。
-            NetRadio.IsChecked = true;
 
             NameBox.Text = cam.Name;
             ResolutionBox.Text = $"{cam.Width}x{cam.Height}";
@@ -236,9 +222,7 @@ namespace VNewCam
             VideoBox.IsEnabled = false;          // 整个文件框禁止（不只是浏览按钮）
             BrowseBtn.IsEnabled = false;
             VideoHintText.Visibility = Visibility.Visible;
-            // 帧格式只有两路：只有 "yuy2" 落 YUY2，其余（mjpeg / 老配置里的 nv12、
-            // h264、h265、"+mjpeg" 双格式…）一律落 MJPEG —— 与后端
-            // Config::SanitizeVideoFormat 的收敛规则一致，后端本来也是按 MJPEG 出图的。
+            // 与后端 Config::SanitizeVideoFormat 一致：只有 "yuy2" 落 YUY2，其余落 MJPEG。
             bool isYuy2 = cam.Format.Trim().ToLowerInvariant() == "yuy2";
             FormatBox.SelectedIndex = isYuy2 ? 0 : 1;
             UsbBox.SelectedIndex = cam.UsbVersion == "3.0" ? 1 : 0;
@@ -249,9 +233,6 @@ namespace VNewCam
                 _     => 2,      // 空 / 未知 / "1.5" 都按 1.5（描述符现状）
             };
             // 本摄像头独立的画质（只有 MJPEG 有；-1 显示为留空）。
-            // 先清掉"自动预填"标记：下面填的是本摄像头【已保存】的值，不能被当自动值再覆盖
-            // —— 否则保存过 95 的摄像头会被全局值静默改写。
-            _autoQuality = "";
             SetOptInt(QualityBox, isYuy2 ? -1 : cam.MjpegQuality);
             // 设备 GUID：编辑模式【沿用该摄像头已有的】，改配置不变。
             // 旧配置（升级前没有 GUID）为空的，这里补生成一次，随保存落库固定下来。
@@ -281,49 +262,9 @@ namespace VNewCam
             // 添加配置时就把视频设备 GUID 生成好（音频设备 GUID 见 AudioGuid 属性，
             // 仅在启用麦克风时才生成）—— 一次固定，之后改配置/重插都不变。
             _videoGuid = Guid.NewGuid().ToString();
-            // 本程序只添加 USB/IP 网络摄像头：固定网络模式，不填充本地驱动下拉，
-            // 也不碰隐藏的 LocalRadio（碰它会在 _vm 尚未使用时触发多余的联动）。
-            NetRadio.IsChecked = true;
             UpdateCodecVisibility();
 
-            // 全局画质要等窗口显示后再读（读配置走 IPC，是异步的）；读到后就预填"画质"框，
-            // 让用户看到一个可直接用的数值，而不是空框。
-            Loaded += async (_, _) =>
-            {
-                await LoadGlobalQualityAsync();
-                await ProbeEditSourceAsync();
-            };
-        }
-
-        /// <summary>读取全局编解码参数，预填"画质"框；后台不可用时保持界面默认值。</summary>
-        private async System.Threading.Tasks.Task LoadGlobalQualityAsync()
-        {
-            var cfg = await _vm.GetConfigAsync();
-            if (cfg?["codec"] is JsonObject codec)
-            {
-                int mq = codec["mjpegQuality"]?.GetValue<int>() ?? -1;
-                if (mq is >= 1 and <= 100)
-                    _globalMjpegQuality = mq;
-            }
-            ApplyGlobalQuality();
-        }
-
-        /// <summary>把全局 MJPEG 画质填进"画质"输入框（该框只服务 MJPEG）。
-        /// 只在框内为空、或框内还是上次自动填的值时填写 —— 用户自己输入的值不覆盖。
-        /// 例外：框内的值非法（不在 1-100），留着只会让"确定"被校验拦下，这种也改填全局值。
-        /// 其它格式下这个框是禁用的（内容恒为空，见 UpdateCodecVisibility），本条不会被调用到。</summary>
-        private void ApplyGlobalQuality()
-        {
-            if (CodecPanel is null || QualityBox is null)
-                return;
-
-            var cur = QualityBox.Text.Trim();
-            if (cur.Length > 0 && cur != _autoQuality &&
-                int.TryParse(cur, out int cv) && cv >= 1 && cv <= 100)
-                return;
-
-            QualityBox.Text = _globalMjpegQuality.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            _autoQuality = QualityBox.Text;
+            Loaded += async (_, _) => await ProbeEditSourceAsync();
         }
 
         /// <summary>帧格式变化时联动"编码参数"区：YUY2 不做压缩，没有可调项；
@@ -362,10 +303,8 @@ namespace VNewCam
             // 走到这里只剩 MJPEG（索引 1）。
             QualityLabel.Text = "画质（1-100）";
             QualityBox.IsEnabled = true;
-            QualityBox.Tag = "留空 = 跟随全局设置";
-            QualityBox.ToolTip = "默认取「设置 → 编解码参数」里的全局值，可在此单独修改";
-            // 框里若还是自动预填的值就换成当前的全局值
-            ApplyGlobalQuality();
+            QualityBox.Tag = "留空 = 默认 95";
+            QualityBox.ToolTip = "留空使用库内默认画质 95，可在此单独修改";
         }
 
         /// <summary>选择视频文件（只能选一个）。选完后按它自动填分辨率 / 帧率 ——
@@ -445,7 +384,7 @@ namespace VNewCam
             { Warn("帧率超出范围（1-240）"); return; }
 
             // ---- 画质（只在 MJPEG 下可填，1-100）----
-            // YUY2 下这个框是禁用的（保存为"跟随全局"），不需要校验。
+            // YUY2 下这个框是禁用的（保存为 -1 用默认），不需要校验。
             if (CodecPanel.Visibility == Visibility.Visible && QualityBox.IsEnabled)
             {
                 var q = QualityBox.Text.Trim();

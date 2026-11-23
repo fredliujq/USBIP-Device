@@ -16,30 +16,8 @@ using nlohmann::json;
 
 namespace {
 
-// CodecCfg -> CamConfig 的编解码参数。
-//
-// 两套结构对"未设置"的表达不同，必须在这里换算，不能原样搬运：
-//   CodecCfg（配置层）：-1 = 未设置；0 在多项上是合法的显式值
-//                      （IdrHoldMs=0 关闭、IdrBurstMs=0 关闭）
-//   CamConfig（引擎层）：IdrHoldMs / IdrBurstMs <0 = 库内默认
-// 所以只有 IdrHoldMs / IdrBurstMs 这两项可以直接透传（含 0），
-// 其余要先把 -1 归到"引擎默认值"。
-// 【H.264 编码参数（GOP / CRF / 码率 / 单帧预算）已移除】产品不做 H.264/H.265
-// 编码（同编码直通、否则转 MJPEG/YUY2），这些字段在引擎侧也没有读取者。
-// 全局编解码参数 -> CamConfig。
-void ApplyCodecToCamConfig(CamConfig& cfg, const CodecCfg& codec)
-{
-    cfg.mjpegQuality  = codec.mjpegQuality > 0 ? codec.mjpegQuality : 0;
-    cfg.pushPeriodPct = codec.pushPeriodPct > 0 ? codec.pushPeriodPct : 0;
-    // 这两项的 -1 / 0 / >0 在两层语义一致，直接透传
-    cfg.idrHoldMs     = codec.idrHoldMs;
-    cfg.idrBurstMs    = codec.idrBurstMs;
-}
-
-// 用【摄像头自己的】编码参数覆盖 cam 级结果。
-//
-// 现在只剩一项可按摄像头区分（见 Config.h 的 CamCodecCfg）：MJPEG 画质；
-// 其余一律用全局值。-1 表示"跟随全局"，此时保留 ApplyCodecToCamConfig 已填好的结果。
+// 用摄像头自己的 MJPEG 画质覆盖引擎默认值。
+// -1 = 未设置，保留 CamConfig 的默认 0（引擎按分辨率自动分档）。
 void ApplyCameraCodecOverride(CamConfig& cfg, const CamCodecCfg& cc)
 {
     if (cc.mjpegQuality >= 0)
@@ -55,7 +33,7 @@ std::string FirstVideoPath(const std::vector<std::string>& v)
 // USB/IP 复合设备配置（Cam -> CamConfig）。
 // 一台复合设备同时提供 UVC 摄像头 + UAC 麦克风，所有设备共用同一个 TCP 端口
 // （配置的 usbipPort，默认 3240）。媒体文件同时作为视频源和音源。
-CamConfig ToCompositeConfig(const Cam& c, const CodecCfg& codec, int tcpPort)
+CamConfig ToCompositeConfig(const Cam& c, int tcpPort)
 {
     CamConfig cfg;
     cfg.name          = c.name.empty() ? "USB/IP 设备" : c.name;
@@ -76,7 +54,7 @@ CamConfig ToCompositeConfig(const Cam& c, const CodecCfg& codec, int tcpPort)
     cfg.audioFile     = c.audioFile.empty() ? cfg.videoPath : c.audioFile;
     // 所有 USB/IP 设备共用的服务端口
     cfg.tcpPort       = tcpPort > 0 ? tcpPort : 3240;
-    ApplyCodecToCamConfig(cfg, codec);
+    cfg.mjpegQuality  = 0;   // 引擎默认（按分辨率自动分档）；摄像头单独设置会覆盖
     ApplyCameraCodecOverride(cfg, c.codec);
     return cfg;
 }
@@ -97,43 +75,17 @@ void CameraManager::Shutdown()
     m_shutdownDone = true;
 
     std::vector<std::shared_ptr<ICamTransport>> devs;
-    std::shared_ptr<UsbipServer> server;
     {
         std::lock_guard<std::mutex> lock(m_mx);
         // 锁内只做"摘出来"，实际停止放到锁外（停帧源慢）。
         for (auto& kv : m_devices)
             devs.push_back(kv.second);
         m_devices.clear();
-        server = m_server;
-        m_server.reset();
-        m_serverRunning = false;
         for (auto& c : m_cams)
             c.status = "idle";
     }
-    // 必须先停摄像头再停服务器：网络摄像头的帧源线程会回调服务器，
-    // 服务器先析构会 use-after-free。
     for (auto& d : devs)
         d->stop();
-    if (server)
-        server->stop();
-}
-
-void CameraManager::SetLogSink(LogSink sink, void* ctx)
-{
-    m_logSink = sink;
-    m_logCtx = ctx;
-}
-
-void CameraManager::SetStatusLocked(int id, const std::string& status)
-{
-    Cam* c = FindLocked(id);
-    if (c)
-        c->status = status;
-}
-
-void CameraManager::EmitChangedLocked()
-{
-    // 状态变化事件由 Handlers 层在命令完成后广播（BroadcastCameras）。
 }
 
 Cam* CameraManager::FindLocked(int id)
@@ -169,8 +121,6 @@ void CameraManager::LoadFromConfig(const std::vector<CameraCfg>& cfgs)
         cam.pid = c.pid;
         cam.uvcVersion = c.uvcVersion;
         cam.usbVersion = c.usbVersion;
-        cam.driver     = c.driver.empty() ? "auto" : c.driver;
-        cam.engine     = c.engine.empty() ? "composite" : c.engine;
         cam.codec      = c.codec;
         cam.audioEnabled  = c.audioEnabled;
         cam.audioRate     = c.audioRate > 0 ? c.audioRate : 48000;
@@ -205,8 +155,6 @@ void CameraManager::FillConfig(std::vector<CameraCfg>& out) const
         cfg.pid = c.pid;
         cfg.uvcVersion = c.uvcVersion;
         cfg.usbVersion = c.usbVersion;
-        cfg.driver     = c.driver;
-        cfg.engine     = c.engine;
         cfg.codec      = c.codec;
         cfg.audioEnabled  = c.audioEnabled;
         cfg.audioRate     = c.audioRate;
@@ -236,8 +184,6 @@ int CameraManager::Add(const CameraCfg& cfg)
     cam.pid = cfg.pid;
     cam.uvcVersion = cfg.uvcVersion;
     cam.usbVersion = cfg.usbVersion;
-    cam.driver     = cfg.driver.empty() ? "auto" : cfg.driver;
-    cam.engine     = cfg.engine.empty() ? "composite" : cfg.engine;
     cam.codec      = cfg.codec;
     cam.audioEnabled  = cfg.audioEnabled;
     cam.audioRate     = cfg.audioRate > 0 ? cfg.audioRate : 48000;
@@ -315,8 +261,6 @@ bool CameraManager::Update(int id, const CameraCfg& cfg)
     cam->pid      = cfg.pid;
     cam->uvcVersion = cfg.uvcVersion;
     cam->usbVersion = cfg.usbVersion;
-    cam->driver   = cfg.driver.empty() ? "auto" : cfg.driver;
-    cam->engine   = cfg.engine.empty() ? "composite" : cfg.engine;
     cam->codec    = cfg.codec;
     // 虚拟麦克风（UAC）
     cam->audioEnabled  = cfg.audioEnabled;
@@ -364,19 +308,6 @@ bool CameraManager::SetVideoPlaylist(int id, const std::vector<std::string>& pat
 
     LogLine("[Cam] 播放列表已更新 id=%d，共 %zu 个文件", id, paths.size());
     return true;
-}
-
-std::vector<std::string> CameraManager::AttachedNames() const
-{
-    std::vector<std::string> out;
-    std::lock_guard<std::mutex> lock(m_mx);
-    for (const auto& c : m_cams) {
-        const bool busy = m_devices.count(c.id) != 0 || m_attaching.count(c.id) != 0 ||
-                          c.status == "attached" || c.status == "streaming";
-        if (busy)
-            out.push_back(c.name.empty() ? std::string("(未命名设备)") : c.name);
-    }
-    return out;
 }
 
 bool CameraManager::SetMicVolume(int id, int volume)
@@ -494,10 +425,8 @@ json CameraManager::ListJson() const
             // 播放列表（顺序即播放顺序）+ videoPath 兼容镜像（= 首项）
             {"videoPaths", r.cam.videoPaths},
             {"videoPath", FirstVideoPath(r.cam.videoPaths)},
-            {"engine", r.cam.engine.empty() ? "composite" : r.cam.engine},
             {"vid", r.cam.vid}, {"pid", r.cam.pid},
             {"uvcVersion", r.cam.uvcVersion}, {"usbVersion", r.cam.usbVersion},
-            {"driver", r.cam.driver},
             // 虚拟麦克风（UAC）+ 设备 GUID（UI 用它显示麦克风子行、编辑时原样回传）
             {"audioEnabled", r.cam.audioEnabled},
             {"audioRate", r.cam.audioRate},
@@ -509,7 +438,7 @@ json CameraManager::ListJson() const
             {"audioFile", r.cam.audioFile},
             {"status", st},
             {"clientConnected", clientConnected},
-            // 本摄像头独立的编码参数（-1 = 跟随全局）；编辑对话框用它预填
+            // 本摄像头独立的编码参数（-1 = 用库内默认）；编辑对话框用它预填
             {"codec", {
                 {"mjpegQuality", r.cam.codec.mjpegQuality},
             }},
@@ -547,7 +476,7 @@ bool CameraManager::Attach(int id, std::string* err)
             return true;   // 已有一次挂载在进行，交给它
 
         // 所有 USB/IP 设备统一走复合设备（摄像头+麦克风一体、单端口）。
-        cfg = ToCompositeConfig(*cam, m_codec, m_usbipPort);
+        cfg = ToCompositeConfig(*cam, m_usbipPort);
     }
 
     // ---- 以下全部在锁外 ----
@@ -647,87 +576,6 @@ bool CameraManager::Detach(int id, std::string* err)
     dev->stop();
     LogLine("[Cam] camera id=%d 已卸载 (type=%s)", id, type.c_str());
     return true;
-}
-
-bool CameraManager::StartServer(std::string* /*err*/)
-{
-    // 复合设备架构下没有独立的中央服务器：每台 UsbipComposite 设备在 Attach
-    // 时自己监听共用端口。这里保持空操作以兼容 UI 的"启动服务"按钮，
-    // 避免额外 bind 端口与复合设备冲突。
-    return true;
-}
-
-bool CameraManager::StopServer(std::string* /*err*/)
-{
-    // 停止所有已挂载的复合设备（它们的监听端口随之释放）。
-    std::vector<std::shared_ptr<ICamTransport>> stopping;
-    {
-        std::lock_guard<std::mutex> lock(m_mx);
-        for (auto& kv : m_devices)
-            stopping.push_back(kv.second);
-        m_devices.clear();
-        for (auto& c : m_cams) {
-            if (c.status == "attached" || c.status == "streaming")
-                c.status = "idle";
-        }
-    }
-    for (auto& d : stopping)
-        d->stop();
-    LogLine("[Cam] 所有 USB/IP 复合设备已停止");
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// 网络服务器辅助
-// ---------------------------------------------------------------------------
-
-bool CameraManager::EnsureNetServerLocked(std::string* err)
-{
-    // 只负责启停服务器本身；摄像头的注册/注销由 Attach / Detach 经由
-    // ICamTransport 增量进行（不再有"整体重建"与池索引错位问题）。
-    if (m_server) {
-        m_server->stop();
-        m_server.reset();
-    }
-    m_serverRunning = false;
-
-    auto logFn = [this](const std::string& s) {
-        LogLine("[Net] %s", s.c_str());
-    };
-
-    auto server = std::make_shared<UsbipServer>((uint16_t)m_usbipPort);
-    if (!server->start(logFn, /*addDefaultWhenEmpty*/ false)) {
-        LogLine("[Net] USB/IP 服务器启动失败 (port=%d)", m_usbipPort);
-        if (err) *err = "USB/IP 服务器启动失败（端口 " + std::to_string(m_usbipPort)
-                      + " 可能被占用）";
-        return false;
-    }
-    m_server = std::move(server);
-    m_serverRunning = true;
-    LogLine("[Net] USB/IP 服务器已启动，监听端口 %d", m_usbipPort);
-    return true;
-}
-
-void CameraManager::StopNetLocked()
-{
-    // 必须先停网络摄像头再停服务器：它们的帧源线程会回调服务器
-    // （onVideoFrame / hasActiveClient），服务器先析构会 use-after-free。
-    for (auto& c : m_cams) {
-        if (c.type != "net")
-            continue;
-        auto it = m_devices.find(c.id);
-        if (it != m_devices.end()) {
-            it->second->stop();
-            m_devices.erase(it);
-        }
-        if (c.status == "attached" || c.status == "streaming")
-            c.status = "idle";
-    }
-    if (m_server) {
-        m_server->stop();
-        m_server.reset();
-    }
-    m_serverRunning = false;
 }
 
 } // namespace vcam

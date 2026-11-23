@@ -25,9 +25,6 @@ namespace VNewCam.Services
         private static extern void CoreShutdown();
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        private static extern IntPtr CoreVersion();
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         private static extern void CoreSetEventCallback(EventCallback cb);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -37,12 +34,6 @@ namespace VNewCam.Services
         private static extern IntPtr CoreInvoke(
             [MarshalAs(UnmanagedType.LPUTF8Str)] string method,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string parameters);
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        private static extern IntPtr CoreProbeVideo([MarshalAs(UnmanagedType.LPUTF8Str)] string pathUtf8);
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        private static extern IntPtr CoreProbeAudio([MarshalAs(UnmanagedType.LPUTF8Str)] string pathUtf8);
 
         /// <summary>把原生 UTF-8 C 字符串转成 .NET 字符串。
         /// net48 没有 Marshal.PtrToStringUTF8，必须显式按 UTF-8 解码（PtrToStringAnsi
@@ -128,34 +119,6 @@ namespace VNewCam.Services
                         CoreFreeString(ptr);
                 }
             });
-        }
-
-        /// <summary>探测视频文件信息。</summary>
-        public JsonObject? ProbeVideo(string path)
-        {
-            IntPtr ptr = IntPtr.Zero;
-            try
-            {
-                ptr = CoreProbeVideo(path);
-                if (ptr == IntPtr.Zero) return null;
-                return JsonNode.Parse(Utf8FromPtr(ptr) ?? "") as JsonObject;
-            }
-            catch { return null; }
-            finally { if (ptr != IntPtr.Zero) CoreFreeString(ptr); }
-        }
-
-        /// <summary>探测媒体文件音频流。</summary>
-        public JsonObject? ProbeAudio(string path)
-        {
-            IntPtr ptr = IntPtr.Zero;
-            try
-            {
-                ptr = CoreProbeAudio(path);
-                if (ptr == IntPtr.Zero) return null;
-                return JsonNode.Parse(Utf8FromPtr(ptr) ?? "") as JsonObject;
-            }
-            catch { return null; }
-            finally { if (ptr != IntPtr.Zero) CoreFreeString(ptr); }
         }
 
         public void Dispose()

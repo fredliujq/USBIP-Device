@@ -30,7 +30,6 @@ inline std::string LogDateStamp()
 // 跨 TU 共享的日志状态（函数内 static 保证唯一实例）
 struct LogState {
     std::mutex mtx;
-    std::vector<std::string> ring;                       // 最近日志
     std::function<void(const std::string& line)> sink;   // 实时推送回调
     FILE* file = nullptr;   // 长驻日志句柄（LogOpen 打开，进程退出前 LogClose）
     std::string curDate;    // 当前句柄对应的日期，跨天时自动换文件
@@ -81,13 +80,6 @@ inline void SetLogSink(std::function<void(const std::string& line)> sink)
 {
     std::lock_guard<std::mutex> lock(LogStateRef().mtx);
     LogStateRef().sink = std::move(sink);
-}
-
-/// <summary>取出最近日志（供新连接客户端补发）。</summary>
-inline void GetRecentLogs(std::vector<std::string>& out)
-{
-    std::lock_guard<std::mutex> lock(LogStateRef().mtx);
-    out = LogStateRef().ring;
 }
 
 inline const std::string& LogDir()
@@ -159,18 +151,10 @@ inline void LogClose()
 }
 
 /* ---- 日志保留过滤（用户口径）----
- * 只保留这六类，其它一律【不落盘、不进环形缓冲、不推给界面】：
- *   ① 设备【加载】：各库 / 后端挂载设备时打的 "已挂载"
- *   ② 设备【卸载】："已卸载"
- *   ③ 【开始 / 停止播放】：库内 SET_INTERFACE 的 "→ 开流" / "→ 停流"，
- *      以及主机开合流的 "开始播放" / "停止播放"
- *   ④ 【安装驱动结果】："[Drv] ... install OK ..."
- *   ⑤ 【卸载驱动结果】："[Drv] ... uninstall: ... -> OK|FAIL"
- *      （带冒号，避开 UninstallDriver( 那条"开始卸载"的行）
- *   ⑥ 安装 / 卸载失败的兜底字样
- * 【不重写历史】过滤只作用于"从此以后"新产生的行，已有的日志文件内容原样保留。
- * 需要临时恢复全量（排查用）：设环境变量 VCAM_LOG_ALL=1 再启动后台。
- * 口径要调就改下面这张表 —— 白名单只增不减最省事。 */
+ * 只保留设备操作结果（添加/修改/删除/加载/卸载）与播放开播/关播，
+ * 其它一律【不落盘、不推给界面】。
+ * 【不重写历史】过滤只作用于"从此以后"新产生的行，已有日志原样保留。
+ * 需要临时恢复全量（排查用）：设环境变量 VCAM_LOG_ALL=1 再启动后台。 */
 inline bool LogKeepLine(const char* line)
 {
     static const char* kKeep[] = {
@@ -179,14 +163,11 @@ inline bool LogKeepLine(const char* line)
          *    Release 里（Debug 照旧全量）。 */
         "已添加设备", "已修改设备", "已删除设备",
         "已加载设备", "已卸载设备", "加载设备失败", "卸载设备失败",
-        /* ③ 播放 / 停止播放：只认后端打的"开播：<设备名>" / "关播：<设备名>"。
+        /* 播放 / 停止播放：只认后端打的"开播：<设备名>" / "关播：<设备名>"。
          *    库里那句 "port=N SET_INTERFACE if=… alt=… → 开播" 是开发口径（带内部
          *    字段），Release 不显示 —— 所以这里【不能】只写 "开播"，
          *    否则会把库里那句一起放进来。 */
         "开播：", "关播：",
-        /* ④⑤ 驱动结果：同上，只认后端打的"驱动安装成功：… / 驱动卸载失败：…"，
-         *    不认 DriverManager 里带计数的详细行（"install OK" / "uninstall: …"）。 */
-        "驱动安装成功：", "驱动安装失败：", "驱动卸载成功：", "驱动卸载失败：",
     };
     for (const char* k : kKeep)
         if (strstr(line, k) != nullptr)
@@ -197,16 +178,12 @@ inline bool LogKeepLine(const char* line)
 inline void LogLine(const char* fmt, ...)
 {
     /* 【只在 Release 过滤】Debug 版照旧全量记录（排查要用），Release 版只留白名单
-     * 里那六类对用户有意义的事件（见上面 LogKeepLine）；其余不落盘、不进环形缓冲、
-     * 不推界面。VCAM_LOG_ALL 设了就回到"全量记录"（Release 现场排查用）。 */
+     * 里那六类对用户有意义的事件（见上面 LogKeepLine）；其余不落盘、不推界面。
+     * VCAM_LOG_ALL 设了就回到"全量记录"（Release 现场排查用）。 */
 #if !defined(_DEBUG)
     static const bool kLogAll = (getenv("VCAM_LOG_ALL") != nullptr);
 #endif
 
-    // 环形缓冲容量：新客户端连上时会把这里的内容补发过去（GetRecentLogs）。
-    // 【与 UI 的关系】UI 端 MainViewModel 的日志列表上限须不小于本值，
-    // 否则补发的历史会被立刻截断（日志面板看起来"少了一截"），改动时请同步检查。
-    static constexpr size_t kMaxLogs = 200;
     char buf[2048];
     va_list ap;
     va_start(ap, fmt);
@@ -262,11 +239,6 @@ inline void LogLine(const char* fmt, ...)
                 fclose(tmp);
             }
         }
-        // 环形缓冲
-        LogStateRef().ring.push_back(line);
-        if (LogStateRef().ring.size() > kMaxLogs)
-            LogStateRef().ring.erase(LogStateRef().ring.begin(),
-                                     LogStateRef().ring.begin() + (LogStateRef().ring.size() - kMaxLogs));
         cb = LogStateRef().sink;
     }
 

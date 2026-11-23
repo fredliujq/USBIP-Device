@@ -19,10 +19,8 @@
 #include "CompositeInternal.h"
 /* 子模块：编码（共用库 MjpegEncoder）与彩条源。
  * 本类只管"源"：解封装 / 解码 / 双环 / 主时钟 / 取数。
- * 【输出只有 YUY2 / MJPEG 两路】视频一律解码成 YUY2，再按目标格式直送或编成
- * MJPEG（不重新编码——产品不做 H.264/H.265）。
- * 【库内不再有 MJPEG 编码模块】原先那份 CompositeMjpeg 已删除，MJPEG 一律走
- * MediaCommon 的 MjpegEncoder（参数清单见 MjpegEncoder.h）。 */
+ * 输出 YUY2 / MJPEG：视频解码成 YUY2 后按目标格式直送或编成 MJPEG。
+ * MJPEG 编码走 MediaCommon 的 MjpegEncoder（参数见 MjpegEncoder.h）。 */
 #include "CompositeColorbar.h"
 
 #include <vector>
@@ -36,11 +34,8 @@ public:
     CCompositeSource();
     ~CCompositeSource();
 
-    int  StartPlay(const wchar_t *strURL);
+    int  StartPlay();
     int  StopPlay();
-    /* 只准备（记住要播的文件）、不开播：开播由"主机打开摄像头"驱动。
-     * 见 composite_start 与 CCompositeSink::Loop 的说明。 */
-    int  PreparePlay();
 
     /* 设置视频文件播放列表（UTF-8，顺序即播放顺序，循环）。count<=0 / NULL =
      * 清空（回到彩条模式）。运行期可调：当前文件播到末尾后按新列表继续 ——
@@ -71,17 +66,9 @@ public:
     int  FillAudio(BYTE *pBuffer, int &iBufferLen);
     void GetOutVideoHeader(FgVideoHeader &h);
     void SetOutVideoHeader(const FgVideoHeader &h);
-    void GetAudioPara(int &r, int &c, int &b);
     void SetAudioPara(int r, int c, int b);
-    void SetPaused(bool p);
-    bool IsPaused() const;
-    int  DurationMs() const;
-    int  CurPosMs();
-    void SeekMs(int iMs);
 
 private:
-    std::wstring m_strURL;                              /* 文件路径 */
-
     FgVideoHeader m_outVideo;                           /* 期望输出（SetBitmapInfo） */
     FgAudioHeader m_audioPara;                          /* 音频设备参数（S16） */
 
@@ -129,8 +116,6 @@ private:
     /* 彩条模式（无视频文件）：产一帧推进视频环。返回 false = 本帧没出来 */
     bool TakeColorbarFrame();
 
-    int  codecV, codecA;
-
     FgRing<FgVideoFrame*> m_qVideo;
     FgRing<FgAudioBlock*> m_qAudio;
 
@@ -174,7 +159,7 @@ private:
      * 不能用"这一帧自己的 dts"——mkv 等容器没有 dts，代码以呈现序 pts 充当，
      * B 帧使其逐帧乱序回退（实测 100ms+ > FG_VIDEO_STALE_US），按帧判定会因
      * 回退误判成落后帧（画面卡顿、越丢越落后）。
-     * StartPlay 归零（首帧送达时初始化）、NextFile/SeekMs 随新时间线重建。
+     * StartPlay 归零（首帧送达时初始化）、NextFile 随新时间线重建。
      * 仅推流线程（FillVideo）读写。 */
     long long            m_vCursorUs = 0;
     bool                 m_vCursorInit = false;   /* false = 本会话尚未送出过帧 */
@@ -185,7 +170,6 @@ private:
      * 只在实际发生时打印 —— 原逐帧 [vdrop]/[vstarve]/[vhold] 会刷爆日志）。
      * 仅推流线程（FillVideo）读写。 */
     int                  m_vDropCnt = 0;      /* 落后帧丢弃（丢旧保新） */
-    int                  m_vHoldCnt = 0;      /* 关键帧领先时钟被 hold 的次数 */
     int                  m_vRepeatCnt = 0;    /* 环空但插帧补齐（产帧不足，正常降级） */
     int                  m_vStarveCnt = 0;    /* 视频环空且插帧也拿不出帧（真断帧）次数 */
     ULONGLONG            m_vLogWinMs = 0;
@@ -212,7 +196,7 @@ private:
 
     /* ---- 【线程安全】提供方线程 与 源装卸 的互斥 ----
      * FillVideo（UVC 推流线程）与 FillAudio（虚拟麦驱动线程，每 1ms 一次）会和
-     * 解码线程在【文件末尾】调用的 CloseFile/OpenFile、以及 StartPlay/SeekMs 并发，
+     * 解码线程在【文件末尾】调用的 CloseFile/OpenFile、以及 StartPlay 并发，
      * 而下面这些非原子状态是跨线程共享的：
      *   m_vidMx → m_outVideo（【状态】）
      *   m_audMx → m_audioPend / m_audioPendPos
@@ -231,10 +215,9 @@ private:
 
     std::thread   thread;
     std::atomic<bool> quit;
-    std::atomic<bool> paused;
     long long baseUs, fileDurationUs, loopOffsetUs;
 
-    /* 解码节流状态（仅解码线程触碰；SeekMs 复位） */
+    /* 解码节流状态（仅解码线程触碰） */
     long long m_paceLastUs;                             /* 上次节流的 DTS 位置（单调高水位） */
     std::chrono::steady_clock::time_point m_paceAnchor; /* 内容 0 点的墙钟（墙钟模式） */
 
@@ -265,7 +248,6 @@ private:
      * 让主时钟自己追上音频内容位置，避免把时钟跳过去导致视频丢帧。 */
     std::atomic<long long> m_audioSilenceUs;
     std::atomic<ULONGLONG> m_playStartMs;               /* 本次开播时刻（接入窗口兜底计时） */
-    std::atomic<long long> m_lastPopPtsUs;              /* 最近被消费的视频内容位置（CurPosMs 用） */
     /* 最近被消费的视频【解码序】位置 —— 音视频同步基准。
      * 必须用解码序：显示序（PTS）有 B 帧时是乱序的，拿它当基准会把"解码在后、
      * 显示在前"的 B 帧误判成落后帧丢掉。 */

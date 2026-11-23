@@ -141,7 +141,6 @@ bool UsbipCompositeDevice::start(const CamConfig& cfg)
     comp.sampleRate = cfg.audioRate > 0 ? cfg.audioRate : 48000;
     comp.channels = cfg.audioChannels > 0 ? cfg.audioChannels : 2;
     comp.mjpegQuality = cfg.mjpegQuality > 0 ? cfg.mjpegQuality : 95;
-    comp.loop = 1;
     comp.deviceName = m_impl->deviceName.c_str();
     comp.filePath = m_impl->filePath.empty() ? nullptr : m_impl->filePath.c_str();
     comp.disableVideo = 0;   // 复合：视频始终开
@@ -200,7 +199,8 @@ int UsbipCompositeDevice::attachInfo() const
 bool UsbipCompositeDevice::probeFile(const std::string& pathUtf8,
                                      int* hasVideo, int* hasAudio,
                                      int* width, int* height, int* fps,
-                                     int* rate, int* channels)
+                                     int* rate, int* channels,
+                                     std::string* videoCodec)
 {
 #ifdef _DEBUG
     const char* dll = "usbip_composite-D.dll";
@@ -227,6 +227,7 @@ bool UsbipCompositeDevice::probeFile(const std::string& pathUtf8,
         if (fps) *fps = info.fps > 0 ? info.fps : 30;
         if (rate) *rate = info.sampleRate;
         if (channels) *channels = info.channels;
+        if (videoCodec) *videoCodec = info.videoCodec;
     }
     FreeLibrary(mod);
     return ok;

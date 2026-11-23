@@ -53,13 +53,11 @@ enum {
     USBIP_COMP_E_INVALID_ARGUMENT = -1,
     USBIP_COMP_E_FILE = -2,
     USBIP_COMP_E_SOCKET = -3,
-    USBIP_COMP_E_STATE = -4,
-    USBIP_COMP_E_INTERNAL = -5
+    USBIP_COMP_E_STATE = -4
 };
 
 /* 视频输出格式：与 composite_source.h 的 COMP_VIDEO_FORMAT 同一套取值。
- * 只有两路：YUY2 = 未压缩格式描述符；MJPEG = MJPEG 格式描述符。
- * （H.264 / H.265 支持已整体移除，编号不复用。） */
+ * YUY2 = 未压缩格式描述符；MJPEG = MJPEG 格式描述符。 */
 enum {
     USBIP_COMP_VF_YUY2  = 0,
     USBIP_COMP_VF_MJPEG = 3
@@ -75,7 +73,6 @@ typedef struct USBIP_COMP_FILE_INFO {
     int      fps;              /* 0 = 拿不到（取默认 30） */
     int      sampleRate;
     int      channels;
-    uint64_t durationMs;
     char     videoCodec[32];
     char     audioCodec[32];
 } USBIP_COMP_FILE_INFO;
@@ -95,7 +92,6 @@ typedef struct USBIP_COMP_CONFIG {
     int  sampleRate;                /* <=0 = 跟随源；拿不到源时 48000 */
     int  channels;                  /* <=0 = 跟随源；拿不到源时 2 */
     int  mjpegQuality;              /* 1..100，<=0 = 库内默认 95 */
-    int  loop;                      /* 非 0 = 循环播放（复合源默认即循环列表） */
 
     const wchar_t* deviceName;      /* iProduct；NULL = 默认名 */
     const wchar_t* filePath;        /* 媒体文件（UTF-16）；NULL/空 = 彩条 + 静音 */
@@ -142,7 +138,6 @@ USBIP_COMP_API int USBIP_COMP_CALL UsbipCompStart(
 USBIP_COMP_API void USBIP_COMP_CALL UsbipCompStop(USBIP_COMP_HANDLE handle);
 USBIP_COMP_API int USBIP_COMP_CALL UsbipCompGetStats(
     USBIP_COMP_HANDLE handle, USBIP_COMP_STATS* stats);
-USBIP_COMP_API const char* USBIP_COMP_CALL UsbipCompVersion(void);
 
 #ifdef __cplusplus
 }

@@ -4,19 +4,11 @@
  * 客户端 import 之后，同一条 TCP 连接上同时跑两套等时流量 ——
  *   ep 2 (0x82) 等时 IN → 视频（UVC）
  *   ep 1 (0x81) 等时 IN → 音频（UAC）
- * 这与【本地 Composite】的"一个复合源喂两台设备"是同一件事，只是出口换成了
- * USB/IP，两台设备合并成一台（见 UsbipCompositeDevice.h）。
+ * 视频帧由源线程按 fps 产出并排入帧队列，等时回调只从队列取现成帧；
+ * 音频不设泵线程和环形缓冲，FillAudio 直接从源取数（见下方说明）。
  *
- * 供数结构：
- *   m_videoPump 线程按 fps 取 composite_get_video → 帧队列（等时来取）；
- *   m_audioPump 线程按 1ms 取 composite_get_audio → PCM 环（等时来取）。
- *
- * 【为什么音频要经过一个环，而不是在等时回调里直接取】
- * USB/IP 的一条 TCP 连接是【串行】的：服务端必须把一个 URB 回完才能收下一个。
- * 等时回调一旦阻塞（FillAudio 内部要等主时钟），同一连接上的视频 URB 就一起被
- * 拖住 —— 视频会明显卡顿。所以把"按 1ms 节拍生产 PCM"放到独立的泵线程，等时
- * 回调只做"从环里取现成的、不够就补静音"，永不阻塞。环的水位自动跟随主机的
- * 消耗速率（消耗快 → 水位降 → 泵补；消耗慢 → 水位升 → 泵等）。
+ * USB/IP 的一条 TCP 连接是【串行】的：服务端必须把一个 URB 回完才能收下一个，
+ * 所以等时回调里不能做长阻塞操作，否则同一连接上的另一路也会跟着卡住。
  */
 #pragma once
 
@@ -60,14 +52,11 @@ public:
      * 同一个 TCP 端口可以承载多台复合设备，靠 busid 区分（1-1 / 1-2 / …）。
      * Hub 负责监听与 DEVLIST/IMPORT 握手，按 busid 找到设备后交给 serveImported
      * 继续跑 URB 阶段。 */
-    const std::string& busid() const { return m_busid; }
-    uint32_t devnum() const { return m_devnum; }
     void assignBusid(const std::string& busid, uint32_t devnum)
     {
         m_busid = busid;
         m_devnum = devnum;
     }
-    uint16_t port() const { return m_port; }
     /* 处理一个已完成 IMPORT 的连接（URB 阶段）。阻塞直到对端断开。 */
     void serveImported(net::socket_t socket);
     /* 生成 DEVLIST/IMPORT 应答里的 usb_device（用本设备的 busid/devnum）。 */
@@ -75,8 +64,6 @@ public:
     uint8_t interfaceCount() const { return m_device.interfaceCount(); }
     bool hasVideo() const { return m_device.hasVideo(); }
     bool hasAudio() const { return m_device.hasAudio(); }
-    void markAttached(bool attached) { m_attached.store(attached); }
-    void logLine(const std::string& message) const { log(message); }
 
 private:
     struct Connection {
@@ -84,9 +71,7 @@ private:
         bool imported = false;
     };
 
-    void acceptLoop();
-    void clientLoop(Connection* connection);
-    /* URB 阶段主循环（DEVLIST/IMPORT 已完成）。serveImported 与 clientLoop 共用。 */
+    /* URB 阶段主循环（DEVLIST/IMPORT 已完成）。 */
     void serveUrb(Connection* connection);
     void handleSubmit(Connection* connection, const uint8_t header[48],
                       const uint8_t* outputData, size_t outputLength,
@@ -103,8 +88,6 @@ private:
                        std::chrono::steady_clock::time_point due);
     bool recvFull(net::socket_t socket, void* buffer, int length);
     bool sendAll(net::socket_t socket, const void* buffer, int length);
-    bool sendOperationReply(net::socket_t socket, uint16_t code,
-                            const uint8_t* payload, int payloadLength);
     void log(const std::string& message) const;
 
     /* ---- 回包：立即发 or 延迟发 ----
@@ -215,7 +198,6 @@ private:
     static constexpr auto kStopPlayGrace = std::chrono::milliseconds(2000);
 
     std::atomic<bool> m_running{false};
-    std::atomic<bool> m_stopRequested{false};
     std::atomic<bool> m_attached{false};
     std::atomic<bool> m_videoStreaming{false};
     std::atomic<bool> m_audioStreaming{false};
@@ -237,13 +219,6 @@ private:
      * 不能改用"连接断开"来判断 —— 多客户端时一条连接断开不代表设备没人用了。 */
     std::atomic<uint64_t> m_lastUrbMs{0};
     static constexpr uint64_t kHostAliveMs = 5000;
-
-    net::socket_t m_listenSocket = net::kInvalidSocket;
-    std::thread m_acceptThread;
-    mutable std::mutex m_clientMutex;
-    std::condition_variable m_clientCv;
-    std::vector<net::socket_t> m_clients;
-    int m_activeClients = 0;
 };
 
 /* ==================== 共享端口 Hub ====================
@@ -282,7 +257,6 @@ private:
     void AcceptLoop();
     void HandleDevlist(net::socket_t socket);
     void HandleImport(net::socket_t socket);
-    void RegisterClient(net::socket_t socket, UsbipCompositeServer* server);
     void UnregisterClient(net::socket_t socket);
     void StopListener();
 

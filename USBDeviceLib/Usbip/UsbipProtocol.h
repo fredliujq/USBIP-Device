@@ -30,9 +30,7 @@ inline constexpr uint32_t RET_SUBMIT = 3;
 inline constexpr uint32_t RET_UNLINK = 4;
 
 // Linux errno values used by usbip
-inline constexpr int ENOENT_LNX     = 2;
 inline constexpr int EPIPE_LNX      = 32;
-inline constexpr int ECONNRESET_LNX = 104;
 
 inline constexpr int BUS_ID_SIZE  = 32;
 inline constexpr int DEV_PATH_MAX = 256;

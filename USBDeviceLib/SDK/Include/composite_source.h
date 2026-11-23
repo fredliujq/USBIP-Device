@@ -32,8 +32,7 @@ extern "C" {
 #endif
 
 /* ---- 视频输出格式 ----
- * 只有两路：YUY2（未压缩，原样送帧）与 MJPEG（每帧独立 JPEG）。
- * 1 / 2 是已删除的 H.264 / H.265，编号留空不复用（老调用方传进来会按 MJPEG 处理）。 */
+ * 两路：YUY2（未压缩，原样送帧）与 MJPEG（每帧独立 JPEG）。 */
 typedef enum _COMP_VIDEO_FORMAT {
     COMP_VF_YUY2  = 0,
     COMP_VF_MJPEG = 3
@@ -56,7 +55,7 @@ typedef struct composite_source composite_source_t;
 
 /* ---- 生命周期 ----
  * path: UTF-8 文件路径；NULL / 空串 = 【彩条模式】（没有视频文件就出动态彩条，
- *       与 Camera 库同语义，不是错误）；之后可用 composite_set_playlist 补文件。
+ *       不是错误）。
  * 返回 NULL = 文件打不开（路径非法 / 不存在）。 */
 VCAM_COMPOSITE_API composite_source_t* composite_open(const char* path);
 VCAM_COMPOSITE_API void               composite_close(composite_source_t* s);
@@ -66,22 +65,12 @@ VCAM_COMPOSITE_API void               composite_close(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_set_video_out(composite_source_t* s, int w, int h, int fps, int format);
 
 VCAM_COMPOSITE_API void composite_set_audio_out(composite_source_t* s, int rate, int channels);
-VCAM_COMPOSITE_API void composite_get_video_out(composite_source_t* s, COMP_VIDEO_HEADER* h);
 
 /* MJPEG 编码质量 1..100（越大越清晰、码流越大）；<=0 或 >100 忽略，保持当前值。
  * 只在输出格式为 MJPEG 时有意义。库内默认 95（与 camera 库的
  * kDefaultMjpegQuality 一致）。要在 composite_start 之前或之后自便 ——
  * 改完下一次编码生效（编码器会按新质量重开）。 */
 VCAM_COMPOSITE_API void composite_set_mjpeg_quality(composite_source_t* s, int quality);
-
-/* 设置视频文件播放列表（UTF-8 路径，顺序即播放顺序，循环播放）。
- *   count <= 0 或 pathsUtf8 == NULL  → 清空列表 = 【彩条模式】（未配视频文件时的
- *   回退画面：动态彩条，横向白游标 + 底部帧计数带）。彩条按当前输出格式现场编码，
- *   YUY2 / MJPEG 两种都支持。
- *   运行期可调：当前文件播到末尾（EOF）后才按新列表继续，不打断正在播的文件
- *   （原来的 camera 库源引擎也是这个语义）。 */
-VCAM_COMPOSITE_API void composite_set_playlist(composite_source_t* s,
-                                               const char* const* pathsUtf8, int count);
 
 /* ---- 播放控制 ----
  * composite_start 只做"准备"（记住播放列表与输出参数），不打开文件、不起解码线程；
@@ -100,10 +89,6 @@ VCAM_COMPOSITE_API void composite_stop(composite_source_t* s);
  */
 VCAM_COMPOSITE_API int  composite_start_play(composite_source_t* s);
 VCAM_COMPOSITE_API void composite_stop_play(composite_source_t* s);
-VCAM_COMPOSITE_API void composite_pause(composite_source_t* s, int bPause);
-VCAM_COMPOSITE_API int  composite_seek_ms(composite_source_t* s, int ms);
-VCAM_COMPOSITE_API int  composite_duration_ms(const composite_source_t* s);
-VCAM_COMPOSITE_API int  composite_pos_ms(const composite_source_t* s);
 
 /* ---- 取数（由推流侧按帧率 / 1ms 窗口调用）----
  * 见文件头"取数语义"。 */

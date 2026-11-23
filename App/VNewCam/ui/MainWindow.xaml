@@ -7,7 +7,6 @@
     <Window.Resources>
         <!-- 主题色 -->
         <SolidColorBrush x:Key="Accent" Color="#2563EB"/>
-        <SolidColorBrush x:Key="AccentHover" Color="#1D4ED8"/>
         <SolidColorBrush x:Key="BorderLight" Color="#E5E7EB"/>
         <SolidColorBrush x:Key="TextPrimary" Color="#1F2937"/>
         <SolidColorBrush x:Key="TextSecondary" Color="#6B7280"/>
@@ -219,7 +218,7 @@
                         <TextBlock Text="设置" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <!-- 刷新 / 检测驱动 / 后台启停 / 关于：与"设置"同一组，靠左排列 -->
+                <!-- 刷新 / 关于：与"设置"同一组，靠左排列 -->
                 <Button DockPanel.Dock="Left" Command="{Binding RefreshCamerasCommand}" ToolTip="刷新摄像头列表"
                         Style="{StaticResource ToolbarButton}">
                     <StackPanel Orientation="Horizontal">
@@ -227,7 +226,6 @@
                         <TextBlock Text="刷新" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <!-- “检测驱动”已移除：USB/IP 设备无需本机虚拟总线驱动 -->
                 <Button DockPanel.Dock="Left" Command="{Binding AboutCommand}" ToolTip="关于"
                         Style="{StaticResource ToolbarButton}">
                     <StackPanel Orientation="Horizontal">
@@ -235,46 +233,6 @@
                         <TextBlock Text="关于" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <!-- 最右侧：引擎运行状态 + USB/IP 驱动状态 -->
-                <Border DockPanel.Dock="Right" Background="#F9FAFB" BorderBrush="{StaticResource BorderLight}"
-                        BorderThickness="1" CornerRadius="12" Padding="10,3" Margin="8,0,0,0"
-                        VerticalAlignment="Center"
-                        ToolTip="服务运行状态">
-                    <StackPanel Orientation="Horizontal">
-                        <Ellipse Width="9" Height="9" VerticalAlignment="Center" Margin="0,0,6,0">
-                            <Ellipse.Style>
-                                <Style TargetType="Ellipse">
-                                    <Setter Property="Fill" Value="#EF4444"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding BackendRunning}" Value="True">
-                                            <Setter Property="Fill" Value="#22C55E"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Ellipse.Style>
-                        </Ellipse>
-                        <TextBlock Text="{Binding BackendStatusText}" 
-                                   Foreground="{StaticResource TextSecondary}"
-                                   VerticalAlignment="Center"/>
-                        <Border Width="1" Height="14" Background="{StaticResource BorderLight}"
-                                VerticalAlignment="Center" Margin="10,0"/>
-                        <Ellipse Width="9" Height="9" VerticalAlignment="Center" Margin="0,0,6,0">
-                            <Ellipse.Style>
-                                <Style TargetType="Ellipse">
-                                    <Setter Property="Fill" Value="#EF4444"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding UsbipDriverOk}" Value="True">
-                                            <Setter Property="Fill" Value="#22C55E"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Ellipse.Style>
-                        </Ellipse>
-                        <TextBlock Text="{Binding UsbipDriverText}"
-                                   Foreground="{StaticResource TextSecondary}"
-                                   VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Border>
             </DockPanel>
         </Border>
 
@@ -310,7 +268,7 @@
 
         <!-- 中部内容 -->
         <Grid Margin="12">
-            <!-- 摄像头列表（驱动状态已移到顶部后台运行状态后） -->
+            <!-- 摄像头列表 -->
             <!-- 双击任意一行 = 编辑该摄像头的视频文件播放列表（换文件 / 调顺序）。
                  这个入口在【任何状态下】都可用：播放列表支持运行期热替换，
                  正在推流也能改（新列表从下一个文件边界生效），不必先卸载。 -->
@@ -321,25 +279,10 @@
                       MouseDoubleClick="OnCameraRowDoubleClick">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="130" ElementStyle="{StaticResource CellText}"/>
-                    <!-- 类型 = 图标 + 文字：摄像头图标/麦克风图标 + 本地/网络。
-                         图标用矢量几何（不用文字图标：Win7 没有 Segoe MDL2 字体，会整列空白）。 -->
-                    <DataGridTemplateColumn Header="类型" Width="86">
-                        <DataGridTemplateColumn.CellTemplate>
-                            <DataTemplate>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="{Binding TypeIconGeom}" Width="14" Height="14"
-                                          Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"
-                                          Fill="{StaticResource TextSecondary}"/>
-                                    <TextBlock Text="{Binding TypeText}" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
                     <!-- "规格"与"帧格式"合并成一列：摄像头显示"视频规格 + 帧格式"，
                          麦克风显示音频规格（"48000Hz 单声道"）—— 麦克风没有视频规格。 -->
                     <DataGridTextColumn Header="规格 / 格式" Binding="{Binding SpecFormatText}" Width="200" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTextColumn Header="USB" Binding="{Binding UsbText}" Width="60" ElementStyle="{StaticResource CellText}"/>
-                    <DataGridTextColumn Header="驱动" Binding="{Binding DriverText}" Width="90" ElementStyle="{StaticResource CellText}"/>
                     <DataGridTemplateColumn Header="视频文件" Width="*">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
@@ -399,8 +342,8 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <!-- 操作列：5 个图标按钮（各约 28px，编辑 / 音量前各有 12px 间隔）+
-                         单元格内边距；新增了一个按钮，168 会挤到看不见，放宽到 200 -->
+                    <!-- 操作列：4 个图标按钮 +（仅带虚拟麦克风的设备）音量按钮，
+                         各约 28px，编辑 / 音量前各有 12px 间隔；宽度 200 才放得下 -->
                     <DataGridTemplateColumn Header="操作" Width="200">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
@@ -411,10 +354,6 @@
                                             <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
                                                 <Setter Property="ToolTip" Value="加载"/>
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding CanUse}" Value="False">
-                                                        <Setter Property="IsEnabled" Value="False"/>
-                                                        <Setter Property="ToolTip" Value="未安装驱动，本地摄像头不可用"/>
-                                                    </DataTrigger>
                                                     <!-- 已挂载时禁用挂载按钮 -->
                                                     <DataTrigger Binding="{Binding IsAttached}" Value="True">
                                                         <Setter Property="IsEnabled" Value="False"/>
@@ -425,16 +364,6 @@
                                                         <Setter Property="IsEnabled" Value="False"/>
                                                         <Setter Property="ToolTip"
                                                                 Value="关联的视频文件不存在，无法加载（请编辑参数更换文件）"/>
-                                                    </DataTrigger>
-                                                    <!-- 后台未运行：挂载不可用。
-                                                         放最后（WPF 中后写的 Trigger 优先级高）：后台停止期间
-                                                         UI 保留的是最后一次快照，IsAttached 可能是假的，
-                                                         所以"后台未运行"必须盖过"已挂载"。 -->
-                                                    <DataTrigger Binding="{Binding DataContext.BackendConnected,
-                                                                  RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                                 Value="False">
-                                                        <Setter Property="IsEnabled" Value="False"/>
-                                                        <Setter Property="ToolTip" Value="后台未运行，请先启动后台"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -451,24 +380,6 @@
                                                     <DataTrigger Binding="{Binding IsAttached}" Value="False">
                                                         <Setter Property="IsEnabled" Value="False"/>
                                                         <Setter Property="ToolTip" Value="摄像头未挂载"/>
-                                                    </DataTrigger>
-                                                    <!-- 本地摄像头无驱动时禁用（卸载同样依赖本机驱动） -->
-                                                    <MultiDataTrigger>
-                                                        <MultiDataTrigger.Conditions>
-                                                            <Condition Binding="{Binding Type}" Value="local"/>
-                                                            <Condition Binding="{Binding CanUse}" Value="False"/>
-                                                        </MultiDataTrigger.Conditions>
-                                                        <Setter Property="IsEnabled" Value="False"/>
-                                                        <Setter Property="ToolTip" Value="未安装驱动，本地摄像头不可用"/>
-                                                    </MultiDataTrigger>
-                                                    <!-- 后台未运行：卸载同样不可用（与挂载按钮同一规则，
-                                                         否则会出现"卸载能点但点了没反应"）。放最后盖过
-                                                         后台停止期间残留的 IsAttached。 -->
-                                                    <DataTrigger Binding="{Binding DataContext.BackendConnected,
-                                                                  RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                                 Value="False">
-                                                        <Setter Property="IsEnabled" Value="False"/>
-                                                        <Setter Property="ToolTip" Value="后台未运行，请先启动后台"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -510,14 +421,12 @@
                                         </Button.Style>
                                         <Path Data="M6,19 A2,2 0 0,0 8,21 L16,21 A2,2 0 0,0 18,19 L18,7 L6,7 Z M8,9 L16,9 L16,19 L8,19 Z M15.5,4 L14.5,3 L9.5,3 L8.5,4 L5,4 L5,6 L19,6 L19,4 Z" Width="14" Height="14" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                     </Button>
-                                    <!-- 滑块弹层：点一下弹出可拖动的滑块。
-                                         麦克风 = 音量，竖向（上下）拖 —— 0..100，停手 400ms 后下发
-                                           setMicVolume（复用行详情那套防抖与去重）；
-                                         摄像头 = 播放位置，横向（左右）拖 —— 占位，暂未实现。 -->
+                                    <!-- 音量：只有带虚拟麦克风的设备（纯麦克风 / 复合设备）才显示这颗按钮，
+                                         弹层里是竖向滑块 + 百分比。拖动中持续下发（400ms 防抖），停手补发。 -->
                                     <ToggleButton x:Name="AdjustBtn" Margin="12,0,0,0"
                                                   Style="{StaticResource IconToggleButton}"
+                                                  Visibility="{Binding HasVolumeControl, Converter={StaticResource BoolToVis}}"
                                                   ToolTip="{Binding AdjustToolTip}">
-                                        <!-- 图标随类型变：麦克风 = 喇叭，摄像头 = 位置（不是音量） -->
                                         <Path Data="{Binding AdjustIconGeom}"
                                               Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center"
                                               Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"/>
@@ -527,37 +436,24 @@
                                            StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
                                         <Border Background="White" CornerRadius="6" Padding="10,8" Margin="0,4,0,0"
                                                 BorderBrush="{StaticResource BorderLight}" BorderThickness="1">
-                                            <StackPanel>
-                                                <!-- 麦克风：音量 —— 竖向（上下拖动）。
-                                                     宽度只给够内容（标签 5 个字 / 滑轨 26 + 数字 34），
-                                                     原来 120 太宽，弹框一半是空的。 -->
-                                                <StackPanel Width="76"
-                                                            HorizontalAlignment="Center"
-                                                            Visibility="{Binding IsMic, Converter={StaticResource BoolToVis}}">
-                                                    <TextBlock Text="麦克风音量" Margin="0,0,0,6"
-                                                               Foreground="{StaticResource TextSecondary}"/>
-                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                                        <Slider Orientation="Vertical" Height="110" Width="26"
-                                                                Minimum="0" Maximum="100"
-                                                                Value="{Binding AudioVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                                ValueChanged="OnMicVolumeSliderChanged"
-                                                                Thumb.DragStarted="OnMicVolumeDragStarted"
-                                                                Thumb.DragCompleted="OnMicVolumeDragCompleted"
-                                                                PreviewMouseLeftButtonDown="OnMicVolumeMouseDown"
-                                                                IsSnapToTickEnabled="True" TickFrequency="1"/>
-                                                        <TextBlock Width="34" Margin="6,0,0,0"
-                                                                   VerticalAlignment="Bottom"
-                                                                   Foreground="{StaticResource TextSecondary}"
-                                                                   Text="{Binding AudioVolume, StringFormat={}{0}%}"/>
-                                                    </StackPanel>
-                                                </StackPanel>
-                                                <!-- 摄像头：播放位置（占位，可拖动但暂不生效）—— 横向（左右拖动） -->
-                                                <StackPanel Width="190"
-                                                            Visibility="{Binding IsCameraLike, Converter={StaticResource BoolToVis}}">
-                                                    <TextBlock Text="播放位置（暂未实现）" Margin="0,0,0,4"
-                                                               Foreground="{StaticResource TextSecondary}"/>
-                                                    <Slider Orientation="Horizontal" Minimum="0" Maximum="100" Value="0"
+                                            <!-- 宽度只给够内容（标签 5 个字 / 滑轨 26 + 数字 34），
+                                                 原来 120 太宽，弹框一半是空的。 -->
+                                            <StackPanel Width="76" HorizontalAlignment="Center">
+                                                <TextBlock Text="麦克风音量" Margin="0,0,0,6"
+                                                           Foreground="{StaticResource TextSecondary}"/>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                    <Slider Orientation="Vertical" Height="110" Width="26"
+                                                            Minimum="0" Maximum="100"
+                                                            Value="{Binding AudioVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                            ValueChanged="OnMicVolumeSliderChanged"
+                                                            Thumb.DragStarted="OnMicVolumeDragStarted"
+                                                            Thumb.DragCompleted="OnMicVolumeDragCompleted"
+                                                            PreviewMouseLeftButtonDown="OnMicVolumeMouseDown"
                                                             IsSnapToTickEnabled="True" TickFrequency="1"/>
+                                                    <TextBlock Width="34" Margin="6,0,0,0"
+                                                               VerticalAlignment="Bottom"
+                                                               Foreground="{StaticResource TextSecondary}"
+                                                               Text="{Binding AudioVolume, StringFormat={}{0}%}"/>
                                                 </StackPanel>
                                             </StackPanel>
                                         </Border>
@@ -586,24 +482,7 @@
                                 </Border>
                                 <TextBlock Text="{Binding AudioSpecText}"
                                            Foreground="{StaticResource TextSecondary}" Margin="0,0,12,0"/>
-                                <!-- 音量滑块：拖动调节（0..100）。拖动过程中只更新本地显示，
-                                     停手 400ms 后由 OnMicVolumeSliderChanged 防抖下发 setMicVolume，
-                                     避免拖一次发几十条命令。 -->
-                                <TextBlock Text="音量" Foreground="{StaticResource TextSecondary}"
-                                           Margin="0,0,6,0"/>
-                                <Slider x:Name="MicVolSlider" Minimum="0" Maximum="100"
-                                        Value="{Binding AudioVolume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                        ValueChanged="OnMicVolumeSliderChanged"
-                                        Thumb.DragStarted="OnMicVolumeDragStarted"
-                                        Thumb.DragCompleted="OnMicVolumeDragCompleted"
-                                        PreviewMouseLeftButtonDown="OnMicVolumeMouseDown"
-                                        IsSnapToTickEnabled="True" TickFrequency="1"
-                                        Width="140" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                <!-- 数字直接绑滑块 Value（ElementName），显示永远跟手；
-                                     滑块初值仍来自 AudioVolume（TwoWay 绑定）。 -->
-                                <TextBlock Text="{Binding Value, ElementName=MicVolSlider, StringFormat={}{0}%}"
-                                           Foreground="{StaticResource TextSecondary}" Width="38"
-                                           Margin="0,0,12,0"/>
+                                <!-- 音量已移到操作列的弹层里（竖向滑块），这里只留规格与状态。 -->
                                 <TextBlock Text="{Binding StatusText}"
                                            Foreground="{StaticResource TextSecondary}"/>
                             </StackPanel>
