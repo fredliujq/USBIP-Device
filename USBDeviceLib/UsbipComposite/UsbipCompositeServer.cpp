@@ -667,8 +667,13 @@ void UsbipCompositeServer::videoPumpLoop()
     while (!m_pumpsQuit.load()) {
         /* ---- ① 开播 / 停播：本线程独占（与本地 CCompositeSink::Loop 同位置）----
          * 复合源是"主机打开设备才播"：视频与音频【任一】开流就开播，两者都关
-         * 才停播。停播带 2 秒宽限 —— 音频端点抖动（alt1/alt0 快速交替）不应该
-         * 立刻 StopPlay，那会连视频环一起清空，画面就停在最后一帧不动了。
+         * 才停播。
+         *
+         * 【停播立即生效，不再有 2 秒宽限】主机一关流就 StopPlay（停解码、
+         * 关文件）。宽限期的副作用是"停止看起来慢 2 秒"，而且宽限期内重新
+         * 开流时 m_playing 仍为 true，只重置计时器、不重开文件 —— 表现为
+         * 接着中间位置继续播。现在停播立刻落地，下一次开流走 StartPlay
+         * （内部先 StopPlay 再复位全部播放态），必然从头开始。
          *
          * 【只在运行期做】m_pumpsQuit 已置位（stop 路径）时跳过：StopPlay 内部
          * 要 join 解码线程，若它因任何原因没能及时退出，这里就会把整个 stop()
@@ -687,24 +692,25 @@ void UsbipCompositeServer::videoPumpLoop()
                                m_audioStreaming.load()) && hostAlive;
         const bool playing = m_playing.load();
         if (wantPlay && !playing) {
-            m_stopPlayAt = {};
             m_playing.store(true);
             if (m_source != nullptr)
                 composite_start_play(m_source);
             log("[usbip-comp] 复合源已开播（打开文件 + 起解码线程）");
         } else if (!wantPlay && playing) {
-            const auto now = std::chrono::steady_clock::now();
-            if (m_stopPlayAt == std::chrono::steady_clock::time_point{})
-                m_stopPlayAt = now + kStopPlayGrace;
-            else if (now >= m_stopPlayAt) {
-                m_stopPlayAt = {};
-                m_playing.store(false);
-                if (m_source != nullptr)
-                    composite_stop_play(m_source);
-                log("[usbip-comp] 复合源已停播（关文件 + 停解码线程）");
+            m_playing.store(false);
+            if (m_source != nullptr)
+                composite_stop_play(m_source);
+            /* 【清空上一场的残留帧】否则下次开播的最初几个 URB 会先把队列里
+             * 这一段旧画面（还可能有一个只发了一半的帧）吐给主机，看起来像
+             * "接着上一次的位置继续播"，而不是从第一帧开始。 */
+            {
+                std::lock_guard<std::mutex> lock(m_frameMutex);
+                m_frames.clear();
+                m_currentFrame.clear();
+                m_framePosition = 0;
+                m_frameActive = false;
             }
-        } else if (wantPlay) {
-            m_stopPlayAt = {};
+            log("[usbip-comp] 复合源已停播（关文件 + 停解码线程）");
         }
 
         /* ---- ② 取帧 ----
@@ -810,7 +816,6 @@ int UsbipCompositeServer::start(const USBIP_COMP_CONFIG& config)
     }
 
     resetAudioPacing(false);
-    m_stopPlayAt = {};
 
     m_isoRequests.store(0);
     m_videoFrames.store(0);

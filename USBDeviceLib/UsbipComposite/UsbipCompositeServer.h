@@ -191,12 +191,6 @@ private:
     std::thread m_replyThread;
     std::atomic<bool> m_replyStop{false};
 
-    /* 停播宽限：只在 videoPumpLoop 线程里读写，无需加锁。
-     * 目的是防抖 —— 音频端点抖动（alt1/alt0 快速交替）不应立刻触发 StopPlay，
-     * 那样会把视频环一起清空，画面就停在最后一帧不动了。 */
-    std::chrono::steady_clock::time_point m_stopPlayAt{};
-    static constexpr auto kStopPlayGrace = std::chrono::milliseconds(2000);
-
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_attached{false};
     std::atomic<bool> m_videoStreaming{false};
