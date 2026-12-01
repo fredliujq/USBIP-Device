@@ -2,6 +2,10 @@
 
 [中文](#中文) | [English](#english)
 
+> **Note / 注意**: This repository is an early open-source version. Some of the features described below (live streams, OBS shared memory, audio passthrough) are fully implemented in the **[QVDevice](https://github.com/fredliujq/QVDevice)** project, which provides ready-to-run release builds. See [QVDevice releases](https://github.com/fredliujq/QVDevice) for downloads.
+>
+> 本仓库是早期开源版本。下文描述的部分功能（直播流、OBS 共享内存、音频透传）在 **[QVDevice](https://github.com/fredliujq/QVDevice)** 项目中才完整实现，该项目提供可直接运行的发布包下载。
+
 ---
 
 ## English
