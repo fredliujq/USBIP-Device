@@ -242,6 +242,39 @@ std::chrono::steady_clock::time_point UsbipCompositeServer::paceAudioIso(
     return m_nextIsoDeadline;
 }
 
+/* 视频等时【空包】节拍：算出这一个空 URB 最早可以回包的时刻。
+ *
+ * 【为什么只给空包加节拍】有帧数据时绝不能节流：1920x720 的 MJPEG 一帧上百
+ * KB，要拆成几十个 3072 字节的包由 usbvideo 连续收齐，中间被拖一下就是掉帧 /
+ * 绿屏。空包没有数据可丢，晚一两毫秒回无所谓。
+ *
+ * 【为什么必须加】没有数据时，回包速度就等于主机的提问速度：usbip-win2 收到
+ * RET_SUBMIT 立刻重投下一个 URB，VHCI 虚拟总线上没有任何硬件时钟在限速。
+ * 实测（1920x720@24 MJPEG 推流中，32 逻辑核）：VNewCam 一个线程烧到 93.77%
+ * 单核、进程整体约 2 核，其中内核态占 86%（全是 recv/send 系统调用）；同一条
+ * 连接上走 paceAudioIso 的音频线程只有 7.5%。停掉播放后进程整体降到 1%
+ * （6 秒内 62.5ms）。即忙等完全由"无节拍地回空包"造成。
+ *
+ * 1ms/URB 足够让 usbvideo 继续拿到 URB 去取数据，又把空转速率从每秒几万次
+ * 压到 1000 次。落后（刚起播 / 停播一段时间后又来 URB）就从现在重新起拍；
+ * 债务上限 50ms 防止客户端一次性塞进大量 URB 时回包时刻无上限后移（那会变成
+ * 几百毫秒的播放延迟）。 */
+std::chrono::steady_clock::time_point UsbipCompositeServer::paceVideoIsoEmpty()
+{
+    std::lock_guard<std::mutex> lock(m_pacingMutex);
+    const auto now = std::chrono::steady_clock::now();
+    const auto maxDebt = std::chrono::milliseconds(50);
+    if (!m_videoPacingInitialized || m_nextVideoDeadline < now) {
+        m_nextVideoDeadline = now;
+        m_videoPacingInitialized = true;
+    } else if (m_nextVideoDeadline > now + maxDebt) {
+        m_nextVideoDeadline = now + maxDebt;
+    }
+    const auto due = m_nextVideoDeadline;
+    m_nextVideoDeadline += std::chrono::milliseconds(1);
+    return due;
+}
+
 /* ---------------- 开 / 关流 ----------------
  * 【只置标志】—— 开播 / 停播是重量级操作（StopPlay 要 join 解码线程），
  * 由 videoPumpLoop 在自己的线程里做。这里若直接做，USB/IP 客户端线程会被
@@ -420,9 +453,13 @@ void UsbipCompositeServer::handleVideoIsoIn(Connection* connection,
 
     m_isoRequests.fetch_add(1);
     m_videoBytes.fetch_add(payload.size());
+    /* 有帧数据立刻回；空包按 1ms 节拍延后回（否则 VHCI 会以回包速度重投
+     * URB，把这条连接线程烧成忙等，见 paceVideoIsoEmpty 的说明）。 */
+    const auto due = payload.empty() ? paceVideoIsoEmpty()
+                                     : std::chrono::steady_clock::now();
     sendRetSubmit(connection, header, 0,
                   payload.empty() ? nullptr : payload.data(),
-                  static_cast<int>(payload.size()), &replies, std::chrono::steady_clock::now());
+                  static_cast<int>(payload.size()), &replies, due);
 }
 
 /* ---------------- 音频等时 IN（UAC） ---------------- */

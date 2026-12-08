@@ -96,8 +96,9 @@ private:
      * packetCount 毫秒，这条 TCP 连接上【视频】的等时 URB 也会一起被堵住 ——
      * usbvideo 组装一帧要若干个连续的包，中间被拖十几毫秒就会判定帧超时，
      * 表现为画面不连续、绿屏。
-     * 所以音频回包只入延迟队列，由 replyLoop 线程按 due 时刻发；视频回包
-     * 一律立即发。usbip-win2 按 seqnum 匹配 request（wsk_receive.cpp 的
+     * 所以音频回包只入延迟队列，由 replyLoop 线程按 due 时刻发；视频【有数据】
+     * 时一律立即发，只有【空包】才入队按 1ms 节拍发（见 paceVideoIsoEmpty）。
+     * usbip-win2 按 seqnum 匹配 request（wsk_receive.cpp 的
      * dequeue_request(dev, seqnum)），乱序回包是协议允许的。 */
     struct PendingReply {
         net::socket_t socket = net::kInvalidSocket;
@@ -180,11 +181,18 @@ private:
     std::mutex m_pacingMutex;
     std::chrono::steady_clock::time_point m_nextIsoDeadline{};
     bool m_pacingInitialized = false;
+    /* 视频空包节拍（与音频各算各的，两者都在同一条连接上、共用 m_pacingMutex） */
+    std::chrono::steady_clock::time_point m_nextVideoDeadline{};
+    bool m_videoPacingInitialized = false;
     void resetAudioPacing(bool preload);
     /* 计算"这一 URB 应该什么时候回包"（不再自己 sleep） */
     std::chrono::steady_clock::time_point paceAudioIso(int packetCount);
 
-    /* 延迟回包队列（只有音频等时用） */
+    /* ---- 视频等时实时节拍（网络侧特有，只作用于【空包】）----
+     * 有帧数据时立刻回包；没有数据时按 1ms/URB 回。理由见 paceVideoIsoEmpty()。 */
+    std::chrono::steady_clock::time_point paceVideoIsoEmpty();
+
+    /* 延迟回包队列（音频等时全用，视频等时只用于空包） */
     std::mutex m_replyMutex;
     std::condition_variable m_replyCv;
     std::deque<PendingReply> m_replies;
