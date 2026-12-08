@@ -19,12 +19,72 @@ A Windows tool that virtualizes ordinary video sources (files, screen, live stre
 - Companion UI `VNewCam`: add/edit cameras, pick stream URLs, probe and monitor status
 - OBS plugin: writes OBS composited frames into shared memory for the virtual camera to read
 
+### Setup and Usage
+
+VNewCam only turns a video source into a virtual USB composite device (camera + microphone) and serves it over USB/IP on `127.0.0.1:3240`. To make Windows see it as a real camera and microphone you also need a USB/IP client. This project uses **[usbip-win2](https://github.com/vadimgrn/usbip-win2)**, which consists of:
+
+- drivers: `usbip2_filter` (USB/IP filter driver) and `usbip2_ude` (virtual device driver)
+- the application: `usbip.exe` plus its GUI, used to list the devices a server offers and to attach/detach them
+
+**Both the usbip-win2 driver and the application must be installed** before anything can be attached. Download the installer from [usbip-win2 releases](https://github.com/vadimgrn/usbip-win2/releases).
+
+> Create a system restore point first. The installer restarts every USB 3.0 hub, so already connected USB devices drop out for a moment.
+
+The release package also contains the two drivers under `drivers/usbip-win2/` (`usbip2_filter`, `usbip2_ude` — inf/sys/cat), but the client application still has to come from the link above; using the official installer is the simplest path.
+
+**1. Start VNewCam**
+
+Download `VNewCam-*-win-x64.zip` from [Releases](https://github.com/fredliujq/USBIP-Device/releases/latest), extract it and run `VNewCam.exe` (portable, no administrator rights required).
+
+**2. Add a camera**
+
+Click 「添加摄像头」(Add camera), then set the name, resolution, frame rate, pixel format (MJPEG is recommended), USB version and UVC version. 「视频文件」(video file) is optional — leave it empty for a colour-bar test pattern. Tick 「是否添加声音」(add audio) to expose a virtual microphone alongside the camera.
+
+![Add camera](docs/screenshots/01-add-camera.png)
+
+The device then shows up in the list with status 「就绪」(ready).
+
+![Camera list](docs/screenshots/02-ready.png)
+
+**3. Attach it with the usbip client**
+
+Open the usbip-win2 GUI (`usbip.exe`), set server `127.0.0.1` and port `3240`, click **Reload** to see device `1-1`, select it and click **Attach**.
+
+![Attach with usbip client](docs/screenshots/03-usbip-attach.png)
+
+The command line equivalent is:
+
+```
+usbip.exe attach -r 127.0.0.1 -b 1-1
+```
+
+Once attached, VNewCam shows 「已挂载」(attached).
+
+![Attached](docs/screenshots/04-attached.png)
+
+**4. Use it in Windows**
+
+Device Manager now lists a camera under 「照相机」 and a microphone under audio inputs, both named after the camera you added.
+
+![Device Manager](docs/screenshots/05-device-manager.png)
+
+Pick the device in any camera-aware application (browser, meeting app, media player) — for example PotPlayer's 「打开设备设置 → 摄像头」(Open device settings → Camera).
+
+![Selecting the device in a player](docs/screenshots/06-player-select.png)
+
+![Live picture](docs/screenshots/07-video.png)
+
+**5. Detach**
+
+Click **Detach** (or **Detach All**) in the usbip client to remove the device from Windows; closing VNewCam stops feeding data.
+
 ### Layout
 
 ```
 App/VNewCam/          Management UI (WPF) and backend service
 USBDeviceLib/         Virtual device SDK, USB/IP composite device, media pipeline
 QVDEviceAll.sln       Full solution
+docs/screenshots/     Screenshots used by this README
 ```
 
 ### Build
@@ -50,12 +110,72 @@ MIT License. See [LICENSE](LICENSE).
 - 配套管理界面 `VNewCam`：添加/编辑摄像头、选择流地址、探测与状态监控
 - OBS 插件：把 OBS 合成画面写入共享内存供虚拟摄像头读取
 
+### 安装与使用
+
+VNewCam 只负责把视频源虚拟成一台 USB 复合设备（摄像头 + 麦克风），并通过 USB/IP 在本机 `127.0.0.1:3240` 上把它提供出去。要让 Windows 里真的出现一个摄像头和麦克风，还需要 USB/IP 客户端 —— 本项目使用 **[usbip-win2](https://github.com/vadimgrn/usbip-win2)**，它包含两部分：
+
+- 驱动：`usbip2_filter`（USB/IP 过滤驱动）、`usbip2_ude`（虚拟设备驱动）
+- 应用程序：`usbip.exe` 及其 GUI，用来列出服务器上的设备并做挂载 / 卸载
+
+**usbip-win2 的驱动和应用程序都需要安装**，缺一不可。安装包见 [usbip-win2 releases](https://github.com/vadimgrn/usbip-win2/releases)。
+
+> 安装前建议先创建系统还原点。安装过程中所有 USB 3.0 集线器会被重启，已连接的 USB 设备会短暂断开再恢复。
+
+发布包里也带了这两个驱动（`drivers/usbip-win2/` 下的 `usbip2_filter`、`usbip2_ude`，含 inf/sys/cat），但**客户端应用程序仍需从上面的链接获取**；直接用官方安装包最省事。
+
+**1. 启动 VNewCam**
+
+从 [Releases](https://github.com/fredliujq/USBIP-Device/releases/latest) 下载 `VNewCam-*-win-x64.zip`，解压后运行 `VNewCam.exe`（免安装，不需要管理员权限）。
+
+**2. 添加摄像头**
+
+点工具栏「添加摄像头」，填写名称、图像大小、帧率、帧格式（推荐 MJPEG）、USB 版本、UVC 版本。「视频文件」可选，留空则输出彩条测试画面；勾选「是否添加声音」可以同时虚拟出一个麦克风。
+
+![添加摄像头](docs/screenshots/01-add-camera.png)
+
+添加后设备出现在列表里，状态为「就绪」。
+
+![摄像头列表](docs/screenshots/02-ready.png)
+
+**3. 用 usbip 客户端挂载**
+
+打开 usbip-win2 的 GUI（`usbip.exe`），服务器填 `127.0.0.1`、端口填 `3240`，点「Reload」即可看到 `1-1` 设备，选中后点「Attach」。
+
+![用 usbip 客户端挂载](docs/screenshots/03-usbip-attach.png)
+
+等价的命令行写法：
+
+```
+usbip.exe attach -r 127.0.0.1 -b 1-1
+```
+
+挂载成功后 VNewCam 里状态变为「已挂载」。
+
+![已挂载](docs/screenshots/04-attached.png)
+
+**4. 在系统里使用**
+
+设备管理器的「照相机」里会多出这个摄像头，「音频输入」里会多出对应麦克风，名字就是你添加摄像头时填的名称。
+
+![设备管理器](docs/screenshots/05-device-manager.png)
+
+在任意支持摄像头的程序里（浏览器、会议软件、播放器）选择该设备即可，例如 PotPlayer 的「打开设备设置 → 摄像头」。
+
+![播放器选择设备](docs/screenshots/06-player-select.png)
+
+![画面](docs/screenshots/07-video.png)
+
+**5. 卸载**
+
+在 usbip 客户端里点「Detach」或「Detach All」，设备即从 Windows 移除；关闭 VNewCam 会停止供数。
+
 ### 目录结构
 
 ```
 App/VNewCam/          管理界面（WPF）与后端服务
 USBDeviceLib/         虚拟设备 SDK、USB/IP 复合设备、媒体管线
 QVDEviceAll.sln       完整解决方案
+docs/screenshots/     本文档用到的截图
 ```
 
 ### 构建
